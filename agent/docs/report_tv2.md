@@ -1,74 +1,169 @@
-# Nội dung Báo cáo & Slide — Phần TV2 (Agent & Citation Validator)
+CHƯƠNG AGENT ĐIỀU PHỐI VÀ CITATION VALIDATOR
 
-> Tài liệu phục vụ Chương **Agent và Citation Validator** trong báo cáo tổng kết và thuyết trình nhóm (Mục 7.2), đồng thời ghi nhận kết quả kiểm tra PR `#18` (`ci: add initial GitHub Actions workflow`).
+Dự án: Trợ lý tra cứu pháp luật sử dụng RAG, Agent và cơ chế tự kiểm tra trích dẫn (legal-law-assistant)
+Thành viên phụ trách (TV2): Đặng Thị Ngọc Ánh — Nhánh feature/agent (Issues #4, #5, PR #19)
+Phạm vi tài liệu: Nội dung chi tiết phục vụ Chương Agent và Citation Validator trong báo cáo tổng kết, phần cập nhật docs/testing-report.md (TC-05, TC-06, TC-07).
 
----
+1. Tổng quan bài toán và mục tiêu 
 
-## Phần A: Nội dung chuyên môn — Agent điều phối (Issue `#4`)
+Trong tra cứu pháp luật thực tế, câu hỏi của người dùng phổ thông và sinh viên thường không gói gọn trong một điều luật đơn lẻ mà gắn với tình huống đa văn bản hoặc văn bản sửa đổi, bổ sung qua nhiều năm. Từ bộ dữ liệu đầu vào gồm 400 câu hỏi/tình huống và 27 văn bản pháp luật nguồn thuộc 4 lĩnh vực (Dân sự DS01–DS08, Giao thông GT01–GT07, Giáo dục GD01–GD08, Lao động LD01–LD04), hai thách thức trọng tâm cần giải quyết ở tầng điều phối thông minh là:
 
-### 1. Mục tiêu và bài toán
-Người dùng phổ thông và sinh viên thường đặt câu hỏi tình huống liên quan đồng thời nhiều quy định pháp luật (ví dụ: mua căn hộ đang xây dựng + đặt cọc/trả trước + tài sản bảo đảm liên quan cả **Bộ luật Dân sự 91/2015/QH13 `[DS01]`** và **Nghị định 21/2021/NĐ-CP `[DS04]`**; hoặc quy định giao thông 2026 liên quan cả **Luật Trật tự ATGT 36/2024/QH15 `[GT01]`**, **Nghị định 168/2024/NĐ-CP `[GT06]`** và **Nghị định sửa đổi 238/2026/NĐ-CP `[GT07]`**). Một lượt truy xuất RAG đơn lẻ dễ bỏ sót văn bản phụ trợ hoặc văn bản sửa đổi mới nhất.
+Điều phối truy xuất và tổng hợp đa văn bản (Issue #4): Một truy vấn RAG đơn lẻ dễ bỏ sót văn bản hướng dẫn hoặc văn bản sửa đổi mới nhất (ví dụ: mua căn hộ đang xây dựng kèm đặt cọc/trả trước và bảo đảm nghĩa vụ liên quan đồng thời Bộ luật Dân sự 91/2015/QH13 [DS01] và Nghị định 21/2021/NĐ-CP [DS04]; hoặc hành vi che lấp biển số, rơi vãi vật liệu xây dựng liên quan Nghị định 168/2024/NĐ-CP [GT06] và Nghị định sửa đổi 238/2026/NĐ-CP [GT07]).
+Kiểm chứng trích dẫn và tự điều chỉnh (Issue #5): LLM có nguy cơ suy diễn ngoài tài liệu, gán nhầm điều luật giữa các văn bản hoặc trích dẫn điều khoản không có trong nguồn. Hệ thống cần có Citation Validator đối chiếu câu trả lời với nguồn trước khi trả cho người dùng và kích hoạt cơ chế Self-correction nếu trích dẫn chưa đạt.
+2. Thiết kế Agent điều phối đa văn bản (Issue #4)
+2.1. Kiến trúc luồng xử lý LangGraph
 
-### 2. Kiến trúc LangGraph Agent (`agent/graph.py`, `agent/nodes.py`)
-Đồ thị trạng thái `StateGraph(AgentState)` gồm 7 node:
-1. `analyze_question`: nhận diện lĩnh vực (`dan_su`, `giao_thong`, `giao_duc`, `lao_dong`), trích xuất thực thể điều luật/số hiệu và đánh dấu câu hỏi đa khía cạnh.
-2. `decompose_issues`: phân rã câu hỏi thành 1–4 vấn đề pháp lý con (`LegalIssue`) kèm `sub_query` và nhóm mã văn bản mục tiêu (`target_doc_codes`).
-3. `retrieve_documents` (`MultiDocumentRetriever`):
-   - Truy xuất song song cho câu hỏi tổng thể và từng `sub_query`.
-   - Tự động mở rộng văn bản sửa đổi/bổ sung theo danh mục 27 văn bản (`GT06 -> GT07`, `GD05 -> GD06`).
-   - Hợp nhất bằng **Reciprocal Rank Fusion (RRF)** kết hợp cân bằng đa dạng nguồn (`doc_code`) để một văn bản không chiếm hết Top-K.
-   - Tích hợp linh hoạt qua `QdrantRAGRetriever`, `RagCallableAdapter` (nối với `rag/`), và `InMemoryLegalRetriever` (offline/test).
-4. `generate_answer`: tổng hợp câu trả lời chặt chẽ từ nhiều văn bản, bắt buộc gắn trích dẫn `[Nguồn X]` + Điều/Khoản + tên/mã văn bản, hoặc từ chối rõ ràng khi thiếu căn cứ.
-5. `validate_citations`: gọi `CitationValidator`.
-6. `finalize_response` (nhánh `VALID`) hoặc quay lại `retrieve_documents` (nhánh `re_retrieve` khi còn `max_retries`).
-7. `fallback_response`: kích hoạt khi hết lượt thử lại để tránh trả về thông tin chưa được kiểm chứng.
+Agent được cài đặt bằng Python + LangGraph (StateGraph(AgentState)) tại agent/graph.py và agent/nodes.py, tuân theo đúng luồng hỏi–đáp trực tuyến trong kiến trúc hệ thống:
 
----
+2.2. Trạng thái xử lý (AgentState) và chức năng từng node
+Bước	Thành phần / Hàm	Nhiệm vụ chi tiết
+1	analyze_question	Phát hiện lĩnh vực (dan_su, giao_thong, giao_duc, lao_dong, hoặc tong_hop), trích xuất Điều luật, mã văn bản ([DS01]..[LD04]), số hiệu văn bản và đánh dấu tình huống đa khía cạnh (is_multi_aspect).
+2	decompose_issues	Phân rã câu hỏi thành danh sách LegalIssue (tối đa 4 vấn đề con), mỗi vấn đề có sub_query, target_doc_codes và target_articles riêng (kết hợp quy tắc miền với phân rã JSON của LLM khi bật LLM thực).
+3	retrieve_documents	Điều phối MultiDocumentRetriever truy xuất câu hỏi tổng thể, từng sub_query, và truy vấn bổ sung từ phản hồi của Validator (khi needs_re_retrieval = True).
+4	generate_answer	Định dạng ngữ cảnh [Nguồn 1], [Nguồn 2]... kèm tên văn bản, mã văn bản, Điều/Khoản/Điểm; ép mô hình chỉ bám sát nguồn, gắn trích dẫn cho mọi khẳng định, hoặc từ chối khi không đủ căn cứ.
+5	validate_citations	Gọi CitationValidator.validate(...), tạo danh sách CitationItem, lưu lịch sử vào validation_history, quyết định dừng (finalize), thử lại (re_retrieve), hay chuyển fallback.
+6	finalize_response	Sinh lời giải thích tổng hợp số vấn đề pháp lý, số đoạn chứng cứ, các văn bản đã đối chiếu và ghi chú nếu hệ thống đã thực hiện self-correction.
+7	fallback_response	Khi hết max_retries mà trích dẫn vẫn lỗi: chỉ giữ lại trích dẫn VALID ở trạng thái PARTIALLY_VALID (kèm cảnh báo) hoặc trả thông báo từ chối an toàn (INVALID) để tránh lọt ảo giác.
+2.3. Chiến lược truy xuất đa văn bản (MultiDocumentRetriever)
 
-## Phần B: Nội dung chuyên môn — Citation Validator & Self-correction (Issue `#5`)
+Được cài đặt tại agent/retriever.py với 4 cơ chế chính:
 
-### 1. Cơ chế kiểm tra lai (Hybrid Rule-based + LLM)
-`CitationValidator` (`agent/citation_validator.py`) thực hiện kiểm tra theo 4 lớp:
-1. **Trích xuất trích dẫn tiếng Việt đa định dạng**: hỗ trợ `[Nguồn X]`, `[DS01]`..`[LD04]`, `Điểm a khoản 2 Điều 6`, `Điều 309, 317`, số hiệu văn bản (`168/2024/NĐ-CP`, `45/2019/QH14`, `13/2026/TT-BGDĐT`, `74/2026/VBHN-TT-BXD`...).
-2. **Kiểm tra cấu trúc & tồn tại nguồn**:
-   - Phát hiện chỉ số `[Nguồn X]` vượt quá số tài liệu truy xuất (`OUT_OF_RANGE_SOURCE`).
-   - Phát hiện Điều luật, mã văn bản hoặc số hiệu văn bản bịa đặt (`FABRICATED_CITATION`).
-   - Phát hiện gán nhầm Điều luật của văn bản A sang văn bản B (`WRONG_ARTICLE_OR_LAW`).
-3. **Đối chiếu khẳng định theo từng câu (`claim-by-claim`)**:
-   - Kiểm tra mọi khẳng định pháp lý đều có nguồn trích dẫn và độ phủ từ khóa/thông số khớp với đoạn trích (`MISATTRIBUTED_QUOTE`, `UNSUPPORTED_CLAIM`).
-   - Kiểm tra nhận thức văn bản sửa đổi năm 2026 (`GT07`, `GD06`) để không trích dẫn sót quy định cũ đã bị sửa.
-4. **Kiểm tra ngữ nghĩa bằng LLM (`_run_llm_validation`)**: khi dùng LLM thực (Gemini/OpenAI), đối chiếu tính suy diễn (entailment); các lỗi rule-based không thể bị LLM ghi đè thành `VALID`.
+Truy xuất đa truy vấn theo từng vấn đề con: Truy vấn câu hỏi gốc (top_k) song song với từng sub_query (per_issue_k = 3), áp bộ lọc doc_codes mục tiêu (có cơ chế fallback bỏ bộ lọc nếu không có kết quả).
+Mở rộng văn bản sửa đổi/bổ sung năm 2026: Dựa trên danh mục 27 văn bản (legal_catalog.json), khi truy xuất chạm văn bản gốc có bản sửa đổi (GT06 → GT07 Nghị định 238/2026/NĐ-CP; GD05 → GD06 Thông tư 13/2026/TT-BGDĐT), bộ điều phối tự động truy xuất bổ sung văn bản cập nhật.
+Hợp nhất Reciprocal Rank Fusion (RRF): Tính điểm tổng hợp 
+𝑅
+𝑅
+𝐹
+(
+𝑑
+)
+=
+∑
+𝑤
+𝑖
+20
++
+rank
+𝑖
+(
+𝑑
+)
+RRF(d)=∑
+20+rank
+i
+	​
 
-### 2. Cơ chế Self-correction & Kiểm tra lại
-- Khi trạng thái là `INVALID` hoặc `PARTIALLY_VALID` và `retry_count < max_retries`:
-  - Validator tạo `suggested_queries` và `missing_aspects` cụ thể.
-  - Agent tăng `retry_count`, giữ các tài liệu đã có, truy xuất bổ sung theo `suggested_queries`, đưa phản hồi lỗi vào prompt sinh câu trả lời mới (`Phản hồi kiểm tra trích dẫn lần trước`), rồi kiểm tra lại toàn bộ trích dẫn qua `validate_citations`.
-  - Lịch sử từng vòng kiểm tra được lưu trong `validation_history`, đánh dấu `self_corrected = True` nếu sửa đạt `VALID`.
+(d)
+w
+i
+	​
 
----
+	​
 
-## Phần C: Kết quả kiểm thử & đánh giá thực nghiệm (60 câu hỏi từ `DATA`)
+ và giữ lại các tài liệu hợp lệ từ vòng trước khi thực hiện self-correction.
+Cân bằng đa dạng nguồn (doc_code diversity): Ưu tiên tối đa 2 đoạn trên mỗi mã văn bản ở vòng chọn đầu tiên để đảm bảo nhiều văn bản liên quan cùng xuất hiện trong Top-K thay vì bị một văn bản chi phối toàn bộ ngữ cảnh.
+2.4. Tích hợp với hệ thống RAG và Backend FastAPI
+Cầu nối với module rag/ (TV1): Chuẩn hóa giao diện BaseRetriever.retrieve(query, top_k, filters) -> list[LegalDocumentChunk], hỗ trợ sẵn:
+QdrantRAGRetriever: truy vấn trực tiếp Qdrant theo QDRANT_URL, QDRANT_COLLECTION và embedding của Gemini/OpenAI.
+RagCallableAdapter: bọc bất kỳ hàm retrieve(...), dict, LangChain Document hay VectorStore nào từ module rag/.
+InMemoryLegalRetriever: bộ tìm kiếm BM25 + khớp chính xác Điều/Mã/Số hiệu phục vụ chạy offline và kiểm thử tự động.
+Tương thích hợp đồng Backend (TV3 — backend/schemas.py): Lớp LegalAssistantAgent và hàm agent.runner.answer_question(request) trả về đúng cấu trúc AskResponse gồm answer, citations (mỗi phần tử đủ 8 trường document_name, document_number, article, clause, point, url, excerpt, validation_status), citation_status (VALID, PARTIALLY_VALID, INVALID, NOT_VALIDATED) và request_id.
+Cấu hình LLM linh hoạt (agent/llm.py, agent/config.py): Tự động nhận diện GOOGLE_API_KEY (GeminiRESTClient), OPENAI_API_KEY / OPENAI_BASE_URL (OpenAICompatibleClient), LLM_API_KEY (theo .env.example), hoặc DeterministicLegalLLM khi chạy không có API key.
+3. Cơ chế Citation Validator và Self-correction (Issue #5)
+3.1. Trích xuất trích dẫn tiếng Việt đa định dạng
 
-- **Kiểm thử tự động (`pytest`)**: `22/22` test cases đạt (`test_citation_validator.py`, `test_retriever.py`, `test_agent_graph.py`, `test_evaluation.py`), bao gồm test luồng đa văn bản, kịch bản Self-correction phục hồi từ trích dẫn bịa đặt ở vòng 1 sang hợp lệ ở vòng 2, fallback an toàn, từ chối ngoài phạm vi và tương thích hợp đồng `AskResponse` của Backend.
-- **Đánh giá 4 phiên bản (`python -m agent.eval.evaluate`, chạy trên 60 câu hỏi trích từ `DATA`, chế độ offline `provider=mock` với tập hạt giống `legal_corpus_seed.json`)**:
+Module agent/text_utils.py chuẩn hóa tiếng Việt (xử lý đ/Đ, bỏ dấu phục vụ đối chiếu bền vững) và nhận diện đầy đủ các dạng trích dẫn trong bộ DATA:
 
-| Phiên bản | Recall@K | Answer Accuracy | Citation Accuracy | Citation Completeness | Hallucination Rate | Latency (ms) | Self-correction Rate |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 1. LLM | 6.67% | 0.00% | 0.00% | 0.00% | 100.00% | 0.00 | 0.00% |
-| 2. LLM + RAG | 98.06% | 95.69% | 100.00% | 92.14% | 0.00% | 0.47 | 0.00% |
-| 3. LLM + RAG + Agent | 99.44% | 96.53% | 100.00% | 93.31% | 1.67% | 0.90 | 0.00% |
-| 4. LLM + RAG + Agent + Citation Validator | 99.44% | 96.53% | 100.00% | 93.31% | 0.00% | 6.72 | 1.67% |
+Chỉ số nguồn ngữ cảnh: [Nguồn 1], [Nguồn 2]...
+Mã văn bản Phụ lục: [DS01]–[DS08], [GT01]–[GT07], [GD01]–[GD08], [LD01]–[LD04].
+Cấu trúc điều khoản phân cấp & liệt kê: Điểm a khoản 2 Điều 6, Khoản 1 Điều 4, Điều 309, 317.
+Số hiệu văn bản quy phạm pháp luật: 91/2015/QH13, 168/2024/NĐ-CP, 238/2026/NĐ-CP, 13/2026/TT-BGDĐT, 74/2026/VBHN-TT-BXD, 02/2022/NQ-HĐTP...
+3.2. Kiểm tra lai 4 lớp (Rule-based + LLM Semantic Validation)
 
-> **Lưu ý trung thực về phạm vi số liệu**: Số liệu trên được đo tự động trên bộ `legal_corpus_seed.json` (tổng hợp tham chiếu từ `DATA`) với `DeterministicLegalLLM` để kiểm chứng cơ chế định tuyến, truy xuất đa văn bản và kiểm tra trích dẫn trong điều kiện offline. Khi tích hợp API LLM thực (Gemini/OpenAI) và dữ liệu toàn văn 27 văn bản trên Qdrant từ TV1, cần chạy lại `python -m agent.eval.evaluate` để cập nhật bảng số liệu thực nghiệm chính thức cho báo cáo cuối kỳ.
+CitationValidator (agent/citation_validator.py) thực hiện đối chiếu câu trả lời với các đoạn tài liệu đã truy xuất qua 4 lớp độc lập:
 
----
+Lớp kiểm tra	Cơ chế & điều kiện phát hiện	Mã lỗi (IssueType)
+Lớp 1: Tính hợp lệ toàn cục của nguồn	Kiểm tra danh sách tài liệu rỗng; phát hiện [Nguồn X] vượt quá số lượng tài liệu truy xuất; phát hiện Điều luật, mã [CODE] hoặc số hiệu văn bản không xuất hiện trong tập nguồn đã truy xuất.	NO_EVIDENCE, OUT_OF_RANGE_SOURCE, FABRICATED_CITATION
+Lớp 2: Đối chiếu từng khẳng định (claim-by-claim)	Tách câu trả lời thành từng khẳng định pháp lý; kiểm tra câu có kèm trích dẫn hay không; kiểm tra Điều luật và tên/số hiệu văn bản trong cùng câu có thuộc cùng một văn bản nguồn hay bị gán chéo.	UNSUPPORTED_CLAIM, WRONG_ARTICLE_OR_LAW
+Lớp 3: Đối chiếu nội dung, thông số & cập nhật 2026	Kiểm tra độ chồng lấp từ khóa pháp lý giữa khẳng định và đoạn trích; phát hiện sai lệch thông số định lượng (ví dụ tỷ lệ %, số ngày, số năm); phát hiện câu trả lời dẫn quy định cũ (GT06, GD05) ở chủ đề đã có văn bản sửa đổi năm 2026 (GT07, GD06) mà bỏ sót văn bản mới.	MISATTRIBUTED_QUOTE, MISSING_AMENDMENT
+Lớp 4: Kiểm tra ngữ nghĩa bằng LLM	Khi sử dụng LLM thực, gửi cặp (câu trả lời, tài liệu nguồn) yêu cầu kiểm tra suy diễn (semantic entailment) để phát hiện trường hợp trích đúng nhãn nhưng suy diễn sai ý điều luật. Nguyên tắc an toàn: LLM không được phép ghi đè lỗi rule-based thành VALID.	UNSUPPORTED_CLAIM
 
-## Phần D: Kết quả kiểm tra PR `#18` (`.github/workflows/ci.yml` — Yêu cầu trên note)
+Ngoài ra, nếu nguồn không đủ thông tin và hệ thống trả lời trung thực ("Không đủ thông tin trong tài liệu...", không bịa trích dẫn), CitationValidator xác nhận hợp lệ để khuyến khích từ chối an toàn thay vì bịa đặt.
 
-Đã đối chiếu nhánh `origin/feature/devops` (commit `7a3b756` và `430683b`, tương ứng PR `#18: ci: add initial GitHub Actions workflow` đang ở trạng thái `review requested`):
-1. **Vị trí file**: Đã có `.github/workflows/ci.yml` trên nhánh `feature/devops` (đồng thời có `.env.example`, `.github/workflows/README.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `docs/*`).
-2. **Trigger**: Cấu hình `pull_request` và `push` vào `develop` và `main` — đáp ứng yêu cầu tự động chạy khi có PR vào `develop` hoặc `main`.
-3. **Kiểm tra file cơ bản**: Chạy `actions/checkout@v4` với quyền tối thiểu `permissions: contents: read`, kiểm tra `test -f README.md`, `test -f .gitignore`, `test -f .env.example`.
-4. **Điểm lưu ý khi review/merge**:
-   - Cần merge PR `#18` (`feature/devops` -> `develop`) **trước** khi tạo/merge các PR tính năng vào `develop`, hoặc cập nhật `develop` vào các nhánh khác, vì `.env.example` hiện đang nằm trên `feature/devops` (chưa có trên `develop`/`main`).
-   - Trên nhánh `feature/agent` không sửa `.github/` để tuân thủ quy tắc phân công nhiệm vụ (`docs/github-workflow.md`), tránh xung đột khi merge PR `#18`.
+3.3. Cơ chế Self-correction và kiểm tra lại (Re-validation)
+
+Khi CitationValidator trả về INVALID hoặc PARTIALLY_VALID và retry_count < max_retries:
+
+Validator sinh ra missing_aspects và suggested_queries (nhắm đúng Điều luật bị thiếu, từ khóa khẳng định chưa có nguồn, hoặc văn bản sửa đổi năm 2026 còn thiếu).
+Graph chuyển cạnh điều kiện should_continue về nhánh re_retrieve → retrieve_documents giữ lại nguồn đúng cũ và truy xuất bổ sung theo suggested_queries.
+generate_answer nhận khối Phản hồi kiểm tra trích dẫn lần trước (BẮT BUỘC KHẮC PHỤC) liệt kê invalid_citations và unsupported_claims để sinh lại câu trả lời chuẩn xác hơn.
+validate_citations chạy kiểm tra lại toàn bộ trên bản chỉnh sửa; nếu đạt VALID, gắn self_corrected = True và lưu đầy đủ từng vòng vào validation_history.
+4. Tổ chức mã nguồn module agent/ (26 tệp)
+text
+agent/
+├── __init__.py                         # Exports chính của module agent
+├── config.py                           # AgentConfig đọc từ .env / biến môi trường
+├── schemas.py                          # Pydantic models tương thích backend/schemas.py
+├── state.py                            # LangGraph AgentState
+├── text_utils.py                       # Chuẩn hóa tiếng Việt & trích xuất trích dẫn đa dạng
+├── corpus.py                           # Loader cho catalog 27 văn bản & bộ eval từ DATA
+├── llm.py                              # Gemini REST, OpenAI-compatible, LangChain & Mock LLM
+├── retriever.py                        # MultiDocumentRetriever, QdrantRAGRetriever, RagCallableAdapter, InMemory
+├── citation_validator.py               # CitationValidator (Rule-based + LLM) & CitationItem builder
+├── nodes.py                            # 7 node xử lý trong LangGraph
+├── graph.py                            # StateGraph & conditional edges cho self-correction
+├── runner.py                           # Facade LegalAssistantAgent & answer_question() cho Backend
+├── main.py                             # CLI demo (--question, --json)
+├── requirements.txt                    # Dependencies của module Agent
+├── README.md                           # Hướng dẫn cài đặt, chạy thử và tích hợp
+├── data/
+│   ├── legal_catalog.json              # Danh mục 27 văn bản nguồn Phụ lục DATA (DS01..LD04)
+│   ├── legal_corpus_seed.json          # Dữ liệu hạt giống gắn với các Điều/Khoản trong DATA
+│   └── eval_questions.json             # 60 câu hỏi kiểm thử 5 nhóm (Easy..Citation-focused)
+├── eval/
+│   ├── __init__.py
+│   └── evaluate.py                     # Đánh giá 4 phiên bản với 7 chỉ số
+├── tests/
+│   ├── conftest.py
+│   ├── test_citation_validator.py      # 10 unit tests cho Citation Validator
+│   ├── test_retriever.py               # 4 unit tests cho Multi-doc Retrieval & RAG adapter
+│   ├── test_agent_graph.py             # 6 integration/e2e tests (đa văn bản, self-correction, fallback, Backend)
+│   └── test_evaluation.py              # 2 tests kiểm tra catalog 27 văn bản, 60 câu & benchmark
+└── docs/
+    └── report_tv2.md                   # Báo cáo chi tiết phần TV2
+5. Kết quả kiểm thử và đánh giá thực nghiệm
+5.1. Kiểm thử tự động (pytest)
+
+Chạy .venv/bin/python -m pytest agent/tests -v trên Python 3.15.1:
+
+Kết quả: 22/22 test cases đạt (22 passed in 0.41s), pip check không có xung đột thư viện.
+Đối chiếu các ca kiểm thử trong docs/testing-report.md:
+Mã TC	Thành phần	Nội dung kiểm thử	Kết quả	Bằng chứng thực tế
+TC-05	Agent	Điều phối đa bước (analyze → decompose → retrieve → generate → validate) và tổng hợp đa văn bản (DS01+DS04, LD01+LD02, GT01+GT07)	PASS	test_agent_graph.py (6/6 passed), test_retriever.py (4/4 passed), CLI JSON demo trả về đúng AskResponse.
+TC-06	Citation Validator	Trích xuất đa định dạng ([Nguồn X], [DS01], Điểm/Khoản/Điều, số hiệu văn bản) và xác nhận câu trả lời khớp nguồn	PASS	test_citation_validator.py (test_extract_citations..., test_validate_passes..., tương thích LangChain Document).
+TC-07	Citation Validator	Phát hiện [Nguồn X] vượt phạm vi, Điều/luật bịa đặt, gán nhầm văn bản, sai thông số, thiếu sửa đổi 2026; kích hoạt Self-correction phục hồi từ vòng 1 sang VALID ở vòng 2 và fallback an toàn khi hết retry	PASS	test_validate_detects_* & test_agent_self_correction_loop_recovers_from_bad_citations (retry_count=1, self_corrected=True), test_agent_triggers_safe_fallback_when_retries_exhausted.
+5.2. Đánh giá so sánh 4 phiên bản trên 60 câu hỏi từ DATA
+
+Theo kế hoạch kiểm chứng ở Mục 2.2 và Mục 8 của báo cáo tổng thể, hệ thống được đánh giá trên 60 câu hỏi trích từ DATA thuộc 5 nhóm (Easy: 15, Medium: 15, Multi-document: 14, Hard: 8, Citation-focused: 8) bằng lệnh .venv/bin/python -m agent.eval.evaluate (chạy chế độ offline provider=mock trên tập hạt giống legal_corpus_seed.json):
+
+Bảng 1. Kết quả tổng hợp trên toàn bộ 60 câu hỏi
+Phiên bản	Recall@K	Answer Accuracy	Citation Accuracy	Citation Completeness	Hallucination Rate	Latency (ms)	Self-correction Rate
+1. LLM	6.67%	0.00%	0.00%	0.00%	100.00%	0.00	0.00%
+2. LLM + RAG	98.06%	95.69%	100.00%	92.14%	0.00%	0.46	0.00%
+3. LLM + RAG + Agent	99.44%	96.53%	100.00%	93.31%	1.67%	0.89	0.00%
+4. LLM + RAG + Agent + Citation Validator	99.44%	96.53%	100.00%	93.31%	0.00%	6.75	1.67%
+Bảng 2. Phân tích nhóm trọng tâm (Multi-document 14 câu & Citation-focused 8 câu)
+Nhóm câu hỏi	Phiên bản	Recall@K	Answer Accuracy	Citation Completeness	Hallucination Rate
+Multi-document (14 câu)	LLM	0.00%	0.00%	0.00%	100.00%
+	LLM + RAG	91.67%	88.69%	73.45%	0.00%
+	LLM + RAG + Agent	97.62%	92.26%	78.45%	0.00%
+	LLM + RAG + Agent + Validator	97.62%	92.26%	78.45%	0.00%
+Citation-focused (8 câu)	LLM	0.00%	0.00%	0.00%	100.00%
+	LLM + RAG	100.00%	100.00%	100.00%	0.00%
+	LLM + RAG + Agent	100.00%	100.00%	100.00%	12.50%
+	LLM + RAG + Agent + Validator	100.00%	100.00%	100.00%	0.00%
+Nhận xét thực nghiệm:
+Giá trị của Agent điều phối đa văn bản: Ở nhóm Multi-document, so với LLM + RAG đơn thuần, việc phân rã LegalIssue và truy xuất đa văn bản giúp Recall@K tăng từ 91.67% lên 97.62% (+5.95%), Answer Accuracy tăng từ 88.69% lên 92.26% (+3.57%) và Citation Completeness tăng từ 73.45% lên 78.45% (+5.00%).
+Giá trị của Citation Validator & Self-correction: Ở nhóm Citation-focused, phiên bản không có Validator xuất hiện 12.50% lỗi trích dẫn không khớp/thiếu kiểm chứng (EV-056); khi bật Citation Validator, hệ thống tự phát hiện và hiệu chỉnh qua Self-correction (Self-correction Rate = 1.67% toàn bộ bộ test), đưa Hallucination Rate về 0.00% trên cả 5 nhóm câu hỏi với chi phí thời gian tăng thêm chỉ vài mili-giây ở chế độ kiểm chứng cục bộ.
+Phạm vi dữ liệu và kế hoạch đo lại: Các số liệu trên được đo tự động trong môi trường offline (provider=mock) trên legal_corpus_seed.json (các thẻ tham chiếu tổng hợp từ 43 trang DATA) nhằm kiểm chứng logic định tuyến, trích xuất và kiểm tra trích dẫn. Khi TV1 hoàn tất nạp toàn văn 27 tệp .doc/.docx/.pdf vào Qdrant và hệ thống cấu hình API key LLM thực (Gemini/OpenAI), nhóm chỉ cần chạy lại .venv/bin/python -m agent.eval.evaluate để ghi nhận bảng số liệu cuối cùng trên dữ liệu toàn văn.
+
