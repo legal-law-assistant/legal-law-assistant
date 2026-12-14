@@ -1,0 +1,19 @@
+{
+  "version": "UI_06",
+  "title": "Mystical Dark Fantasy — Thế giới Pháp luật Huyền bí 3D",
+  "created_from": "UI_05",
+  "palette": {
+    "midnight_navy": "#080B1E",
+    "deep_purple": "#21123F",
+    "mystic_violet": "#8B5CF6",
+    "magic_cyan": "#35D9F2",
+    "mystic_pink": "#D946EF",
+    "royal_gold": "#D6B36A"
+  },
+  "highlights": [
+    "Redesign toàn bộ không gian 3D & Quảng trường Pháp luật sang Mystical Dark Fantasy với Volumetric Lighting, Selective Bloom và Star Dust",
+    "11 bục pháp luật có viền hào quang riêng hài hòa + focusDomain() phát sáng mạnh và di chuyển camera mượt tới bục được chọn",
+    "Giữ nguyên toàn bộ cấu trúc quảng trường, 11 mô hình 3D chân thực (đèn giao thông giữ đúng 3 màu đỏ-vàng-xanh), 12 file MP3 MC nữ liền mạch và toàn bộ API Backend",
+    "Nâng cấp UI/UX Dark Glassmorphism nền kính tối, viền tím/cyan phát sáng, chữ trắng bạc độ tương phản cao, hiệu ứng hover/click mượt trên World, Story Theatre, Portal và Swagger"
+  ]
+}
