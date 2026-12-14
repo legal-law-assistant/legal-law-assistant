@@ -1,0 +1,22 @@
+{
+  "project": "LEGAL AI ASSISTANT — 3D Interactive Legal World",
+  "owner": "Đỗ Lê Hân (feature/frontend)",
+  "active_version": "UI_06",
+  "preserved_versions": [
+    "UI_01",
+    "UI_02",
+    "UI_03",
+    "UI_04",
+    "UI_05",
+    "UI_06"
+  ],
+  "max_versions_policy": 23,
+  "packaged_at_utc": "2026-12-14T15:43:15.371010+00:00",
+  "total_packaged_files": 51,
+  "entry_points": {
+    "world_3d": "index.html",
+    "portal": "portal.html",
+    "swagger": "swagger.html",
+    "windows_launcher": "MO_GIAO_DIEN_3D.bat"
+  }
+}
