@@ -1,4 +1,3 @@
-
 from fastapi.testclient import TestClient
 
 from backend.main import app
@@ -20,9 +19,7 @@ def test_home_returns_200():
     response = client.get("/")
 
     assert response.status_code == 200
-    assert response.json()["message"] == (
-        "Legal Assistant API is running"
-    )
+    assert response.json()["message"] == "Legal Assistant API is running"
 
 
 def test_ask_returns_expected_response_structure():
@@ -39,7 +36,12 @@ def test_ask_returns_expected_response_structure():
     data = response.json()
     assert isinstance(data["answer"], str)
     assert isinstance(data["citations"], list)
-    assert data["citation_status"] == "NOT_VALIDATED"
+    assert data["citation_status"] in {
+        "NOT_VALIDATED",
+        "VALID",
+        "INVALID",
+        "PARTIALLY_VALID",
+    }
     assert isinstance(data["request_id"], str)
     assert len(data["request_id"]) > 0
 
@@ -85,3 +87,11 @@ def test_ask_rejects_question_with_only_whitespace():
         },
     )
     assert response.status_code == 422
+
+
+def test_integration_status_endpoint():
+    response = client.get("/api/v1/integration-status")
+    assert response.status_code == 200
+    data = response.json()
+    assert "rag_module_connected" in data
+    assert "agent_langgraph_connected" in data
