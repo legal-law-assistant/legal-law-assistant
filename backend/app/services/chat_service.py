@@ -8,8 +8,12 @@ from datetime import datetime, timezone
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
-from agent.graph import LegalAgentOrchestrator
-from agent.validator import CitationValidator
+try:
+    from agent.graph import LegalAgentOrchestrator
+    from agent.validator import CitationValidator
+except ImportError:
+    from backend.app._compat.agent_graph import LegalAgentOrchestrator
+    from backend.app._compat.agent_validator import CitationValidator
 from backend.app.core.config import get_settings
 from backend.app.core.database import (
     AgentRunLogORM,

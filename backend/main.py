@@ -25,11 +25,21 @@ from fastapi.staticfiles import StaticFiles
 try:
     from backend.schemas import AskRequest, AskResponse
     from backend.services.chat_service import answer_question
-    from backend.services.team_bridge import get_integration_status
+    from backend.services.team_bridge import (
+        get_integration_status,
+        get_team_catalog,
+        get_team_data_summary,
+        get_team_eval_questions,
+    )
 except ImportError:
     from schemas import AskRequest, AskResponse  # type: ignore
     from services.chat_service import answer_question  # type: ignore
-    from services.team_bridge import get_integration_status  # type: ignore
+    from services.team_bridge import (  # type: ignore
+        get_integration_status,
+        get_team_catalog,
+        get_team_data_summary,
+        get_team_eval_questions,
+    )
 
 logger = logging.getLogger(__name__)
 BACKEND_DIR = Path(__file__).resolve().parent
@@ -80,19 +90,48 @@ def ask_question(request: AskRequest):
     return answer_question(request)
 
 
-# 4. API kiểm tra trạng thái tích hợp giữa Backend <-> RAG <-> Agent
+# 4. API kiểm tra trạng thái tích hợp & dữ liệu thật từ 2 nhánh RAG (Hiền) + Agent (Ánh)
 @app.get("/api/v1/integration-status", tags=["System"])
 def integration_status():
     return get_integration_status()
 
 
+@app.get("/api/v1/team-data/summary", tags=["Team Real Data"])
+def team_data_summary():
+    return get_team_data_summary()
+
+
+@app.get("/api/v1/team-data/catalog", tags=["Team Real Data"])
+def team_data_catalog():
+    return {"total": len(get_team_catalog()), "items": get_team_catalog()}
+
+
+@app.get("/api/v1/team-data/eval-questions", tags=["Team Real Data"])
+def team_data_eval_questions(category: str | None = None, domain: str | None = None):
+    items = get_team_eval_questions(category=category, domain=domain)
+    return {"total": len(items), "items": items}
+
+
 # 5. Tự động gắn toàn bộ router Production từ backend/app/api/routes.py (Auth, CRUD, Chat, History, Saved, Admin...)
 try:
+    import threading
     from backend.app.api.routes import router as full_api_router
-    from backend.app.core.database import init_db
+    from backend.app.core.database import LegalDocumentORM, SessionLocal, init_db
+    from backend.app.services.legal_ingestion_service import legal_ingestion_service
 
     init_db()
     app.include_router(full_api_router)
+
+    def _auto_sync_bundled_real_docs() -> None:
+        try:
+            with SessionLocal() as db:
+                has_docs = db.query(LegalDocumentORM).first() is not None
+                if not has_docs and legal_ingestion_service._list_directory_files():
+                    legal_ingestion_service.scan_directory(db, auto_ingest=True, allow_update=False)
+        except Exception as exc:
+            logger.warning("Bỏ qua auto-sync dữ liệu văn bản lúc khởi động: %s", exc)
+
+    threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
 except Exception as exc:
     logger.info("Khởi chạy ở chế độ core API (/api/v1/ask); bỏ qua full router mở rộng: %s", exc)
 
@@ -113,3 +152,10 @@ if STATIC_DIR.exists():
     @app.get("/swagger", include_in_schema=False)
     def serve_swagger_explorer():
         return FileResponse(STATIC_DIR / "swagger.html", media_type="text/html")
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon():
+        icon = STATIC_DIR / "assets" / "scales-gold.png"
+        if icon.exists():
+            return FileResponse(icon, media_type="image/png")
+        return FileResponse(STATIC_DIR / "world.html", media_type="text/html")

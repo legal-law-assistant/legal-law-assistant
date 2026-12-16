@@ -15,7 +15,10 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from agent.validator import CitationValidator
+try:
+    from agent.validator import CitationValidator
+except ImportError:
+    from backend.app._compat.agent_validator import CitationValidator
 from backend.app.core.database import DocumentVersionORM, LegalChunkORM, LegalDocumentORM
 from backend.app.schemas.legal import (
     AgentAnalyzeResponse,
@@ -32,8 +35,12 @@ from backend.app.schemas.legal import (
     StructuredAnswerSections,
     ValidationDetailItem,
 )
-from rag.pipeline import evaluate_document_validity, normalize_date_str
-from rag.retriever import QdrantLegalRetriever
+try:
+    from rag.pipeline import evaluate_document_validity, normalize_date_str
+    from rag.retriever import QdrantLegalRetriever
+except ImportError:
+    from backend.app._compat.rag_pipeline import evaluate_document_validity, normalize_date_str
+    from backend.app._compat.rag_retriever import QdrantLegalRetriever
 
 
 DOMAIN_RULES: list[tuple[list[str], str]] = [

@@ -86,8 +86,12 @@ from backend.app.services.document_converter import (
     should_ignore_folder_file,
 )
 from backend.app.services.legal_ingestion_service import legal_ingestion_service
-from rag.pipeline import LegalDocumentParseError
-from rag.retriever import QdrantConnectionError
+try:
+    from rag.pipeline import LegalDocumentParseError
+    from rag.retriever import QdrantConnectionError
+except ImportError:
+    from backend.app._compat.rag_pipeline import LegalDocumentParseError
+    from backend.app._compat.rag_retriever import QdrantConnectionError
 
 router = APIRouter()
 router.include_router(auth_router)

@@ -49,23 +49,42 @@ from backend.app.schemas.legal import (
     ScanAndIngestResponse,
     VersionArticleDiffItem,
 )
-from rag.pipeline import (
-    SUPPORTED_EXTENSIONS,
-    LegalDocumentChunk,
-    LegalDocumentParseError,
-    ParsedLegalDocument,
-    chunk_legal_document,
-    clean_legal_text,
-    compute_checksum,
-    normalize_date_str,
-    parse_legal_document_file,
-    validate_chunks,
-)
-from rag.retriever import (
-    EmbeddingError,
-    QdrantConnectionError,
-    QdrantLegalRetriever,
-)
+try:
+    from rag.pipeline import (
+        SUPPORTED_EXTENSIONS,
+        LegalDocumentChunk,
+        LegalDocumentParseError,
+        ParsedLegalDocument,
+        chunk_legal_document,
+        clean_legal_text,
+        compute_checksum,
+        normalize_date_str,
+        parse_legal_document_file,
+        validate_chunks,
+    )
+    from rag.retriever import (
+        EmbeddingError,
+        QdrantConnectionError,
+        QdrantLegalRetriever,
+    )
+except ImportError:
+    from backend.app._compat.rag_pipeline import (
+        SUPPORTED_EXTENSIONS,
+        LegalDocumentChunk,
+        LegalDocumentParseError,
+        ParsedLegalDocument,
+        chunk_legal_document,
+        clean_legal_text,
+        compute_checksum,
+        normalize_date_str,
+        parse_legal_document_file,
+        validate_chunks,
+    )
+    from backend.app._compat.rag_retriever import (
+        EmbeddingError,
+        QdrantConnectionError,
+        QdrantLegalRetriever,
+    )
 
 logger = logging.getLogger(__name__)
 

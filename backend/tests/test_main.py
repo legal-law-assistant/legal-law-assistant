@@ -93,5 +93,24 @@ def test_integration_status_endpoint():
     response = client.get("/api/v1/integration-status")
     assert response.status_code == 200
     data = response.json()
-    assert "rag_module_connected" in data
-    assert "agent_langgraph_connected" in data
+    assert data["rag_module_connected"] is True
+    assert data["real_rag_documents_count"] >= 20
+    assert data["real_agent_catalog_count"] >= 27
+    assert data["real_agent_eval_questions"] >= 60
+
+
+def test_team_real_data_endpoints():
+    summary = client.get("/api/v1/team-data/summary")
+    assert summary.status_code == 200
+    s_json = summary.json()
+    assert s_json["rag_branch"]["documents_count"] >= 20
+    assert s_json["agent_branch"]["catalog_documents_count"] >= 27
+    assert s_json["agent_branch"]["eval_questions_count"] >= 60
+
+    catalog = client.get("/api/v1/team-data/catalog")
+    assert catalog.status_code == 200
+    assert catalog.json()["total"] >= 27
+
+    eval_qs = client.get("/api/v1/team-data/eval-questions?category=Easy")
+    assert eval_qs.status_code == 200
+    assert eval_qs.json()["total"] > 0

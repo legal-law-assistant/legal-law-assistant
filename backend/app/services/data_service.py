@@ -33,7 +33,10 @@ from backend.app.schemas.legal import (
 )
 from backend.app.services.docx_parser import export_questions_json, parse_legal_questions_docx
 from backend.app.services.legal_ingestion_service import EMPTY_CORPUS_MESSAGE
-from evaluation.runner import DIFFICULTY_SPLITS, EVALUATION_VARIANTS
+try:
+    from evaluation.runner import DIFFICULTY_SPLITS, EVALUATION_VARIANTS
+except ImportError:
+    from backend.app._compat.eval_runner import DIFFICULTY_SPLITS, EVALUATION_VARIANTS
 
 
 class LegalDataService:

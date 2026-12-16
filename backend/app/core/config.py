@@ -75,7 +75,13 @@ class Settings(BaseSettings):
 
     @property
     def legal_documents_dir(self) -> Path:
-        return self.data_dir / "legal_documents"
+        root_docs = self.data_dir / "legal_documents"
+        if root_docs.exists() and any(p.suffix.lower() in {".txt", ".json"} for p in root_docs.iterdir() if p.is_file()):
+            return root_docs
+        bundled = Path(__file__).resolve().parents[2] / "data_bundle" / "legal_documents"
+        if bundled.exists() and any(p.suffix.lower() in {".txt", ".json"} for p in bundled.iterdir() if p.is_file()):
+            return bundled
+        return root_docs
 
     @property
     def legal_versions_dir(self) -> Path:

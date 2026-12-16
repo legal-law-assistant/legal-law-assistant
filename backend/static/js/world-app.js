@@ -37,7 +37,7 @@ const state = {
   guideVisitedGoogle: false,
   guideSavedOriginal: null,
 
-  // Real Backend data cache
+  // Real Backend + Team RAG/Agent data cache
   systemStatus: null,
   docsList: [],
   docsStats: null,
@@ -46,6 +46,9 @@ const state = {
   citationReport: null,
   agentStatus: null,
   historyList: [],
+  teamDataSummary: null,
+  teamCatalog: [],
+  teamEvalQuestions: [],
 
   // Zone live results & preserved user inputs (starts cleanly blank for free testing!)
   ragQueryDraft: '',
@@ -287,6 +290,9 @@ async function loadBackendBootstrapData() {
     apiCall('/api/citations/report'),
     apiCall('/api/agent/status'),
     apiCall('/api/history?limit=30'),
+    apiCall('/api/v1/team-data/summary'),
+    apiCall('/api/v1/team-data/catalog'),
+    apiCall('/api/v1/team-data/eval-questions'),
   ]);
 
   if (results[0].status === 'fulfilled') state.systemStatus = results[0].value;
@@ -297,6 +303,9 @@ async function loadBackendBootstrapData() {
   if (results[5].status === 'fulfilled') state.citationReport = results[5].value;
   if (results[6].status === 'fulfilled') state.agentStatus = results[6].value;
   if (results[7].status === 'fulfilled') state.historyList = results[7].value || [];
+  if (results[8].status === 'fulfilled') state.teamDataSummary = results[8].value;
+  if (results[9].status === 'fulfilled') state.teamCatalog = results[9].value?.items || [];
+  if (results[10].status === 'fulfilled') state.teamEvalQuestions = results[10].value?.items || [];
 }
 
 // ----------------------------------------------------------------------------
@@ -482,22 +491,27 @@ function renderHeaderStats() {
     modePill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}"></span><span>${isLive ? 'LIVE MODE' : 'DEMO MODE'}</span>`;
   }
 
-  const totalDocs = state.docsStats?.total_documents ?? state.docsList.length;
-  const totalChunks = state.docsStats?.total_chunks ?? state.docsList.reduce((acc, d) => acc + (d.chunk_count || 0), 0);
-  const totalQuestions = state.questionCategories.reduce((acc, c) => acc + (c.question_count || 0), 0) || 269;
+  const totalDocs = state.docsStats?.total_documents ?? state.docsList.length || state.teamDataSummary?.rag_branch?.documents_count || 20;
+  const totalChunks = state.docsStats?.total_chunks ?? (state.docsList.reduce((acc, d) => acc + (d.chunk_count || 0), 0) || state.teamDataSummary?.rag_branch?.parsed_article_chunks || 0);
+  const totalCatalog = state.teamCatalog.length || state.teamDataSummary?.agent_branch?.catalog_documents_count || 27;
+  const totalEval = state.teamEvalQuestions.length || state.teamDataSummary?.agent_branch?.eval_questions_count || 60;
 
   const chipsHtml = `
     <div class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-2">
-      <span class="text-cyan-300 font-bold">${totalDocs}</span>
-      <span class="text-slate-300">Văn bản thật</span>
+      <span class="text-[#35D9F2] font-bold">${totalDocs}</span>
+      <span class="text-slate-200">Văn bản thật (RAG)</span>
     </div>
     <div class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-2">
-      <span class="text-amber-300 font-bold">${Number(totalChunks).toLocaleString('vi-VN')}</span>
-      <span class="text-slate-300">Chunks Điều/Khoản</span>
+      <span class="text-[#D6B36A] font-bold">${Number(totalChunks).toLocaleString('vi-VN')}</span>
+      <span class="text-slate-200">Chunks Điều/Khoản</span>
     </div>
     <div class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-2">
-      <span class="text-emerald-300 font-bold">${totalQuestions}</span>
-      <span class="text-slate-300">Câu hỏi kiểm thử</span>
+      <span class="text-[#C4B5FD] font-bold">${totalCatalog}</span>
+      <span class="text-slate-200">Danh mục Luật (Agent)</span>
+    </div>
+    <div class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-2">
+      <span class="text-emerald-300 font-bold">${totalEval}</span>
+      <span class="text-slate-200">Ground-Truth Eval</span>
     </div>
   `;
 
@@ -1042,18 +1056,43 @@ function renderZoneAgent(body) {
 
       ${
         st
-          ? `<div class="rounded-2xl bg-slate-900/75 border border-white/12 p-3.5 grid grid-cols-3 gap-2 text-center">
-              <div class="rounded-xl bg-white/5 p-2">
+          ? `<div class="rounded-2xl bg-[#0C0F29]/88 border border-[#8B5CF6]/35 p-3.5 grid grid-cols-3 gap-2 text-center">
+              <div class="rounded-xl bg-[#21123F]/65 p-2">
                 <div class="text-sm font-bold text-white">${st.total_runs ?? 0}</div>
-                <div class="text-[10px] text-slate-400">Lượt chạy thật</div>
+                <div class="text-[10px] text-slate-300">Lượt chạy thật</div>
               </div>
-              <div class="rounded-xl bg-white/5 p-2">
-                <div class="text-sm font-bold text-amber-300">${st.self_correction_runs ?? 0}</div>
-                <div class="text-[10px] text-slate-400">Self-Correction</div>
+              <div class="rounded-xl bg-[#21123F]/65 p-2">
+                <div class="text-sm font-bold text-[#D6B36A]">${st.self_correction_runs ?? 0}</div>
+                <div class="text-[10px] text-slate-300">Self-Correction</div>
               </div>
-              <div class="rounded-xl bg-white/5 p-2">
-                <div class="text-sm font-bold text-cyan-300">${st.max_self_correction_attempts ?? 2}</div>
-                <div class="text-[10px] text-slate-400">Lượt sửa tối đa</div>
+              <div class="rounded-xl bg-[#21123F]/65 p-2">
+                <div class="text-sm font-bold text-[#35D9F2]">${st.max_self_correction_attempts ?? 2}</div>
+                <div class="text-[10px] text-slate-300">Lượt sửa tối đa</div>
+              </div>
+            </div>`
+          : ''
+      }
+
+      ${
+        state.teamCatalog.length
+          ? `<div class="rounded-2xl bg-[#0C0F29]/88 border border-[#8B5CF6]/35 p-3.5 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-[#C4B5FD]">Danh mục Pháp luật Thật · feature/agent (${state.teamCatalog.length} văn bản)</span>
+                <span class="text-[10px] px-2 py-0.5 rounded-full bg-[#35D9F2]/15 text-[#35D9F2] border border-[#35D9F2]/35">${state.teamEvalQuestions.length} Eval Ground-Truth</span>
+              </div>
+              <div class="max-h-44 overflow-y-auto space-y-1 pr-1">
+                ${state.teamCatalog
+                  .map(
+                    (c) => `
+                      <div class="px-2.5 py-1.5 rounded-xl bg-[#21123F]/55 border border-[#8B5CF6]/25 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="text-[11px] font-semibold text-[#F1F5FF] truncate"><span class="text-[#35D9F2] font-bold mr-1">[${esc(c.doc_code)}]</span>${esc(c.document_name)}</div>
+                          <div class="text-[10px] text-slate-300 truncate">${esc(c.document_number || '')} · Lĩnh vực: ${esc(c.domain || '')}</div>
+                        </div>
+                      </div>
+                    `
+                  )
+                  .join('')}
               </div>
             </div>`
           : ''
