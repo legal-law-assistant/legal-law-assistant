@@ -52,7 +52,7 @@ Script sẽ tự động:
 | **UI_03** | Đã lưu trữ | Kịch bản 3D xuyên suốt "Một Hành Trình – 11 Câu Chuyện Pháp Luật" liên kết 11 bục 3D | `feat(ui): create UI_03` |
 | **UI_04** | Đã lưu trữ | Đọc trọn vẹn 100% nguyên văn 11 câu chuyện + Lời kết, chuẩn hóa "Người dẫn chuyện" | `feat(ui): create UI_04` |
 | **UI_05** | Đã lưu trữ | 12 tệp MP3 thuyết minh giọng nữ MC liền mạch không ngắt quãng + đồng bộ thanh tua | `feat(ui): create UI_05` |
-| **UI_06** | Đang sử dụng | Redesign Mystical Dark Fantasy (Volumetric Lighting, Bloom, `focusDomain`, Dark Glassmorphism) + Đóng gói `packaged_ui/` & Tự động quản lý phiên bản | `feat(ui): create UI_06` |
+| **UI_06** | Đã lưu trữ | Redesign Mystical Dark Fantasy (Volumetric Lighting, Bloom, `focusDomain`, Dark Glassmorphism) + Đóng gói `packaged_ui/` & Tự động quản lý phiên bản | `feat(ui): create UI_06` |
 
 ## Cách chạy & tích hợp vào nhánh `feature/frontend`
 
@@ -67,3 +67,4 @@ Script sẽ tự động:
    *(Cấu hình biến môi trường `NEXT_PUBLIC_API_URL=http://localhost:8000` để kết nối trực tiếp tới Backend của Hân).*
 3. Mở bản **3D Interactive World (`UI_06`)**:
    - Chạy cùng Backend FastAPI tại `http://127.0.0.1:8000/world` (hoặc xuất bản tĩnh lên GitHub Pages từ `world-3d/`).
+| **UI_07** | Đang sử dụng | Kết nối dữ liệu thật từ feature/rag (20 VB thật) & feature/agent (27 danh mục luật, 63 điều luật chuẩn hóa, 60 câu hỏi Ground-Truth) | `feat(ui): create UI_07` |

@@ -249,6 +249,27 @@ window.LegalApp = window.LegalApp || {};
     return _cache.testReports;
   }
 
+  async function getAgentCatalog() {
+    if (!_cache.agentCatalog) {
+      _cache.agentCatalog = await fetchStaticJson('./data/agent_catalog.json', []);
+    }
+    return _cache.agentCatalog;
+  }
+
+  async function getAgentCorpusSeed() {
+    if (!_cache.agentSeed) {
+      _cache.agentSeed = await fetchStaticJson('./data/agent_corpus_seed.json', []);
+    }
+    return _cache.agentSeed;
+  }
+
+  async function getAgentEvalQuestions() {
+    if (!_cache.agentEval) {
+      _cache.agentEval = await fetchStaticJson('./data/agent_eval_questions.json', []);
+    }
+    return _cache.agentEval;
+  }
+
   const VI_STOP = new Set([
     'của', 'và', 'các', 'những', 'được', 'trong', 'theo', 'tại', 'về', 'cho', 'với', 'khi',
     'nếu', 'thì', 'là', 'có', 'không', 'một', 'như', 'này', 'đó', 'tôi', 'bị', 'phải', 'thế',
@@ -1575,6 +1596,97 @@ window.LegalApp = window.LegalApp || {};
         agent_overall_status: found.citation_status || 'UNVERIFIED',
         chat: found,
         citation_records: [],
+      };
+    }
+
+    if (p === '/api/v1/integration-status') {
+      const docs = await getDocsMeta();
+      const corpus = await getCorpusChunks();
+      const catalog = await getAgentCatalog();
+      const seed = await getAgentCorpusSeed();
+      const evalQs = await getAgentEvalQuestions();
+      return {
+        rag_module_connected: docs.length > 0,
+        agent_langgraph_connected: catalog.length > 0,
+        real_rag_documents_count: docs.length,
+        real_rag_article_chunks: corpus.length,
+        real_agent_catalog_count: catalog.length,
+        real_agent_seed_chunks: seed.length,
+        real_agent_eval_questions: evalQs.length,
+      };
+    }
+    if (p === '/api/v1/team-data/summary') {
+      const docs = await getDocsMeta();
+      const corpus = await getCorpusChunks();
+      const catalog = await getAgentCatalog();
+      const seed = await getAgentCorpusSeed();
+      const evalQs = await getAgentEvalQuestions();
+      const catByDom = {};
+      catalog.forEach((c) => { const d = c.domain || 'other'; catByDom[d] = (catByDom[d] || 0) + 1; });
+      const evalByCat = {};
+      evalQs.forEach((q) => { const c = q.category || 'Other'; evalByCat[c] = (evalByCat[c] || 0) + 1; });
+      return {
+        connected: true,
+        rag_branch: {
+          owner: 'Nguyễn Thanh Hiền (feature/rag)',
+          documents_count: docs.length,
+          parsed_article_chunks: corpus.length,
+          files: docs.map((d) => d.title || d.file_path),
+        },
+        agent_branch: {
+          owner: 'Đặng Thị Ngọc Ánh (feature/agent)',
+          catalog_documents_count: catalog.length,
+          catalog_by_domain: catByDom,
+          seed_article_chunks: seed.length,
+          eval_questions_count: evalQs.length,
+          eval_by_category: evalByCat,
+        },
+      };
+    }
+    if (p === '/api/v1/team-data/catalog') {
+      const catalog = await getAgentCatalog();
+      return { total: catalog.length, items: catalog };
+    }
+    if (p === '/api/v1/team-data/eval-questions') {
+      const allQs = await getAgentEvalQuestions();
+      const catF = (urlObj.searchParams.get('category') || '').toLowerCase();
+      const domF = (urlObj.searchParams.get('domain') || '').toLowerCase();
+      const filtered = allQs.filter((q) =>
+        (!catF || String(q.category || '').toLowerCase() === catF) &&
+        (!domF || String(q.domain || '').toLowerCase() === domF)
+      );
+      return { total: filtered.length, items: filtered };
+    }
+    if (p === '/api/v1/ask' && method === 'POST') {
+      const question = String(body.question || '').trim();
+      const seed = await getAgentCorpusSeed();
+      const qToks = tokenizeVi(question);
+      const seedHits = seed
+        .map((s) => {
+          const hToks = tokenizeVi(`${s.document_name} ${s.article || ''} ${s.topic || ''} ${s.content || ''}`);
+          const overlap = qToks.length ? qToks.filter((t) => hToks.includes(t)).length / qToks.length : 0;
+          return { s, overlap };
+        })
+        .filter((x) => x.overlap >= 0.2)
+        .sort((a, b) => b.overlap - a.overlap)
+        .slice(0, 3);
+      const citations = seedHits.map(({ s }) => ({
+        document_name: s.document_name,
+        document_number: s.document_number || null,
+        article: s.article || null,
+        clause: s.clause || null,
+        point: s.point || null,
+        url: null,
+        excerpt: String(s.content || '').slice(0, 500),
+        validation_status: 'VALID',
+      }));
+      return {
+        answer: citations.length
+          ? citations.map((c, i) => `[${i + 1}] ${c.document_name}${c.article ? ' — ' + c.article : ''}: ${c.excerpt}`).join('\n\n')
+          : 'Không tìm thấy đoạn luật khớp trực tiếp trong bộ dữ liệu thật; vui lòng mở Chatbot Tra cứu đầy đủ.',
+        citations,
+        citation_status: citations.length ? 'VALID' : 'NOT_VALIDATED',
+        request_id: uid('req'),
       };
     }
 

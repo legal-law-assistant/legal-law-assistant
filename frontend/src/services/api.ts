@@ -218,4 +218,13 @@ export const legalApi = {
       body: JSON.stringify({ question, conversation_id: conversationId }),
     }),
   getIntegrationStatus: () => apiFetch<TeamIntegrationStatus>('/api/v1/integration-status'),
+  getTeamDataSummary: () => apiFetch<any>('/api/v1/team-data/summary'),
+  getTeamCatalog: () => apiFetch<{ total: number; items: any[] }>('/api/v1/team-data/catalog'),
+  getTeamEvalQuestions: (category?: string, domain?: string) => {
+    const qs = new URLSearchParams();
+    if (category) qs.set('category', category);
+    if (domain) qs.set('domain', domain);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ total: number; items: any[] }>(`/api/v1/team-data/eval-questions${suffix}`);
+  },
 };
