@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,6 +46,7 @@ VERSIONS_DIR = FRONTEND_DIR / "versions"
 SRC_DIR = FRONTEND_DIR / "src"
 WORLD_DIR = FRONTEND_DIR / "world-3d"
 PACKAGED_DIR = FRONTEND_DIR / "packaged_ui"
+PACKAGED_ZIP = FRONTEND_DIR / "LEGAL_AI_WORLD_UI_PACKAGE.zip"
 README_PATH = FRONTEND_DIR / "README.md"
 
 IGNORE_PATTERNS = shutil.ignore_patterns(
@@ -86,7 +88,7 @@ def check_prior_versions_immutable(existing_nums: list[int]) -> None:
 
 
 def rewrite_static_html_for_package(html: str, is_world: bool = False) -> str:
-    """Chuyển đổi đường dẫn tuyệt đối `/static/...` thành đường dẫn tương đối cho bản đóng gói."""
+    """Chuyển đổi đường dẫn tuyệt đối `/static/...` thành đường dẫn tương đối và bật cờ static bundle."""
     out = (
         html.replace('src="/static/assets/', 'src="./assets/')
         .replace("src='/static/assets/", "src='./assets/")
@@ -99,6 +101,9 @@ def rewrite_static_html_for_package(html: str, is_world: bool = False) -> str:
     )
     if is_world:
         out = out.replace("'/static/assets/", "'./assets/").replace('"/static/assets/', '"./assets/')
+    static_flag = '<script>window.LEGAL_AI_STATIC_BUNDLE = true;</script>'
+    if "window.LEGAL_AI_STATIC_BUNDLE = true" not in out and "</head>" in out:
+        out = out.replace("</head>", f"  {static_flag}\n</head>", 1)
     return out
 
 
@@ -151,7 +156,8 @@ def package_active_ui(active_version: str, existing_versions: list[str]) -> Path
             content = rewrite_static_html_for_package(sp.read_text(encoding="utf-8"))
             (PACKAGED_DIR / dst_name).write_text(content, encoding="utf-8")
 
-    # 4. Tạo script mở nhanh trên Windows (dùng `python -m http.server`, không bị chặn Application Control)
+    # 4. Tạo .nojekyll (cho GitHub Pages) & script mở nhanh trên Windows
+    (PACKAGED_DIR / ".nojekyll").write_text("", encoding="utf-8")
     bat_content = """@echo off
 chcp 65001 >nul
 echo =====================================================================
@@ -174,6 +180,7 @@ pause
         "max_versions_policy": MAX_VERSIONS,
         "packaged_at_utc": datetime.now(timezone.utc).isoformat(),
         "total_packaged_files": file_count + 1,
+        "standalone_zip": PACKAGED_ZIP.name,
         "entry_points": {
             "world_3d": "index.html",
             "portal": "portal.html",
@@ -184,6 +191,13 @@ pause
     (PACKAGED_DIR / "MANIFEST.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+
+    # 6. Nén thành 1 tệp ZIP duy nhất để tải nhanh hoặc gửi deploy
+    with zipfile.ZipFile(PACKAGED_ZIP, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for fpath in sorted(PACKAGED_DIR.rglob("*")):
+            if fpath.is_file():
+                zf.write(fpath, f"LEGAL_AI_WORLD_{active_version}/" + fpath.relative_to(PACKAGED_DIR).as_posix())
+
     return PACKAGED_DIR
 
 

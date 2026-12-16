@@ -11,8 +11,9 @@
     "UI_06"
   ],
   "max_versions_policy": 23,
-  "packaged_at_utc": "2026-12-14T15:43:15.371010+00:00",
-  "total_packaged_files": 51,
+  "packaged_at_utc": "2026-12-16T01:10:57.148919+00:00",
+  "total_packaged_files": 52,
+  "standalone_zip": "LEGAL_AI_WORLD_UI_PACKAGE.zip",
   "entry_points": {
     "world_3d": "index.html",
     "portal": "portal.html",
