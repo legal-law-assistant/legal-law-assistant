@@ -1,0 +1,70 @@
+Số văn bản: 65
+Số chunk: 6632
+Độ dài text: trung bình 1106, lớn nhất 1799 ký tự
+Chunk > max-chars: 0
+
+2026_297_109_VBHN-VPQH.docx: 76 Điều -> 122 chunk
+Bảo vệ quyền lợi người tiêu dùng (19_2023_QH15).docx: 80 Điều -> 112 chunk
+DS_BoLuat_91-2015-QH13_Dan-su.doc.doc: 689 Điều -> 693 chunk
+DS_Luat_52-2014-QH13_Hon-nhan-gia-dinh_VBHN.docx: 133 Điều -> 137 chunk
+DS_NghiDinh_21-2021-ND-CP_Bao-dam-nghia-vu.doc: 62 Điều -> 71 chunk
+DS_NghiQuyet_01-2019-NQ-HDTP_Lai-suat.doc: 14 Điều -> 24 chunk
+DS_NghiQuyet_01-2020-NQ-HDTP_Tai-san-dong-ho.doc: 8 Điều -> 8 chunk
+DS_NghiQuyet_02-2022-NQ-HDTP_Boi-thuong-ngoai-hop-dong.doc: 13 Điều -> 26 chunk
+DS_VBHN_12-VPQH_To-tung-dan-su.docx: 519 Điều -> 645 chunk
+DS_VBHN_2161-BTP_ND99-2022_Dang-ky-bien-phap-bao-dam.pdf: 60 Điều -> 136 chunk
+DS_VBHN_67-2026_So-huu-tri-tue.docx: 240 Điều -> 321 chunk
+Luat_Ho-tich-2026_03-QH.docx: 30 Điều -> 34 chunk
+Nghị định quy định chi tiết Luật Đất đai.docx: 113 Điều -> 302 chunk
+07_VBHN-BGDĐT.pdf: 15 Điều -> 58 chunk
+19_2026_TT-BGDDT_m_688191.docx: 11 Điều -> 11 chunk
+38_2019_TT-BLDTBXH_m_435900 (1).docx: 14 Điều -> 22 chunk
+GD_Luat_124-2025-QH15_Giao-duc-nghe-nghiep.docx: 45 Điều -> 55 chunk
+GD_Luat_73-2025-QH15_Nha-giao.docx: 42 Điều -> 47 chunk
+GD_NghiDinh_238-2025-ND-CP_Hoc-phi.doc: 29 Điều -> 69 chunk
+GD_NghiDinh_66-2026-ND-CP_Mam-non-tu-thuc.docx: 15 Điều -> 39 chunk
+GD_NghiDinh_88-2022-ND-CP_Xu-phat-GDNN.docx: 45 Điều -> 110 chunk
+GD_NghiDinh_91-2026-ND-CP_Giao-duc-dai-hoc.docx: 15 Điều -> 36 chunk
+GD_NghiDinh_95-2026-ND-CP_Giao-duc-nghe-nghiep.docx: 35 Điều -> 58 chunk
+GD_NghiQuyet_217-2025-QH15_Mien-ho-tro-hoc-phi.docx: 5 Điều -> 5 chunk
+GD_NghiQuyet_248-2025-QH15_Co-che-dot-pha-giao-duc.docx: 9 Điều -> 12 chunk
+GD_ThongTu_06-2026-TT-BGDDT_Quy-che-tuyen-sinh.pdf: 25 Điều -> 53 chunk
+GD_ThongTu_13-2026-TT-BGDDT_Sua-quy-che-thi-THPT.doc: 23 Điều -> 24 chunk
+GD_ThongTu_24-2024-TT-BGDDT_Quy-che-thi-tot-nghiep-THPT.docx: 67 Điều -> 138 chunk
+GD_ThongTu_56-2026-TT-BGDDT_Quy-che-dao-tao-dai-hoc.docx: 30 Điều -> 52 chunk
+GD_VBHN_72-VPQH_Luat-Giao-duc.pdf: 114 Điều -> 154 chunk
+Luật-54-2026-QH16.docx: 8 Điều -> 51 chunk
+Luật Giáo dục đại học 125_2025_QH15.docx: 46 Điều -> 59 chunk
+Luật Trẻ em.docx: 106 Điều -> 114 chunk
+Nghị định 80_2017_NĐ-CP.docx: 17 Điều -> 18 chunk
+Thông tư 29_2024.docx: 18 Điều -> 18 chunk
+Thông tư số 15_2026_TT-BGDĐT.docx: 49 Điều -> 71 chunk
+Thông tư số 30_2024_TT-BGDĐT.docx: 26 Điều -> 36 chunk
+xử phạt hành chính ngành giáo dục .doc: 43 Điều -> 62 chunk
+GT_NghiDinh_119-2024-ND-CP_Thanh-toan-dien-tu.doc: 38 Điều -> 56 chunk
+GT_NghiDinh_130-2024-ND-CP_Phi-cao-toc.doc: 13 Điều -> 23 chunk
+GT_NghiDinh_168-2024-ND-CP_Xu-phat-giao-thong.docx: 55 Điều -> 276 chunk
+GT_NghiDinh_238-2026-ND-CP_Sua-ND168-2024-xu-phat.docx: 21 Điều -> 32 chunk
+GT_ThongTu_12-2025-TT-BXD_Tai-trong-kho-gioi-han-duong-bo.docx: 33 Điều -> 48 chunk
+GT_ThongTu_19-2026-TT-BXD_Sua-TT12-2025.docx: 10 Điều -> 13 chunk
+GT_ThongTu_56-2024-TT-BGTVT_QCVN-ben-xe.docx: 2 Điều -> 2 chunk
+GT_VBHN_144-2026_Luat-Duong-bo.docx: 86 Điều -> 145 chunk
+GT_VBHN_55-VPQH_Luat-Trat-tu-an-toan-giao-thong-duong-bo.pdf: 89 Điều -> 176 chunk
+GT_VBHN_65-2026_ND165-2024_Huong-dan-Luat-Duong-bo.docx: 71 Điều -> 186 chunk
+GT_VBHN_74-2026_TT38-2024_Toc-do-khoang-cach-an-toan.docx: 12 Điều -> 14 chunk
+Nghị định 151_2024_NĐ-CP hướng dẫn Luật TT.docx: 39 Điều -> 74 chunk
+Nghị định số 94_2026_NĐ-CP.docx: 43 Điều -> 73 chunk
+Thông tư số 108_2026_TT-BCA.doc: 43 Điều -> 81 chunk
+LD_Luat_74-2025-QH15_Viec-lam.doc: 55 Điều -> 64 chunk
+LD_Luat_84-2015-QH13_An-toan-ve-sinh-lao-dong.docx: 93 Điều -> 136 chunk
+LD_NghiDinh_135-2020-ND-CP_Tuoi-nghi-huu.docx: 9 Điều -> 12 chunk
+LD_NghiDinh_145-2020-ND-CP_Dieu-kien-lao-dong-quan-he-lao-dong.docx: 115 Điều -> 196 chunk
+LD_NghiDinh_158-2025-ND-CP_BHXH-bat-buoc.doc: 45 Điều -> 110 chunk
+LD_NghiDinh_161-2026-ND-CP_Tien-luong.docx: 7 Điều -> 11 chunk
+LD_NghiDinh_176-2025-ND-CP_Tro-cap-huu-tri-xa-hoi.doc: 8 Điều -> 10 chunk
+LD_NghiDinh_188-2025-ND-CP_Bao-hiem-y-te.doc: 72 Điều -> 165 chunk
+LD_NghiDinh_283-2026-ND-CP_Xu-phat-lao-dong-BHXH.docx: 68 Điều -> 217 chunk
+LD_NghiDinh_293-2025-ND-CP_Luong-toi-thieu-vung.docx: 5 Điều -> 8 chunk
+LD_NghiDinh_337-2025-ND-CP_Hop-dong-lao-dong-dien-tu.docx: 30 Điều -> 39 chunk
+LD_VBHN_18-2026_Bo-luat-Lao-dong.pdf: 220 Điều -> 254 chunk
+LD_VBHN_19-2026_Bao-hiem-xa-hoi.docx: 141 Điều -> 208 chunk
