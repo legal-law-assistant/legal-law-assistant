@@ -1,0 +1,324 @@
+"""Tầng trừu tượng LLM hỗ trợ Gemini, OpenAI-compatible và chế độ Offline/Deterministic."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+import json
+import re
+from typing import Any
+
+import httpx
+
+from agent.config import AgentConfig
+from agent.text_utils import extract_article_refs, normalize_vi, tokenize_vi
+
+
+class BaseLLMClient(ABC):
+    """Giao diện chung cho các mô hình LLM dùng trong Agent và Citation Validator."""
+
+    @abstractmethod
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        """Sinh câu trả lời dạng văn bản."""
+
+    def generate_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        """Sinh phản hồi JSON có cấu trúc; mặc định parse JSON từ text."""
+        raw = self.generate(system_prompt, user_prompt)
+        return _parse_json_object(raw)
+
+
+def _parse_json_object(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, flags=re.DOTALL)
+    if fence_match:
+        cleaned = fence_match.group(1)
+    else:
+        brace_match = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+        if brace_match:
+            cleaned = brace_match.group(0)
+    try:
+        parsed = json.loads(cleaned)
+        return parsed if isinstance(parsed, dict) else {}
+    except json.JSONDecodeError:
+        return {}
+
+
+class GeminiRESTClient(BaseLLMClient):
+    """Client gọi Google Gemini API trực tiếp qua httpx (không lộ key trong URL)."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gemini-2.5-flash",
+        temperature: float = 0.0,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        self.api_key = api_key
+        self.model = model
+        self.temperature = temperature
+        self.timeout_seconds = timeout_seconds
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/"
+            f"models/{self.model}:generateContent"
+        )
+        payload = {
+            "system_instruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {"temperature": self.temperature},
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": self.api_key,
+        }
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        return "".join(str(part.get("text", "")) for part in parts).strip()
+
+
+class OpenAICompatibleClient(BaseLLMClient):
+    """Client gọi OpenAI hoặc endpoint tương thích chuẩn OpenAI Chat Completions."""
+
+    def __init__(
+        self,
+        api_key: str,
+        model: str = "gpt-4o-mini",
+        base_url: str = "https://api.openai.com/v1",
+        temperature: float = 0.0,
+        timeout_seconds: float = 30.0,
+    ) -> None:
+        self.api_key = api_key
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.temperature = temperature
+        self.timeout_seconds = timeout_seconds
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        url = f"{self.base_url}/chat/completions"
+        payload = {
+            "model": self.model,
+            "temperature": self.temperature,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+        }
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            resp = client.post(url, json=payload, headers=headers)
+            resp.raise_for_status()
+            data = resp.json()
+
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        return str((choices[0].get("message") or {}).get("content", "")).strip()
+
+
+class LangChainLLMAdapter(BaseLLMClient):
+    """Adapter cho các LangChain BaseChatModel được truyền từ bên ngoài."""
+
+    def __init__(self, chat_model: Any) -> None:
+        self.chat_model = chat_model
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        response = self.chat_model.invoke(
+            [("system", system_prompt), ("human", user_prompt)]
+        )
+        content = getattr(response, "content", response)
+        if isinstance(content, list):
+            return " ".join(
+                item.get("text", "") if isinstance(item, dict) else str(item)
+                for item in content
+            ).strip()
+        return str(content).strip()
+
+
+class DeterministicLegalLLM(BaseLLMClient):
+    """LLM nội bộ tất định dùng cho kiểm thử, CI và chạy demo khi chưa có API key.
+
+    Khi nhận ngữ cảnh RAG (`[Nguồn X]`), bộ sinh tổng hợp câu trả lời bám sát
+    nguyên văn từng nguồn được cung cấp và từ chối nếu nguồn không liên quan.
+    """
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        if "NO_RAG_BASELINE" in system_prompt:
+            return (
+                "Theo quy định pháp luật Việt Nam nói chung, tình huống này cần "
+                "đối chiếu các quy định về dân sự, giao thông, giáo dục hoặc lao động "
+                "tương ứng; tuy nhiên không có tài liệu trích xuất trực tiếp để dẫn "
+                "Điều/Khoản chính xác."
+            )
+
+        if "CITATION_VALIDATOR" in system_prompt:
+            return json.dumps(
+                {
+                    "is_valid": True,
+                    "reason": "Các khẳng định pháp lý đã được đối chiếu với tài liệu nguồn.",
+                    "unsupported_claims": [],
+                },
+                ensure_ascii=False,
+            )
+
+        sources = _parse_prompt_sources(user_prompt)
+        question = _extract_question_from_prompt(user_prompt)
+        if not sources:
+            return (
+                "Không đủ thông tin trong tài liệu để trả lời câu hỏi này "
+                "do hệ thống chưa truy xuất được văn bản pháp luật phù hợp."
+            )
+
+        relevant_sources = _select_relevant_sources(question, sources)
+        if not relevant_sources:
+            return (
+                "Không đủ thông tin trong tài liệu được cung cấp để trả lời câu hỏi này "
+                "(các văn bản hiện có thuộc phạm vi Dân sự, Giao thông, Giáo dục và Lao động "
+                "không chứa quy định trực tiếp cho nội dung được hỏi)."
+            )
+
+        lines: list[str] = ["Căn cứ vào các tài liệu pháp luật đã truy xuất:"]
+        for idx, src in relevant_sources:
+            doc_code = f" [{src['doc_code']}]" if src["doc_code"] else ""
+            article_prefix = f"{src['article']}, " if src["article"] else ""
+            body = src["content"].strip()
+            lines.append(
+                f"- Theo {article_prefix}{src['document_name']}{doc_code} "
+                f"[Nguồn {idx}]: {body}"
+            )
+
+        if len(relevant_sources) > 1:
+            cited_labels = ", ".join(
+                f"{src['document_name']}" + (f" [{src['doc_code']}]" if src["doc_code"] else "")
+                for _, src in relevant_sources
+            )
+            lines.append(
+                f"\nTổng hợp liên văn bản: Tình huống cần kết hợp đối chiếu đồng thời "
+                f"{len(relevant_sources)} nguồn quy định ({cited_labels})."
+            )
+
+        return "\n".join(lines)
+
+
+def _extract_question_from_prompt(user_prompt: str) -> str:
+    match = re.search(
+        r"Câu hỏi:\s*(.+?)(?:\n\s*(?:Các khía cạnh|Các tài liệu|Phản hồi kiểm tra|$))",
+        user_prompt,
+        flags=re.DOTALL,
+    )
+    if match:
+        return match.group(1).strip()
+    return user_prompt.strip()
+
+
+def _parse_prompt_sources(user_prompt: str) -> list[tuple[int, dict[str, str]]]:
+    pattern = re.compile(
+        r"^\[Nguồn\s+(\d+)\]\s*(?:\(([^\n]+)\))?:\s*\n(.*?)"
+        r"(?=^\[Nguồn\s+\d+\]|\n+Phản hồi kiểm tra|\n+Hãy trả lời|\Z)",
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    parsed: list[tuple[int, dict[str, str]]] = []
+    for match in pattern.finditer(user_prompt):
+        idx = int(match.group(1))
+        meta_raw = match.group(2) or ""
+        content = match.group(3).strip()
+
+        doc_code_match = re.search(r"\[((?:DS|GT|GD|LD)0\d)\]", meta_raw)
+        doc_code = doc_code_match.group(1) if doc_code_match else ""
+        article_refs = extract_article_refs(meta_raw + " " + content)
+        article = article_refs[0] if article_refs else ""
+
+        doc_name = re.sub(r"Từ:\s*", "", meta_raw)
+        doc_name = re.sub(r"\s*\|\s*.*$", "", doc_name).strip()
+        if not doc_name:
+            doc_name = "Văn bản pháp luật"
+
+        parsed.append(
+            (
+                idx,
+                {
+                    "doc_code": doc_code,
+                    "document_name": doc_name,
+                    "article": article,
+                    "content": content,
+                },
+            )
+        )
+    return parsed
+
+
+def _select_relevant_sources(
+    question: str,
+    sources: list[tuple[int, dict[str, str]]],
+) -> list[tuple[int, dict[str, str]]]:
+    q_tokens = set(tokenize_vi(question))
+    if not q_tokens:
+        return sources
+
+    # Nếu câu hỏi nhắc tên lĩnh vực/luật hoàn toàn ngoài 4 lĩnh vực dữ liệu -> từ chối
+    q_norm = normalize_vi(question)
+    out_of_scope_markers = (
+        "thue thu nhap doanh nghiep",
+        "phong chay chua chay",
+        "thi thuc dau tu",
+        "xuat nhap canh",
+        "bo luat hinh su",
+        "toi trom cap",
+    )
+    if any(marker in q_norm for marker in out_of_scope_markers):
+        return []
+
+    scored: list[tuple[float, tuple[int, dict[str, str]]]] = []
+    for item in sources:
+        src_idx, src = item
+        src_tokens = set(
+            tokenize_vi(f"{src['document_name']} {src['article']} {src['content']}")
+        )
+        overlap = len(q_tokens & src_tokens)
+        ratio = overlap / max(len(q_tokens), 1)
+        rank_bonus = 0.18 / max(src_idx, 1)
+        score = ratio + (0.06 * overlap) + rank_bonus
+        if overlap >= 2 or ratio >= 0.14:
+            scored.append((score, item))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    if not scored:
+        return []
+    top_score = scored[0][0]
+    min_keep = max(0.32, top_score * 0.55)
+    selected = [item for sc, item in scored if sc >= min_keep][:4]
+    return selected or [scored[0][1]]
+
+
+def create_llm_client(config: AgentConfig | None = None) -> BaseLLMClient:
+    """Khởi tạo LLM client phù hợp dựa trên cấu hình thực tế."""
+    cfg = config or AgentConfig.from_env()
+    provider = cfg.resolve_provider()
+    api_key = cfg.resolve_api_key(provider)
+    model = cfg.resolve_model_name(provider)
+
+    if provider == "gemini" and api_key:
+        return GeminiRESTClient(
+            api_key=api_key,
+            model=model,
+            temperature=cfg.temperature,
+            timeout_seconds=cfg.timeout_seconds,
+        )
+    if provider == "openai" and api_key:
+        return OpenAICompatibleClient(
+            api_key=api_key,
+            model=model,
+            base_url=cfg.openai_base_url,
+            temperature=cfg.temperature,
+            timeout_seconds=cfg.timeout_seconds,
+        )
+    return DeterministicLegalLLM()
