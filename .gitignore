@@ -218,3 +218,12 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+.DS_Store
+__pycache__/
+data/raw/
+data/goc_html/
+data/interim/
+data/clean/
+data/processed/
+data/qdrant/
