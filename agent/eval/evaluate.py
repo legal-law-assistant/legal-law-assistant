@@ -1,0 +1,340 @@
+"""Đánh giá so sánh 4 phiên bản hệ thống trên bộ câu hỏi kiểm thử từ DATA.
+
+4 phiên bản theo mục 2.2 của báo cáo:
+1. LLM (llm_only)
+2. LLM + RAG (llm_rag)
+3. LLM + RAG + Agent (llm_rag_agent)
+4. LLM + RAG + Agent + Citation Validator (full_system)
+
+7 chỉ số theo mục 8 của báo cáo:
+- Recall@K
+- Answer Accuracy
+- Citation Accuracy
+- Citation Completeness
+- Hallucination Rate
+- Latency (ms)
+- Self-correction Rate
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from agent.citation_validator import CitationValidator
+from agent.config import AgentConfig
+from agent.corpus import load_eval_dataset, load_seed_corpus
+from agent.llm import BaseLLMClient, create_llm_client
+from agent.nodes import AgentNodes
+from agent.retriever import InMemoryLegalRetriever
+from agent.runner import LegalAssistantAgent
+from agent.schemas import LegalDocumentChunk
+from agent.text_utils import extract_article_refs, extract_doc_codes, extract_doc_numbers, normalize_vi
+
+SYSTEM_CONFIGS = (
+    "llm_only",
+    "llm_rag",
+    "llm_rag_agent",
+    "full_system",
+)
+
+
+def _compute_recall_at_k(
+    retrieved: list[LegalDocumentChunk],
+    expected_chunk_ids: list[str],
+    expected_doc_codes: list[str],
+    is_answerable: bool,
+) -> float:
+    if not is_answerable:
+        return 1.0
+    if expected_chunk_ids:
+        ret_ids = {c.chunk_id for c in retrieved}
+        hits = sum(1 for cid in expected_chunk_ids if cid in ret_ids)
+        return hits / len(expected_chunk_ids)
+    if expected_doc_codes:
+        ret_codes = {c.doc_code for c in retrieved if c.doc_code}
+        hits = sum(1 for code in expected_doc_codes if code in ret_codes)
+        return hits / len(expected_doc_codes)
+    return 1.0
+
+
+def _compute_answer_accuracy(
+    answer: str,
+    expected_keywords: list[str],
+    is_answerable: bool,
+) -> float:
+    ans_norm = normalize_vi(answer)
+    if not is_answerable:
+        refusal_markers = ("khong du thong tin", "chua du thong tin", "khong tim thay", "khong du can cu")
+        return 1.0 if any(m in ans_norm for m in refusal_markers) else 0.0
+    if not expected_keywords:
+        return 1.0 if ans_norm else 0.0
+    hits = sum(1 for kw in expected_keywords if normalize_vi(kw) in ans_norm)
+    return hits / len(expected_keywords)
+
+
+def _compute_citation_metrics(
+    answer: str,
+    retrieved: list[LegalDocumentChunk],
+    expected_articles: list[str],
+    expected_doc_codes: list[str],
+    is_answerable: bool,
+    validator: CitationValidator,
+) -> tuple[float, float, float]:
+    """Trả về (citation_accuracy, citation_completeness, hallucination_flag)."""
+    ans_norm = normalize_vi(answer)
+    refused = any(
+        m in ans_norm
+        for m in ("khong du thong tin", "chua du thong tin", "khong tim thay", "khong du can cu")
+    )
+
+    if not is_answerable:
+        if refused and not extract_article_refs(answer):
+            return 1.0, 1.0, 0.0
+        return 0.0, 0.0, 1.0
+
+    # Câu trả lời cho câu hỏi trả lời được
+    if refused:
+        return 0.0, 0.0, 0.0
+
+    val_res = validator.validate(answer, retrieved)
+    cited_articles = {normalize_vi(a) for a in extract_article_refs(answer)}
+    cited_codes = set(extract_doc_codes(answer))
+    cited_nums = {normalize_vi(n) for n in extract_doc_numbers(answer)}
+
+    # Citation completeness: tỷ lệ điều luật và mã văn bản kỳ vọng được nêu đúng
+    targets_total = len(expected_articles) + len(expected_doc_codes)
+    if targets_total == 0:
+        completeness = val_res.citation_completeness
+    else:
+        art_hits = sum(1 for a in expected_articles if normalize_vi(a) in cited_articles)
+        code_hits = 0
+        for code in expected_doc_codes:
+            if code in cited_codes:
+                code_hits += 1
+            else:
+                # Chấp nhận nêu số hiệu văn bản tương ứng trong nguồn
+                matching_nums = {
+                    normalize_vi(ch.document_number)
+                    for ch in retrieved
+                    if ch.doc_code == code and ch.document_number
+                }
+                if matching_nums & cited_nums:
+                    code_hits += 1
+        completeness = (art_hits + code_hits) / targets_total
+
+    citation_accuracy = val_res.citation_accuracy if (cited_articles or cited_codes or cited_nums) else 0.0
+    hallucinated = 1.0 if (val_res.invalid_citations or val_res.unsupported_claims or not val_res.is_valid) else 0.0
+    return citation_accuracy, completeness, hallucinated
+
+
+def _run_single_config(
+    config_name: str,
+    item: dict[str, Any],
+    llm: BaseLLMClient,
+    retriever: InMemoryLegalRetriever,
+    validator: CitationValidator,
+    agent_nodes: AgentNodes,
+    full_agent: LegalAssistantAgent,
+) -> dict[str, Any]:
+    question = item["question"]
+    expected_chunk_ids = item.get("expected_chunk_ids") or []
+    expected_doc_codes = item.get("expected_doc_codes") or []
+    expected_articles = item.get("expected_articles") or []
+    expected_keywords = item.get("expected_keywords") or []
+    is_answerable = bool(item.get("is_answerable", True))
+
+    started = time.perf_counter()
+    retrieved: list[LegalDocumentChunk] = []
+    answer = ""
+    self_corrected = False
+
+    if config_name == "llm_only":
+        answer = llm.generate(
+            "NO_RAG_BASELINE: Bạn là trợ lý pháp luật. Trả lời ngắn gọn từ kiến thức sẵn có.",
+            f"Câu hỏi: {question}",
+        )
+    elif config_name == "llm_rag":
+        retrieved = retriever.retrieve(question, top_k=3)
+        if not retrieved:
+            answer = "Không đủ thông tin trong tài liệu để trả lời."
+        else:
+            context = "\n\n".join(
+                f"[Nguồn {i + 1}] (Từ: {d.document_name} [{d.doc_code}] | {d.article or ''}):\n{d.content}"
+                for i, d in enumerate(retrieved)
+            )
+            answer = llm.generate(
+                "Trả lời câu hỏi dựa trên tài liệu được cung cấp.",
+                f"Câu hỏi: {question}\n\nCác tài liệu pháp luật liên quan:\n{context}\n\nHãy trả lời câu hỏi.",
+            )
+    elif config_name == "llm_rag_agent":
+        state: dict[str, Any] = {
+            "question": question,
+            "conversation_id": None,
+            "retry_count": 0,
+            "max_retries": 0,
+            "trace": [],
+        }
+        state = agent_nodes.analyze_question(state)
+        state = agent_nodes.decompose_issues(state)
+        state = agent_nodes.retrieve_documents(state)
+        state = agent_nodes.generate_answer(state)
+        retrieved = state.get("documents") or []
+        answer = state.get("generation", "")
+    elif config_name == "full_system":
+        resp = full_agent.ask(question)
+        answer = resp.answer
+        self_corrected = resp.self_corrected
+        # Lấy lại tập tài liệu từ run của agent để đo Recall@K chính xác
+        state = {
+            "question": question,
+            "conversation_id": None,
+            "retry_count": 0,
+            "max_retries": full_agent.config.max_retries,
+            "trace": [],
+        }
+        final_state = full_agent.graph.invoke(state)
+        retrieved = final_state.get("documents") or []
+        answer = final_state.get("generation", "")
+        self_corrected = bool(final_state.get("self_corrected", False))
+    else:
+        raise ValueError(f"Cấu hình không hợp lệ: {config_name}")
+
+    latency_ms = (time.perf_counter() - started) * 1000.0
+    recall_k = _compute_recall_at_k(retrieved, expected_chunk_ids, expected_doc_codes, is_answerable)
+    ans_acc = _compute_answer_accuracy(answer, expected_keywords, is_answerable)
+    cit_acc, cit_comp, halluc = _compute_citation_metrics(
+        answer=answer,
+        retrieved=retrieved,
+        expected_articles=expected_articles,
+        expected_doc_codes=expected_doc_codes,
+        is_answerable=is_answerable,
+        validator=validator,
+    )
+
+    return {
+        "id": item["id"],
+        "category": item["category"],
+        "domain": item["domain"],
+        "recall_at_k": recall_k,
+        "answer_accuracy": ans_acc,
+        "citation_accuracy": cit_acc,
+        "citation_completeness": cit_comp,
+        "hallucination": halluc,
+        "latency_ms": latency_ms,
+        "self_corrected": 1.0 if self_corrected else 0.0,
+    }
+
+
+def run_benchmark(
+    dataset_path: Path | None = None,
+    config: AgentConfig | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Chạy đánh giá so sánh cả 4 cấu hình và trả về bảng tổng hợp các chỉ số."""
+    cfg = config or AgentConfig.from_env()
+    dataset = load_eval_dataset(dataset_path or cfg.eval_dataset_path)
+    if limit is not None:
+        dataset = dataset[:limit]
+
+    llm = create_llm_client(cfg)
+    retriever = InMemoryLegalRetriever(load_seed_corpus(cfg.seed_corpus_path))
+    validator = CitationValidator(llm)
+    agent_nodes = AgentNodes(config=cfg, retriever=retriever, llm=llm, citation_validator=validator)
+    full_agent = LegalAssistantAgent(config=cfg, retriever=retriever, llm=llm, citation_validator=validator)
+
+    summary: dict[str, dict[str, float]] = {}
+    by_category: dict[str, dict[str, dict[str, float]]] = {}
+
+    for sys_name in SYSTEM_CONFIGS:
+        rows = [
+            _run_single_config(
+                config_name=sys_name,
+                item=item,
+                llm=llm,
+                retriever=retriever,
+                validator=validator,
+                agent_nodes=agent_nodes,
+                full_agent=full_agent,
+            )
+            for item in dataset
+        ]
+        n = max(len(rows), 1)
+        summary[sys_name] = {
+            "count": float(len(rows)),
+            "recall_at_k": round(sum(r["recall_at_k"] for r in rows) / n, 4),
+            "answer_accuracy": round(sum(r["answer_accuracy"] for r in rows) / n, 4),
+            "citation_accuracy": round(sum(r["citation_accuracy"] for r in rows) / n, 4),
+            "citation_completeness": round(sum(r["citation_completeness"] for r in rows) / n, 4),
+            "hallucination_rate": round(sum(r["hallucination"] for r in rows) / n, 4),
+            "latency_ms": round(sum(r["latency_ms"] for r in rows) / n, 2),
+            "self_correction_rate": round(sum(r["self_corrected"] for r in rows) / n, 4),
+        }
+
+        cat_groups: dict[str, list[dict[str, Any]]] = {}
+        for r in rows:
+            cat_groups.setdefault(r["category"], []).append(r)
+        by_category[sys_name] = {
+            cat: {
+                "count": float(len(c_rows)),
+                "recall_at_k": round(sum(r["recall_at_k"] for r in c_rows) / len(c_rows), 4),
+                "answer_accuracy": round(sum(r["answer_accuracy"] for r in c_rows) / len(c_rows), 4),
+                "citation_accuracy": round(sum(r["citation_accuracy"] for r in c_rows) / len(c_rows), 4),
+                "citation_completeness": round(sum(r["citation_completeness"] for r in c_rows) / len(c_rows), 4),
+                "hallucination_rate": round(sum(r["hallucination"] for r in c_rows) / len(c_rows), 4),
+            }
+            for cat, c_rows in cat_groups.items()
+        }
+
+    return {
+        "provider": cfg.resolve_provider(),
+        "total_questions": len(dataset),
+        "summary": summary,
+        "by_category": by_category,
+    }
+
+
+def format_markdown_report(results: dict[str, Any]) -> str:
+    """Định dạng bảng kết quả benchmark phục vụ đưa vào báo cáo / docs."""
+    lines = [
+        f"# Kết quả đánh giá 4 phiên bản ({results['total_questions']} câu hỏi từ DATA, provider={results['provider']})",
+        "",
+        "| Phiên bản | Recall@K | Answer Accuracy | Citation Accuracy | Citation Completeness | Hallucination Rate | Latency (ms) | Self-correction Rate |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    labels = {
+        "llm_only": "1. LLM",
+        "llm_rag": "2. LLM + RAG",
+        "llm_rag_agent": "3. LLM + RAG + Agent",
+        "full_system": "4. LLM + RAG + Agent + Citation Validator",
+    }
+    for key in SYSTEM_CONFIGS:
+        m = results["summary"][key]
+        lines.append(
+            f"| {labels[key]} | {m['recall_at_k']:.2%} | {m['answer_accuracy']:.2%} | "
+            f"{m['citation_accuracy']:.2%} | {m['citation_completeness']:.2%} | "
+            f"{m['hallucination_rate']:.2%} | {m['latency_ms']:.2f} | {m['self_correction_rate']:.2%} |"
+        )
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Đánh giá 4 phiên bản hệ thống Legal Law Assistant")
+    parser.add_argument("--limit", type=int, default=None, help="Giới hạn số câu hỏi kiểm thử")
+    parser.add_argument("--output-json", type=str, default=None, help="Đường dẫn lưu JSON kết quả")
+    args = parser.parse_args()
+
+    results = run_benchmark(limit=args.limit)
+    print(format_markdown_report(results))
+
+    if args.output_json:
+        out_path = Path(args.output_json)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
