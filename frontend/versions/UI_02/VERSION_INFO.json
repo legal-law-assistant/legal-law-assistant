@@ -1,0 +1,22 @@
+{
+  "version": "UI_02",
+  "version_number": 2,
+  "parent_version": "UI_01",
+  "max_versions": 23,
+  "immutable": false,
+  "created_at": "2026-12-07T17:43:00+07:00",
+  "git_branch": "feature/frontend",
+  "target_remote": "world3d (https://github.com/dlhchu98-sketch/legal-ai-world-3d.git)",
+  "title": "UI_02 — Galaxy Splash & Intro, 11 Realistic 3D Models, 3D Character Story Videos, ChatGPT Galaxy Chatbot, Rich Admin Accuracy & Swagger Explorer",
+  "changes_from_previous": [
+    "Đổi nền Splash Screen sang Xanh Galaxy, thay logo vuông bằng ảnh Cân Công Lý tách nền trong suốt (scales-gold.png), giữ duy nhất tiêu đề LEGAL AI WORLD.",
+    "Bổ sung trang Intro Xanh Galaxy hiển thị nội dung LEGAL AI ASSISTANT + slogan trước khi bước vào thế giới 3D.",
+    "Xóa chú thích cuối khung Trợ lý 3D, cập nhật nguyên văn định nghĩa Citation Validator, viết lại toàn bộ định nghĩa theo phong cách ngắn gọn trọng tâm SV Bách Khoa CNTT, gắn link giải thích thực tế trên Google kèm nút quay lại giải thích ban đầu.",
+    "Nâng cấp toàn bộ 5 Video từng chương thành Video Câu chuyện 3D có nhân vật cụ thể (Three.js StoryVideo3DPlayer) với 4 cảnh kể chuyện, phụ đề VI và tùy chọn giọng đọc.",
+    "Thay thế toàn bộ 11 vật thể hình học trên 11 bục Legal Discovery bằng 11 mô hình 3D chân thực giữ nguyên bố cục và vị trí bục.",
+    "Bỏ gợi ý/câu hỏi mẫu dựng sẵn trong Zone 03, Zone 04 và Chatbot để người kiểm thử nhập tự do bất kỳ câu hỏi nào.",
+    "Thiết kế lại Chatbot người dùng theo bố cục ChatGPT trên nền Xanh Galaxy (bỏ dòng disclaimer cuối ô chat, ô nhập trống hoàn toàn), thể hiện đầy đủ công dụng bộ lọc Lĩnh vực & Thời điểm hiệu lực.",
+    "Nâng cấp User Portal sang nền Xanh Galaxy, mở rộng Admin Portal với bảng Đo Độ Chính Xác Dự án & nhiều tác vụ bấm chọn trực tiếp.",
+    "Xây dựng Interactive Swagger OpenAPI Explorer (swagger.html) chạy không lỗi cả trên Localhost và GitHub Pages."
+  ]
+}

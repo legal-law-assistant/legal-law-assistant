@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video Thuyết Trình — Trợ lý tra cứu pháp luật (RAG, Multi-Agent & Citation Validator)</title>
+  <meta name="description" content="Video câu chuyện thuyết trình dự án Trợ lý tra cứu pháp luật sử dụng RAG, Agent và cơ chế tự kiểm tra trích dẫn (Citation Validator) — Full HD 1080p." />
+  <meta property="og:title" content="Video Thuyết Trình Dự Án — LEGAL AI ASSISTANT" />
+  <meta property="og:description" content="Hành trình xây dựng Trợ lý tra cứu pháp luật sử dụng RAG, Multi-Agent và cơ chế tự kiểm tra trích dẫn (Citation Validator)." />
+  <meta property="og:type" content="video.other" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    body {
+      font-family: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(ellipse at 20% 15%, #163368 0%, #0A1633 48%, #050B1A 100%);
+      color: #F1F5F9;
+      min-height: 100vh;
+    }
+    .glass-card {
+      background: rgba(15, 29, 61, 0.72);
+      border: 1px solid rgba(96, 165, 250, 0.22);
+      backdrop-filter: blur(14px);
+      border-radius: 18px;
+      box-shadow: 0 20px 50px rgba(2, 6, 23, 0.55);
+    }
+    .chapter-btn {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      transition: all 0.18s ease;
+    }
+    .chapter-btn:hover {
+      background: rgba(30, 58, 138, 0.45);
+      border-color: rgba(96, 165, 250, 0.45);
+      transform: translateY(-1px);
+    }
+    .chapter-btn.active {
+      background: linear-gradient(135deg, rgba(37, 99, 235, 0.38), rgba(14, 165, 233, 0.22));
+      border-color: #60A5FA;
+      box-shadow: 0 0 0 1px rgba(96, 165, 250, 0.35);
+    }
+    video {
+      background: #030712;
+    }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 9999px; }
+  </style>
+</head>
+<body class="flex flex-col">
+  <!-- Top Header -->
+  <header class="border-b border-blue-400/15 bg-slate-950/60 backdrop-blur-md sticky top-0 z-30">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <a href="./" class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-cyan-400 text-slate-950 flex items-center justify-center font-bold shrink-0 shadow-lg shadow-blue-500/25">
+          <i data-lucide="scale" class="w-5 h-5"></i>
+        </div>
+        <div class="min-w-0">
+          <div class="text-sm font-bold tracking-tight text-white truncate">LEGAL AI ASSISTANT</div>
+          <div class="text-[11px] text-blue-300/80 truncate">Video thuyết trình dự án · Full HD 1080p</div>
+        </div>
+      </a>
+
+      <div class="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <a href="./" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white transition shadow-lg shadow-blue-600/25">
+          <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+          <span>Mở Ứng dụng Tra cứu</span>
+        </a>
+        <a href="./video_thuyet_trinh_legal_ai.mp4" download="video_thuyet_trinh_legal_ai.mp4"
+           class="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800/90 hover:bg-slate-700 text-blue-200 border border-blue-400/25 transition">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i>
+          <span>Tải MP4</span>
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Cinema Section -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 lg:py-8">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      <!-- Left: Video Player + Project Info -->
+      <div class="lg:col-span-8 space-y-5">
+        <div class="glass-card overflow-hidden p-2 sm:p-3">
+          <div class="relative rounded-xl overflow-hidden aspect-video bg-slate-950 shadow-2xl">
+            <video
+              id="presentationVideo"
+              class="w-full h-full object-contain"
+              controls
+              playsinline
+              preload="metadata"
+              src="./video_thuyet_trinh_legal_ai.mp4">
+              <track kind="subtitles" srclang="vi" label="Phụ đề Tiếng Việt (Tùy chọn)" src="./subtitles.vtt" />
+              Trình duyệt của bạn không hỗ trợ phát video HTML5.
+              <a href="./video_thuyet_trinh_legal_ai.mp4" class="underline text-blue-400">Nhấn vào đây để tải hoặc xem trực tiếp video MP4</a>.
+            </video>
+          </div>
+
+          <div class="px-2 pt-3 pb-1 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2 text-xs text-blue-200/90">
+              <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200 font-semibold">
+                <i data-lucide="film" class="w-3.5 h-3.5"></i> 1080p Full HD · 08:30
+              </span>
+              <span id="currentChapterBadge" class="text-slate-300 font-medium truncate">
+                Phần 1 · Mở đầu câu chuyện
+              </span>
+            </div>
+
+            <div class="flex items-center gap-2">
+              <button onclick="copyShareLink()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 hover:bg-slate-700 text-slate-200 border border-slate-600/50 transition">
+                <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
+                <span id="copyBtnText">Sao chép link chia sẻ</span>
+              </button>
+              <a href="./video_thuyet_trinh_legal_ai.mp4" download="video_thuyet_trinh_legal_ai.mp4"
+                 class="sm:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800/80 text-blue-200 border border-blue-400/25">
+                <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                <span>Tải về</span>
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <!-- Story Title & Summary Card -->
+        <div class="glass-card p-5 sm:p-6 space-y-4">
+          <div class="space-y-1.5">
+            <div class="text-xs font-semibold uppercase tracking-wider text-cyan-300">Câu chuyện hình thành & phát triển dự án</div>
+            <h1 class="text-lg sm:text-2xl font-bold text-white leading-snug">
+              Trợ lý tra cứu pháp luật sử dụng RAG, Agent và Cơ chế tự kiểm tra trích dẫn (Citation Validator)
+            </h1>
+          </div>
+          <p class="text-sm text-slate-300 leading-relaxed">
+            Bắt đầu từ câu chuyện của một người lao động bất ngờ nhận thông báo nghỉ việc không báo trước, video dẫn dắt hành trình nhóm xây dựng trợ lý pháp lý AI trên nền tảng <strong>20 văn bản pháp luật Việt Nam (12.679 đơn vị Điều/Khoản/Điểm)</strong>, kết hợp kiến trúc <strong>Multi-Agent RAG</strong> cùng chốt chặn <strong>Citation Validator 6 tiêu chí</strong> để tự đối chiếu và hiệu chỉnh từng nhận định pháp lý trước khi phản hồi người dùng.
+          </p>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+            <div class="rounded-xl bg-slate-900/65 border border-blue-400/15 p-3">
+              <div class="text-[11px] text-slate-400">Nguyễn Thanh Hiền</div>
+              <div class="text-xs font-semibold text-blue-200 mt-0.5">Dữ liệu Pháp luật & RAG</div>
+            </div>
+            <div class="rounded-xl bg-slate-900/65 border border-blue-400/15 p-3">
+              <div class="text-[11px] text-slate-400">Đặng Thị Ngọc Ánh</div>
+              <div class="text-xs font-semibold text-blue-200 mt-0.5">Multi-Agent & Validator</div>
+            </div>
+            <div class="rounded-xl bg-slate-900/65 border border-blue-400/15 p-3">
+              <div class="text-[11px] text-slate-400">Đỗ Lê Hân</div>
+              <div class="text-xs font-semibold text-blue-200 mt-0.5">Backend, Frontend & UI</div>
+            </div>
+            <div class="rounded-xl bg-slate-900/65 border border-blue-400/15 p-3">
+              <div class="text-[11px] text-slate-400">Nguyễn Thị Nhi</div>
+              <div class="text-xs font-semibold text-blue-200 mt-0.5">Docker, CI/CD & Testing</div>
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-slate-700/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-400">
+            <span>Lưu ý: Sản phẩm hỗ trợ tra cứu và tổng hợp căn cứ pháp luật, không thay thế tư vấn pháp lý chính thức.</span>
+            <div class="flex items-center gap-3">
+              <a href="./" class="text-cyan-300 hover:text-cyan-200 font-semibold inline-flex items-center gap-1">
+                <span>Trải nghiệm User Portal</span>
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </a>
+              <a href="./#admin" class="text-blue-300 hover:text-blue-200 font-semibold inline-flex items-center gap-1">
+                <span>Mở Admin Portal</span>
+                <i data-lucide="arrow-up-right" class="w-3.5 h-3.5"></i>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Interactive 8 Story Chapters -->
+      <aside class="lg:col-span-4 glass-card p-4 sm:p-5 space-y-3.5">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-sm font-bold text-white flex items-center gap-2">
+              <i data-lucide="list-video" class="w-4 h-4 text-cyan-400"></i>
+              <span>Mục lục 8 phân cảnh câu chuyện</span>
+            </h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">Nhấn vào từng phần để tua nhanh đến phân cảnh tương ứng</p>
+          </div>
+        </div>
+
+        <div id="chapterList" class="space-y-2"></div>
+      </aside>
+    </div>
+  </main>
+
+  <script>
+    const CHAPTERS = [
+      { id: 1, start: 0, end: 54.0, timeLabel: "00:00", title: "Phần 1 · Mở đầu: Buổi chiều bị cho nghỉ việc", desc: "Tình huống thực tế của người lao động bị chấm dứt hợp đồng đột ngột." },
+      { id: 2, start: 54.0, end: 101.6, timeLabel: "00:54", title: "Phần 2 · Khoảng cách giữa pháp luật và người dân", desc: "Khó khăn khi tự đối chiếu hàng chục văn bản, Điều, Khoản, Điểm." },
+      { id: 3, start: 101.6, end: 143.3, timeLabel: "01:42", title: "Phần 3 · Khởi nguồn ý tưởng: Trợ lý tự kiểm chứng", desc: "Từ chatbot thông thường đến trợ lý pháp lý biết tự kiểm tra căn cứ." },
+      { id: 4, start: 143.3, end: 212.0, timeLabel: "02:23", title: "Phần 4 · Kiến trúc Dữ liệu, RAG & Multi-Agent", desc: "Chuẩn hóa 12.679 đơn vị luật, truy xuất Hybrid RAG và phân rã câu hỏi." },
+      { id: 5, start: 212.0, end: 295.6, timeLabel: "03:32", title: "Phần 5 · Cao trào: Cơ chế Citation Validator", desc: "Chốt chặn 6 tiêu chí kiểm chứng trích dẫn và vòng lặp Self-Correction." },
+      { id: 6, start: 295.6, end: 352.6, timeLabel: "04:56", title: "Phần 6 · Bốn mảnh ghép phối hợp xây dựng", desc: "Sự kết hợp giữa Dữ liệu, AI Agent, Full-stack UI và Kiểm thử CI/CD." },
+      { id: 7, start: 352.6, end: 455.7, timeLabel: "05:53", title: "Phần 7 · Trải nghiệm Demo sản phẩm thực tế", desc: "Người dùng đặt câu hỏi trực tiếp và kiểm tra bảng đối chiếu trích dẫn." },
+      { id: 8, start: 455.7, end: 511.0, timeLabel: "07:36", title: "Phần 8 · Kết thúc: Giá trị đằng sau từng trích dẫn", desc: "Quay lại câu chuyện người lao động và thông điệp tiếp cận pháp luật minh bạch." }
+    ];
+
+    const video = document.getElementById("presentationVideo");
+    const chapterListEl = document.getElementById("chapterList");
+    const currentBadgeEl = document.getElementById("currentChapterBadge");
+
+    function renderChapters(activeId = 1) {
+      chapterListEl.innerHTML = CHAPTERS.map(ch => `
+        <button
+          type="button"
+          onclick="seekChapter(${ch.start}, ${ch.id})"
+          class="chapter-btn ${ch.id === activeId ? 'active' : ''} w-full text-left rounded-xl p-3 flex items-start gap-3">
+          <span class="px-2 py-1 rounded-lg bg-blue-500/20 text-cyan-300 font-mono text-[11px] font-bold shrink-0 mt-0.5">
+            ${ch.timeLabel}
+          </span>
+          <div class="min-w-0">
+            <div class="text-xs font-semibold text-white leading-snug">${ch.title}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5 leading-snug">${ch.desc}</div>
+          </div>
+        </button>
+      `).join("");
+    }
+
+    function seekChapter(seconds, id) {
+      video.currentTime = seconds;
+      video.play().catch(() => {});
+      renderChapters(id);
+    }
+
+    video.addEventListener("timeupdate", () => {
+      const t = video.currentTime || 0;
+      const active = CHAPTERS.find(c => t >= c.start && t < c.end) || CHAPTERS[0];
+      currentBadgeEl.textContent = active.title;
+      renderChapters(active.id);
+    });
+
+    function copyShareLink() {
+      const url = window.location.href;
+      navigator.clipboard.writeText(url).then(() => {
+        const el = document.getElementById("copyBtnText");
+        el.textContent = "Đã sao chép link!";
+        setTimeout(() => { el.textContent = "Sao chép link chia sẻ"; }, 2200);
+      });
+    }
+
+    renderChapters(1);
+    if (window.lucide) window.lucide.createIcons();
+  </script>
+</body>
+</html>

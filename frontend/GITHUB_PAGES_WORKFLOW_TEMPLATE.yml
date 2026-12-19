@@ -1,0 +1,43 @@
+# Mẫu GitHub Actions Workflow để Nguyễn Thị Nhi (feature/devops) bật GitHub Pages
+# Cách dùng: Sao chép file này vào `.github/workflows/pages.yml` và bật Settings -> Pages -> Source: GitHub Actions
+# Link sau khi bật: https://legal-law-assistant.github.io/legal-law-assistant/
+
+name: Deploy Legal AI World 3D UI to GitHub Pages
+
+on:
+  push:
+    branches: ["main", "develop", "feature/frontend"]
+    paths:
+      - "frontend/packaged_ui/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload packaged UI artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "frontend/packaged_ui"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,407 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEGAL AI WORLD — Hệ thống Trợ lý Tra cứu Pháp luật Thông minh 3D</title>
+  <meta name="description" content="LEGAL AI ASSISTANT — Tra cứu pháp luật thông minh, tìm kiếm chính xác, trích dẫn có kiểm chứng. Trải nghiệm thế giới 3D tương tác RAG, Multi-Agent và Citation Validator." />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+
+  <!-- Three.js r169 ES Module Importmap -->
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+
+  <style>
+    :root {
+      --navy-deep: #050d24;
+      --gold-legal: #f59e0b;
+      --cyan-ai: #22d3ee;
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background:
+        radial-gradient(ellipse at 20% 20%, rgba(37, 99, 235, 0.32) 0%, transparent 50%),
+        radial-gradient(ellipse at 82% 28%, rgba(6, 182, 212, 0.25) 0%, transparent 48%),
+        radial-gradient(ellipse at 50% 85%, rgba(79, 70, 229, 0.26) 0%, transparent 55%),
+        linear-gradient(160deg, #03091a 0%, #071638 45%, #040d24 100%);
+      color: #f8fafc;
+      font-family: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+
+    /* Deep Blue Galaxy Cosmic Background (Splash, Intro & User Chatbot Workspace) */
+    .galaxy-bg {
+      background:
+        radial-gradient(circle at 18% 22%, rgba(56, 189, 248, 0.28) 0%, transparent 42%),
+        radial-gradient(circle at 80% 18%, rgba(99, 102, 241, 0.30) 0%, transparent 45%),
+        radial-gradient(circle at 52% 82%, rgba(14, 165, 233, 0.24) 0%, transparent 50%),
+        radial-gradient(circle at 50% 50%, #0c2356 0%, #061333 52%, #020817 100%);
+      position: relative;
+    }
+    .galaxy-bg::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        radial-gradient(1.5px 1.5px at 12% 18%, rgba(255,255,255,0.85), transparent),
+        radial-gradient(1px 1px at 26% 68%, rgba(125,211,252,0.85), transparent),
+        radial-gradient(1.8px 1.8px at 42% 32%, rgba(255,255,255,0.8), transparent),
+        radial-gradient(1px 1px at 58% 14%, rgba(186,230,253,0.9), transparent),
+        radial-gradient(1.5px 1.5px at 74% 48%, rgba(255,255,255,0.8), transparent),
+        radial-gradient(1.2px 1.2px at 88% 24%, rgba(103,232,249,0.9), transparent),
+        radial-gradient(1px 1px at 18% 85%, rgba(255,255,255,0.7), transparent),
+        radial-gradient(1.5px 1.5px at 66% 78%, rgba(147,197,253,0.85), transparent),
+        radial-gradient(1.2px 1.2px at 92% 72%, rgba(255,255,255,0.75), transparent),
+        radial-gradient(1px 1px at 34% 12%, rgba(253,230,138,0.8), transparent);
+      background-size: 380px 380px;
+      opacity: 0.78;
+      animation: starDrift 48s linear infinite;
+    }
+    @keyframes starDrift {
+      from { background-position: 0 0; }
+      to { background-position: 380px 190px; }
+    }
+
+    .glass-panel {
+      background: linear-gradient(145deg, rgba(11, 29, 64, 0.82), rgba(5, 16, 40, 0.9));
+      border: 1px solid rgba(125, 211, 252, 0.22);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+    }
+
+    .glass-pill {
+      background: rgba(10, 27, 58, 0.72);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      backdrop-filter: blur(12px);
+    }
+
+    /* Projected 3D Building Floating Labels */
+    .world-3d-label {
+      position: absolute;
+      top: 0;
+      left: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 11px;
+      border-radius: 9999px;
+      background: rgba(7, 20, 43, 0.84);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      backdrop-filter: blur(10px);
+      color: #f8fafc;
+      cursor: pointer;
+      transition: opacity 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+      box-shadow: 0 8px 24px rgba(2, 6, 23, 0.45);
+      user-select: none;
+      white-space: nowrap;
+    }
+    .world-3d-label:hover,
+    .world-3d-label.is-active {
+      background: rgba(12, 34, 72, 0.94);
+      border-color: rgba(34, 211, 238, 0.85);
+      box-shadow: 0 0 22px rgba(34, 211, 238, 0.35);
+    }
+    .world-3d-label-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 9999px;
+      flex-shrink: 0;
+    }
+    .world-3d-label-text {
+      display: flex;
+      flex-direction: column;
+      text-align: left;
+      line-height: 1.15;
+    }
+    .world-3d-label-code {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      color: #7dd3fc;
+    }
+    .world-3d-label-title {
+      font-size: 11px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+
+    .scales-float {
+      animation: scalesFloat 3.4s ease-in-out infinite;
+      filter: drop-shadow(0 0 28px rgba(245, 158, 11, 0.48)) drop-shadow(0 0 55px rgba(34, 211, 238, 0.28));
+    }
+    @keyframes scalesFloat {
+      0%, 100% { transform: translateY(0); }
+      50% { transform: translateY(-7px); }
+    }
+
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.32); border-radius: 9999px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+  </style>
+</head>
+<body>
+  <!-- STAGE 1: GALAXY BLUE SPLASH SCREEN (Transparent Gold Scales + Only LEGAL AI WORLD title) -->
+  <div id="loadingCurtain" class="fixed inset-0 z-[110] galaxy-bg flex flex-col items-center justify-center p-6 transition-opacity duration-700">
+    <div class="relative z-10 flex flex-col items-center text-center">
+      <img id="splashScalesImg" src="/static/assets/scales-gold.png" alt="Cân Công Lý" class="w-40 sm:w-48 h-auto object-contain scales-float select-none" />
+      <h1 class="mt-6 text-2xl sm:text-4xl font-extrabold tracking-[0.14em] text-white drop-shadow-[0_4px_24px_rgba(34,211,238,0.45)]">
+        LEGAL AI WORLD
+      </h1>
+    </div>
+  </div>
+
+  <!-- STAGE 2: DEDICATED INTRO LANDING PAGE (Shows Image 3 content BEFORE entering 3D World) -->
+  <div id="introLandingScreen" class="fixed inset-0 z-[100] hidden galaxy-bg flex flex-col items-center justify-center p-6 transition-opacity duration-500">
+    <div class="relative z-10 max-w-3xl w-full text-center space-y-6 px-4">
+      <img id="introScalesImg" src="/static/assets/scales-gold.png" alt="LEGAL AI ASSISTANT" class="w-24 sm:w-28 h-auto mx-auto object-contain scales-float select-none" />
+
+      <div class="space-y-3">
+        <h1 class="text-3xl sm:text-5xl md:text-6xl font-extrabold tracking-tight text-white drop-shadow-[0_6px_32px_rgba(56,189,248,0.35)]">
+          LEGAL AI ASSISTANT
+        </h1>
+        <p class="text-base sm:text-xl md:text-2xl text-cyan-100/95 font-medium leading-relaxed">
+          “Tra cứu pháp luật thông minh – Tìm kiếm chính xác – Trích dẫn có kiểm chứng.”
+        </p>
+      </div>
+
+      <div id="introKpiChips" class="flex flex-wrap items-center justify-center gap-2.5 pt-1"></div>
+
+      <div class="flex flex-wrap items-center justify-center gap-3 pt-4">
+        <button type="button" onclick="window.LegalWorld.enterWorld3D()"
+          class="px-7 py-3.5 rounded-2xl text-sm sm:text-base font-bold bg-gradient-to-r from-cyan-400 via-sky-500 to-blue-600 hover:brightness-110 text-slate-950 shadow-[0_0_32px_rgba(34,211,238,0.45)] transition flex items-center gap-2">
+          <i data-lucide="globe" class="w-5 h-5"></i>
+          <span>Khám phá Thế giới 3D</span>
+          <i data-lucide="arrow-right" class="w-4 h-4"></i>
+        </button>
+        <button type="button" onclick="window.LegalWorld.enterAppDirectly()"
+          class="px-6 py-3.5 rounded-2xl text-sm sm:text-base font-semibold glass-panel hover:border-cyan-300/60 text-white transition flex items-center gap-2">
+          <i data-lucide="message-square" class="w-4 h-4 text-cyan-300"></i>
+          <span>Mở Chatbot Pháp luật</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Viewport 3D WebGL Canvas & 2D Isometric Fallback -->
+  <div id="worldCanvasContainer" class="fixed inset-0 z-0"></div>
+  <div id="labelsOverlay" class="fixed inset-0 z-10 pointer-events-none overflow-hidden"></div>
+  <div id="fallback2DContainer" class="fixed inset-0 z-10 hidden overflow-y-auto"></div>
+
+  <!-- Floating Cursor Hover Tooltip -->
+  <div id="hoverTooltip" class="fixed z-50 hidden pointer-events-none px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-950/90 text-cyan-100 border border-cyan-400/40 shadow-xl backdrop-blur-md"></div>
+
+  <!-- Top Futuristic Glassmorphic Navigation Bar (Strictly Single-Row) -->
+  <header class="fixed top-0 inset-x-0 z-40 px-3 sm:px-5 py-2 pointer-events-none">
+    <div class="max-w-[1600px] mx-auto h-13 glass-panel rounded-2xl px-3 sm:px-4 py-1.5 flex flex-nowrap items-center justify-between gap-2 pointer-events-auto shadow-2xl">
+      <!-- Brand -->
+      <button type="button" onclick="window.LegalWorld.setMode('explore'); window.LegalWorld.resetCamera();" class="flex items-center gap-2 text-left min-w-0 shrink">
+        <div class="w-8 h-8 rounded-xl bg-slate-950/80 border border-amber-400/40 flex items-center justify-center shrink-0 p-1 shadow-[0_0_16px_rgba(245,158,11,0.3)]">
+          <img id="navScalesImg" src="/static/assets/scales-gold.png" alt="Logo" class="w-full h-full object-contain" />
+        </div>
+        <div class="min-w-0">
+          <div class="text-xs sm:text-sm font-extrabold tracking-tight text-white leading-tight truncate">LEGAL AI ASSISTANT</div>
+          <div class="text-[10px] text-cyan-300/90 truncate hidden xl:block">3D Interactive Legal Technology World</div>
+        </div>
+      </button>
+
+      <!-- Mode Switcher (3 Modes) -->
+      <div class="flex items-center gap-1 bg-slate-950/65 p-1 rounded-xl border border-white/10 shrink-0">
+        <button type="button" data-mode-btn="explore" onclick="window.LegalWorld.setMode('explore')"
+          class="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-400/20 text-cyan-200 border border-cyan-400/45 transition flex items-center gap-1.5 whitespace-nowrap">
+          <i data-lucide="globe" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">3D World</span>
+        </button>
+        <button type="button" data-mode-btn="app" onclick="window.LegalWorld.setMode('app')"
+          class="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 border border-transparent transition flex items-center gap-1.5 whitespace-nowrap">
+          <i data-lucide="message-square" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">Legal AI App</span>
+        </button>
+        <button type="button" data-mode-btn="presentation" onclick="window.LegalWorld.setMode('presentation')"
+          class="px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 border border-transparent transition flex items-center gap-1.5 whitespace-nowrap">
+          <i data-lucide="presentation" class="w-3.5 h-3.5"></i>
+          <span class="hidden sm:inline">Presentation</span>
+        </button>
+      </div>
+
+      <!-- Right Utilities -->
+      <div class="flex items-center gap-1.5 shrink-0">
+        <span id="backendStatusPill" class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-400/40 whitespace-nowrap">
+          DEMO MODE
+        </span>
+        <button id="rendererToggleBtn" type="button" onclick="window.LegalWorld.switchRenderer()"
+          class="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-white/8 hover:bg-white/15 text-slate-200 border border-white/15 transition flex items-center gap-1.5 whitespace-nowrap"
+          title="Chuyển đổi giữa 3D WebGL và Bản đồ 2D Fallback">
+          <i data-lucide="map" class="w-3.5 h-3.5"></i>
+          <span class="hidden xl:inline">Fallback 2D</span>
+        </button>
+        <button type="button" onclick="window.LegalWorld.openVideoModal('video-01')"
+          class="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-400/35 transition flex items-center gap-1.5 whitespace-nowrap"
+          title="5 Video Câu chuyện 3D">
+          <i data-lucide="film" class="w-3.5 h-3.5"></i>
+          <span class="hidden xl:inline">5 Videos 3D</span>
+        </button>
+        <a id="navSwaggerLink" href="/docs" target="_blank" class="hidden lg:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-200 border border-indigo-400/35 transition whitespace-nowrap">
+          Swagger API
+        </a>
+        <a id="navPortalLink" href="/user" class="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-white/8 hover:bg-white/15 text-slate-200 border border-white/12 transition whitespace-nowrap">
+          Portal
+        </a>
+        <a id="navAdminLink" href="/admin" class="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-400/30 transition whitespace-nowrap">
+          Admin
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <!-- 3D EXPLORATION HUD -->
+  <div id="exploreHUD" class="fixed inset-0 z-20 pointer-events-none">
+    <!-- Top-Left Hero Overview Banner -->
+    <div id="overviewHeroCard" class="fixed top-[72px] left-4 sm:left-6 max-w-md pointer-events-auto transition-opacity duration-300">
+      <div class="glass-panel rounded-2xl p-4 sm:p-5 border border-cyan-400/25 shadow-2xl space-y-3">
+        <div class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-amber-400/20 text-amber-200 border border-amber-400/35">
+          <span>★</span> LEGAL AI WORLD · BẢO VỆ ĐỒ ÁN
+        </div>
+        <div>
+          <h1 class="text-xl sm:text-2xl font-extrabold tracking-tight text-white leading-tight">LEGAL AI ASSISTANT</h1>
+          <p class="mt-1 text-xs sm:text-sm text-cyan-100/95 font-medium leading-relaxed">
+            “Tra cứu pháp luật thông minh – Tìm kiếm chính xác – Trích dẫn có kiểm chứng.”
+          </p>
+        </div>
+        <div id="overviewKpiChips" class="flex flex-wrap gap-1.5"></div>
+        <div class="flex flex-wrap items-center gap-2 pt-0.5">
+          <button type="button" onclick="window.LegalWorld.setMode('app')"
+            class="px-3.5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-lg shadow-cyan-500/25 transition flex items-center gap-1.5">
+            <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+            <span>Tra cứu pháp luật ngay</span>
+          </button>
+          <button type="button" onclick="window.LegalWorld.setMode('presentation')"
+            class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-white/10 hover:bg-white/20 text-white border border-white/15 transition flex items-center gap-1.5">
+            <i data-lucide="play-circle" class="w-3.5 h-3.5 text-amber-300"></i>
+            <span>Trình diễn 3D</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom-Left AI Assistant Guide HUD (Clean, No Footnote, Google Ref Links) -->
+    <div id="aiGuideHUD" class="fixed bottom-[76px] left-4 sm:left-6 pointer-events-auto z-30"></div>
+
+    <!-- Bottom-Center Zone Quick Dock + Integrated Camera Controls -->
+    <div class="fixed bottom-3.5 left-1/2 -translate-x-1/2 pointer-events-auto max-w-[96vw] z-30 flex items-center gap-2">
+      <div id="zoneQuickDock" class="glass-panel rounded-2xl p-1.5 flex items-center gap-1 overflow-x-auto shadow-2xl border border-cyan-400/25"></div>
+      <div class="hidden sm:flex items-center gap-1 glass-panel rounded-2xl p-1.5 border border-white/15 shadow-2xl shrink-0">
+        <button type="button" onclick="window.LegalWorld.zoomIn()" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition" title="Phóng to">
+          <i data-lucide="zoom-in" class="w-4 h-4"></i>
+        </button>
+        <button type="button" onclick="window.LegalWorld.zoomOut()" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-200 hover:text-cyan-300 hover:bg-white/10 transition" title="Thu nhỏ">
+          <i data-lucide="zoom-out" class="w-4 h-4"></i>
+        </button>
+        <button type="button" onclick="window.LegalWorld.resetCamera()" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-200 hover:text-amber-300 hover:bg-white/10 transition" title="Về toàn cảnh">
+          <i data-lucide="compass" class="w-4 h-4"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT SLIDE-OVER ZONE INSPECTOR DRAWER -->
+  <aside id="zoneDrawer"
+    class="fixed top-[72px] bottom-[76px] right-3 sm:right-5 z-30 w-[440px] max-w-[calc(100vw-24px)] glass-panel rounded-2xl shadow-2xl border border-cyan-400/30 flex flex-col overflow-hidden translate-x-[120%] opacity-0 pointer-events-none transition-all duration-300">
+    <div id="zoneDrawerHeader" class="p-4 border-b border-white/10 bg-slate-950/60 shrink-0"></div>
+    <div id="zoneDrawerBody" class="flex-1 overflow-y-auto p-4"></div>
+  </aside>
+
+  <!-- LEGAL AI APPLICATION MODE OVERLAY (ChatGPT-Style Galaxy Chatbot Workspace) -->
+  <div id="appModeOverlay" class="fixed inset-0 top-[68px] z-30 hidden galaxy-bg">
+    <div id="appModeContent" class="relative z-10 w-full h-full"></div>
+  </div>
+
+  <!-- PRESENTATION MODE OVERLAY (Full-Screen Thesis Defense Tour) -->
+  <div id="presentationOverlay" class="fixed inset-0 z-30 hidden pointer-events-none">
+    <div class="fixed top-[72px] right-4 sm:right-6 pointer-events-auto flex items-center gap-2">
+      <button type="button" onclick="window.LegalWorld.togglePresentationFullscreen()"
+        class="glass-panel px-3 py-2 rounded-xl text-xs font-semibold text-white hover:border-cyan-400/60 transition flex items-center gap-1.5">
+        <i data-lucide="maximize" class="w-3.5 h-3.5 text-cyan-300"></i>
+        <span>Toàn màn hình (F)</span>
+      </button>
+      <button type="button" onclick="window.LegalWorld.setMode('explore')"
+        class="glass-panel px-3 py-2 rounded-xl text-xs font-semibold text-amber-200 hover:border-amber-400/60 transition flex items-center gap-1.5">
+        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+        <span>Thoát thuyết trình</span>
+      </button>
+    </div>
+
+    <div class="fixed bottom-4 inset-x-4 sm:inset-x-8 pointer-events-auto max-w-6xl mx-auto space-y-2.5">
+      <div id="presSlideCard" class="glass-panel rounded-2xl p-4 sm:p-5 border border-cyan-400/35 shadow-2xl"></div>
+
+      <div class="glass-panel rounded-2xl p-2.5 border border-white/15 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shadow-2xl">
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="window.LegalWorld.prevChapter()"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 text-white transition flex items-center gap-1">
+            <i data-lucide="chevron-left" class="w-4 h-4"></i><span>Prev</span>
+          </button>
+          <button id="presPlayPauseBtn" type="button" onclick="window.LegalWorld.togglePresentationAutoPlay()"
+            class="px-3.5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 transition flex items-center gap-1.5">
+            <i data-lucide="play" class="w-4 h-4"></i><span>Tự chạy</span>
+          </button>
+          <button type="button" onclick="window.LegalWorld.nextChapter()"
+            class="px-3 py-2 rounded-xl text-xs font-bold bg-white/10 hover:bg-white/20 text-white transition flex items-center gap-1">
+            <span>Next</span><i data-lucide="chevron-right" class="w-4 h-4"></i>
+          </button>
+        </div>
+
+        <div id="presTimelineBar" class="flex-1 flex items-center gap-1.5 overflow-x-auto pb-0.5 sm:pb-0"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 5-VIDEO 3D STORYTELLING CINEMA MODAL -->
+  <div id="videoModal" class="fixed inset-0 z-[70] hidden bg-slate-950/88 backdrop-blur-md flex items-center justify-center p-3 sm:p-4"
+    onclick="if(event.target===this) window.LegalWorld.closeVideoModal()">
+    <div id="videoModalContent" class="w-full max-w-5xl max-h-[94vh] overflow-y-auto rounded-2xl border border-cyan-400/35 shadow-2xl bg-[#050e24]"></div>
+  </div>
+
+  <!-- SOURCE LEGAL DOCUMENT CHUNKS MODAL -->
+  <div id="sourceDocModal" class="fixed inset-0 z-[75] hidden bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4"
+    onclick="if(event.target===this) window.LegalWorld.closeSourceDocModal()">
+    <div class="w-full max-w-3xl max-h-[85vh] rounded-2xl overflow-hidden border border-cyan-400/35 shadow-2xl bg-slate-900 flex flex-col">
+      <div class="px-5 py-3.5 border-b border-white/10 bg-slate-950 flex items-center justify-between">
+        <h3 id="sourceDocModalTitle" class="text-sm font-bold text-white truncate pr-4">Văn bản pháp luật gốc</h3>
+        <button type="button" onclick="window.LegalWorld.closeSourceDocModal()" class="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-white/10">
+          <i data-lucide="x" class="w-4 h-4"></i>
+        </button>
+      </div>
+      <div id="sourceDocModalBody" class="p-4 overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="worldToast" class="fixed bottom-5 right-5 z-[90] hidden"></div>
+
+  <!-- Preserved Backend/Admin Contract Template -->
+  <template id="adminDocumentColumnsContract" data-scan-endpoint="/api/legal-documents/scan" data-stats-endpoint="/api/legal-documents/stats">
+    STT | Tên văn bản | Số hiệu | Loại văn bản | Cơ quan ban hành | Ngày ban hành | Ngày hiệu lực | Trạng thái | Số lượng chunk | Trạng thái đồng bộ Qdrant | Quét thư mục & Đồng bộ dữ liệu | Tất cả cơ quan ban hành | Tất cả loại văn bản | Chưa có dữ liệu văn bản pháp luật. Vui lòng thêm văn bản vào thư mục data/legal_documents/ và thực hiện đồng bộ.
+  </template>
+
+  <!-- Shared API Client + World Data + Interactive 3D App -->
+  <script src="/static/js/api.js"></script>
+  <script src="/static/js/world-data.js"></script>
+  <script type="module" src="/static/js/world-app.js"></script>
+</body>
+</html>
