@@ -29,3 +29,28 @@ jobs:
           test -f .gitignore
           test -f .env.example
           echo "Repository checks passed."
+
+  backend-tests:
+    name: Backend Pytest & Docker Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install backend dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+
+      - name: Run Backend core & RBAC tests
+        run: pytest backend/tests/test_main.py backend/tests/test_auth_and_rbac.py -v
+
+      - name: Verify Backend Docker build
+        run: docker build -f backend/Dockerfile -t legal-assistant-backend:ci .
