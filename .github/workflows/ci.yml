@@ -50,6 +50,8 @@ jobs:
           pip install -r backend/requirements.txt
 
       - name: Run Backend core & RBAC tests
+        env:
+          AUTO_SCAN_ON_STARTUP: "false"
         run: python -m pytest backend/tests/test_main.py backend/tests/test_auth_and_rbac.py -v
 
       - name: Verify Backend Docker build

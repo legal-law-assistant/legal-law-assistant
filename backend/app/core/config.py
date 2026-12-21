@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     max_upload_size_mb: int = int(os.getenv("MAX_UPLOAD_SIZE_MB", "50"))
 
     # Tự động quét thư mục văn bản pháp luật khi khởi động
-    auto_scan_on_startup: bool = True
+    auto_scan_on_startup: bool = os.getenv("AUTO_SCAN_ON_STARTUP", "true").strip().lower() not in {"0", "false", "no"}
 
     # Agent self-correction limit
     max_self_correction_attempts: int = 2
