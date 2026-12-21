@@ -861,11 +861,13 @@ function renderZoneDiscovery(body) {
     <div class="space-y-4">
       <div class="flex items-center justify-between gap-2">
         <div class="text-[11px] font-bold uppercase tracking-wider text-[#C4B5FD]">4 Nhóm Pháp Luật Chính · Dữ liệu Qdrant</div>
-        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">${qTotalDocs || 0} VB · ${Number(qTotalChunks || 0).toLocaleString('vi-VN')} chunks</span>
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${qTotalDocs > 0 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40' : 'bg-amber-500/20 text-amber-200 border border-amber-400/40'}">${qTotalDocs > 0 ? `${qTotalDocs} VB · ${Number(qTotalChunks).toLocaleString('vi-VN')} chunks` : (state.qdrantStatsError ? 'Chưa kết nối Backend' : 'Đang tải...')}</span>
       </div>
       <div class="grid grid-cols-2 gap-3">
         ${qGroups.map((g) => {
-          const stat = qByDomain[g.key] || { documents_count: 0, chunks_count: 0 };
+          const stat = qByDomain[g.key];
+          const docLabel = stat ? `${stat.documents_count} văn bản` : (state.qdrantStatsError ? 'Cần LIVE Backend' : 'Đang tải...');
+          const chunkLabel = stat ? `${Number(stat.chunks_count).toLocaleString('vi-VN')} chunks · Qdrant` : 'Chờ API thật';
           return `<button type="button" onclick="window.LegalWorld.openQdrantDomain('${g.key}')"
             style="border-color:${g.color}88;box-shadow:0 0 18px ${g.color}28;"
             class="mystic-btn p-4 rounded-2xl text-left border bg-[#0C0F29]/90 hover:bg-[#21123F]/90 transition space-y-2">
@@ -874,14 +876,34 @@ function renderZoneDiscovery(body) {
               <span class="w-2.5 h-2.5 rounded-full" style="background:${g.color};box-shadow:0 0 10px ${g.color}"></span>
             </div>
             <div class="text-sm font-bold text-[#F1F5FF]">${esc(g.label)}</div>
-            <div class="text-xs font-semibold text-[#35D9F2]">${stat.documents_count} văn bản</div>
-            <div class="text-[10px] text-[#D6B36A]">${Number(stat.chunks_count).toLocaleString('vi-VN')} chunks · Qdrant</div>
+            <div class="text-xs font-semibold text-[#35D9F2]">${docLabel}</div>
+            <div class="text-[10px] text-[#D6B36A]">${chunkLabel}</div>
           </button>`;
         }).join('')}
       </div>
-      <div class="text-[11px] text-slate-300 text-center">Nhấn vào từng nhóm để xem danh sách văn bản pháp luật thật, tìm kiếm và đọc nội dung.</div>
+      <div class="text-[11px] text-slate-300 text-center">${state.qdrantStatsError ? 'Đang ở chế độ STATIC DEMO — mở http://127.0.0.1:8000/world để kết nối Qdrant thật.' : 'Nhấn vào từng nhóm để xem danh sách văn bản pháp luật thật, tìm kiếm và đọc nội dung.'}</div>
     </div>
   `;
+  if (!qTotalDocs && !state.qdrantStatsLoading && !state.qdrantStatsError) {
+    state.qdrantStatsLoading = true;
+    fetch('/api/v1/team-data/summary')
+      .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then((data) => {
+        state.teamDataSummary = data;
+        state.qdrantStatsLoading = false;
+        if (data?.qdrant_corpus?.total_documents > 0) {
+          state.qdrantStatsError = false;
+        } else {
+          state.qdrantStatsError = true;
+        }
+        renderZoneDiscovery(body);
+      })
+      .catch(() => {
+        state.qdrantStatsLoading = false;
+        state.qdrantStatsError = true;
+        renderZoneDiscovery(body);
+      });
+  }
 }
 
 function _legacyRenderZoneDiscoveryUnused(body) {
