@@ -765,9 +765,18 @@ function renderZoneDiscovery(body) {
   const qApiBase = (() => {
     try {
       const p = new URLSearchParams(window.location.search).get('api');
-      if (p) return p.replace(/\/+$/, '');
+      if (p) {
+        const clean = p.replace(/\/+$/, '');
+        try { localStorage.setItem('LEGAL_API_BASE', clean); } catch {}
+        return clean;
+      }
     } catch {}
-    return (window.LEGAL_API_BASE || (window.LegalApp && window.LegalApp.apiBase) || '').replace(/\/+$/, '');
+    const fromApp = (window.LegalApp && typeof window.LegalApp.getApiBase === 'function')
+      ? window.LegalApp.getApiBase()
+      : (window.LegalApp && window.LegalApp.apiBase);
+    let fromStorage = '';
+    try { fromStorage = localStorage.getItem('LEGAL_API_BASE') || ''; } catch {}
+    return String(window.LEGAL_API_BASE || fromApp || fromStorage || '').replace(/\/+$/, '');
   })();
 
   window.LegalWorld.openQdrantDomain = async (domainKey) => {
