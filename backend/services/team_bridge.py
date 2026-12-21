@@ -541,13 +541,17 @@ def get_qdrant_domain_stats() -> dict[str, Any]:
         "vector_dim": info["qdrant_dim"],
         "by_domain": {},
     }
-    if not info["qdrant_connected"] or info["qdrant_mode"] != "server" or not info["qdrant_url"]:
+    if not info["qdrant_connected"]:
         return result
 
     try:
         from qdrant_client import QdrantClient  # type: ignore
 
-        client = QdrantClient(url=str(info["qdrant_url"]), timeout=10, check_compatibility=False)
+        root = _find_repo_root()
+        if info["qdrant_mode"] == "server" and info["qdrant_url"]:
+            client = QdrantClient(url=str(info["qdrant_url"]), timeout=10, check_compatibility=False)
+        else:
+            client = QdrantClient(path=str(root / "data" / "qdrant"))
         try:
             dom_docs: dict[str, set[str]] = {}
             dom_chunks: dict[str, int] = {}
@@ -589,11 +593,15 @@ def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
     if "qdrant_documents_list" not in _CACHE:
         info = _probe_qdrant_status()
         docs_map: dict[str, dict[str, Any]] = {}
-        if info["qdrant_connected"] and info["qdrant_mode"] == "server" and info["qdrant_url"]:
+        if info["qdrant_connected"]:
             try:
                 from qdrant_client import QdrantClient  # type: ignore
 
-                client = QdrantClient(url=str(info["qdrant_url"]), timeout=15, check_compatibility=False)
+                root = _find_repo_root()
+                if info["qdrant_mode"] == "server" and info["qdrant_url"]:
+                    client = QdrantClient(url=str(info["qdrant_url"]), timeout=15, check_compatibility=False)
+                else:
+                    client = QdrantClient(path=str(root / "data" / "qdrant"))
                 try:
                     offset = None
                     while True:
