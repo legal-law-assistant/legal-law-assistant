@@ -125,7 +125,9 @@ def test_agent_refuses_out_of_scope_question_without_hallucination():
     assert res.citations == []
 
 
-def test_backend_response_contract_compatibility():
+def test_backend_response_contract_compatibility(monkeypatch):
+    monkeypatch.setenv("QDRANT_URL", "")
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
     payload = answer_question(
         {
             "question": "Người lao động hợp đồng không xác định thời hạn nghỉ việc cần báo trước bao lâu?",

@@ -445,7 +445,7 @@ window.LegalApp = window.LegalApp || {};
   function requireStandaloneAdmin() {
     const u = ns.auth.getCachedUser();
     if (!u) {
-      const e = new Error('Vui lòng đăng nhập Quản trị viên (admin@legalai.vn / Admin@123).');
+      const e = new Error('Vui lòng đăng nhập tài khoản Quản trị viên.');
       e.status = 401;
       throw e;
     }

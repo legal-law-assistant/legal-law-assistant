@@ -63,7 +63,7 @@ app.add_middleware(
 
 
 # 1. Kiểm tra trạng thái hoạt động của Backend (khớp test_main.py chuẩn nhóm)
-@app.get("/health", tags=["System"])
+@app.get("/health", tags=["System"], operation_id="core_health_check")
 def health_check():
     return {
         "status": "ok",
@@ -133,7 +133,7 @@ try:
 
     threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
 except Exception as exc:
-    logger.info("Khởi chạy ở chế độ core API (/api/v1/ask); bỏ qua full router mở rộng: %s", exc)
+    logger.exception("Lỗi import full_api_router (Auth/CRUD/Chat/History/Saved/Admin...): %s", exc)
 
 
 # 6. Phục vụ giao diện LEGAL AI WORLD 3D (UI_06) & Portal tĩnh nếu có thư mục static/

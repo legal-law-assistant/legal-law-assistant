@@ -491,8 +491,8 @@ function renderHeaderStats() {
     modePill.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${isLive ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}"></span><span>${isLive ? 'LIVE MODE' : 'DEMO MODE'}</span>`;
   }
 
-  const totalDocs = state.docsStats?.total_documents ?? state.docsList.length || state.teamDataSummary?.rag_branch?.documents_count || 20;
-  const totalChunks = state.docsStats?.total_chunks ?? (state.docsList.reduce((acc, d) => acc + (d.chunk_count || 0), 0) || state.teamDataSummary?.rag_branch?.parsed_article_chunks || 0);
+  const totalDocs = (state.docsStats?.total_documents ?? state.docsList.length) || state.teamDataSummary?.rag_branch?.documents_count || 20;
+  const totalChunks = (state.docsStats?.total_chunks ?? state.docsList.reduce((acc, d) => acc + (d.chunk_count || 0), 0)) || state.teamDataSummary?.rag_branch?.parsed_article_chunks || 0;
   const totalCatalog = state.teamCatalog.length || state.teamDataSummary?.agent_branch?.catalog_documents_count || 27;
   const totalEval = state.teamEvalQuestions.length || state.teamDataSummary?.agent_branch?.eval_questions_count || 60;
 

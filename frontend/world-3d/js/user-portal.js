@@ -1348,7 +1348,7 @@ window.LegalApp = window.LegalApp || {};
             <div class="space-y-3">
               <div>
                 <label class="block text-xs font-semibold text-slate-600 mb-1">Email hoặc tên đăng nhập</label>
-                <input id="loginIdent" type="text" placeholder="${adminRequired ? 'admin@legalai.vn' : 'user@legalai.vn hoặc admin@legalai.vn'}"
+                <input id="loginIdent" type="text" placeholder="Nhập email hoặc tên đăng nhập"
                   class="w-full px-3 py-2 rounded-lg border border-slate-300 text-sm" />
               </div>
               <div>
@@ -1360,10 +1360,8 @@ window.LegalApp = window.LegalApp || {};
               <button onclick="window.LegalApp.submitLogin(${adminRequired})" class="w-full btn-navy py-2.5 rounded-lg text-xs font-semibold">
                 Đăng nhập
               </button>
-              <div class="p-3 rounded-lg bg-[#EFF6FF] border border-blue-200 text-[11px] text-slate-700 space-y-1">
-                <div class="font-semibold text-[#0F2544]">Tài khoản kiểm thử mặc định:</div>
-                <div>• Quản trị viên: <code>admin@legalai.vn</code> / <code>Admin@123</code></div>
-                <div>• Người dùng: <code>user@legalai.vn</code> / <code>User@123</code></div>
+              <div class="p-3 rounded-lg bg-[#EFF6FF] border border-blue-200 text-[11px] text-slate-700">
+                Thông tin tài khoản được quản lý qua biến môi trường trên máy chủ Backend (<code>.env</code>).
               </div>
             </div>
           </div>

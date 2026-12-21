@@ -83,7 +83,7 @@ function StatusPill({ status }: { status: string }) {
 export function AdminPortalView() {
   const [activeTab, setActiveTab] = useState<AdminTab>('dashboard');
   const [needLogin, setNeedLogin] = useState(false);
-  const [identifier, setIdentifier] = useState('admin@legalai.vn');
+  const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -219,7 +219,7 @@ export function AdminPortalView() {
             required
             value={identifier}
             onChange={(e) => setIdentifier(e.target.value)}
-            placeholder="admin@legalai.vn"
+            placeholder="Email hoặc tên đăng nhập quản trị"
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm text-slate-900 focus:outline-none focus:border-[#0F2544]"
           />
           <input
