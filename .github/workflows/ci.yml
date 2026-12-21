@@ -50,7 +50,7 @@ jobs:
           pip install -r backend/requirements.txt
 
       - name: Run Backend core & RBAC tests
-        run: pytest backend/tests/test_main.py backend/tests/test_auth_and_rbac.py -v
+        run: python -m pytest backend/tests/test_main.py backend/tests/test_auth_and_rbac.py -v
 
       - name: Verify Backend Docker build
         run: docker build -f backend/Dockerfile -t legal-assistant-backend:ci .
