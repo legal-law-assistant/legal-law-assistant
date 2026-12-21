@@ -139,7 +139,8 @@ try:
         except Exception as exc:
             logger.warning("Bỏ qua auto-sync dữ liệu văn bản lúc khởi động: %s", exc)
 
-    threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
+    if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("AUTO_SCAN_ON_STARTUP", "true").lower() != "false":
+        threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
 except Exception as exc:
     logger.info("Khởi chạy ở chế độ core API (/api/v1/ask); bỏ qua full router mở rộng: %s", exc)
 
