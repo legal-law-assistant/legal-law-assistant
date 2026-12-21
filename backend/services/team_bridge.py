@@ -583,6 +583,63 @@ def get_qdrant_domain_stats() -> dict[str, Any]:
     return result
 
 
+def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
+    """Lấy danh sách văn bản pháp luật THẬT từ Qdrant `phap_luat` (nhóm theo `file_goc`, cache sau lần đầu)."""
+    if "qdrant_documents_list" not in _CACHE:
+        info = _probe_qdrant_status()
+        docs_map: dict[str, dict[str, Any]] = {}
+        if info["qdrant_connected"] and info["qdrant_mode"] == "server" and info["qdrant_url"]:
+            try:
+                from qdrant_client import QdrantClient  # type: ignore
+
+                client = QdrantClient(url=str(info["qdrant_url"]), timeout=15, check_compatibility=False)
+                try:
+                    offset = None
+                    while True:
+                        pts, offset = client.scroll(
+                            info["qdrant_collection"],
+                            limit=1000,
+                            offset=offset,
+                            with_payload=["file_goc", "linh_vuc", "ten_van_ban", "so_hieu", "loai_van_ban", "noi_dung", "trich_dan"],
+                            with_vectors=False,
+                        )
+                        for p in pts:
+                            pl = p.payload or {}
+                            fg = str(pl.get("file_goc") or "").strip()
+                            if not fg:
+                                continue
+                            if fg not in docs_map:
+                                docs_map[fg] = {
+                                    "file_goc": fg,
+                                    "linh_vuc": str(pl.get("linh_vuc") or "khac"),
+                                    "ten_van_ban": str(pl.get("ten_van_ban") or pl.get("so_hieu") or fg),
+                                    "so_hieu": str(pl.get("so_hieu") or ""),
+                                    "loai_van_ban": str(pl.get("loai_van_ban") or ""),
+                                    "chunks_count": 0,
+                                    "sample_citation": str(pl.get("trich_dan") or ""),
+                                    "sample_content": str(pl.get("noi_dung") or "")[:900],
+                                }
+                            docs_map[fg]["chunks_count"] += 1
+                        if offset is None:
+                            break
+                    _CACHE["qdrant_documents_list"] = sorted(
+                        docs_map.values(),
+                        key=lambda d: (d["linh_vuc"], d["ten_van_ban"].lower()),
+                    )
+                finally:
+                    client.close()
+            except Exception as exc:
+                logger.warning("Không thể lấy danh sách văn bản từ Qdrant: %s", exc)
+                return []
+        else:
+            return []
+
+    items: list[dict[str, Any]] = _CACHE["qdrant_documents_list"]
+    if domain:
+        return [d for d in items if d["linh_vuc"] == domain]
+    return items
+
+
 def get_team_data_summary() -> dict[str, Any]:
     """Thống kê dữ liệu thật đã kết nối từ cả 2 nhánh feature/rag (Hiền) và feature/agent (Ánh)."""
     docs_dir = _resolve_rag_docs_dir()

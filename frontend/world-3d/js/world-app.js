@@ -748,6 +748,143 @@ function getDomainMatchedQuestions(domain) {
 }
 
 function renderZoneDiscovery(body) {
+  const qCorpus = state.teamDataSummary?.qdrant_corpus;
+  const qByDomain = qCorpus?.by_domain || {};
+  const qTotalDocs = qCorpus?.total_documents || 0;
+  const qTotalChunks = qCorpus?.total_chunks || 0;
+  const qGroups = [
+    { key: 'giao_duc', label: 'Giáo dục', color: '#8B5CF6', icon: '🎓' },
+    { key: 'giao_thong', label: 'Giao thông', color: '#35D9F2', icon: '🚦' },
+    { key: 'dan_su', label: 'Dân sự', color: '#10B981', icon: '⚖️' },
+    { key: 'lao_dong', label: 'Lao động', color: '#F59E0B', icon: '👷' },
+  ];
+
+  const activeGroupKey = state.qdrantActiveDomain || null;
+  const searchQuery = (state.qdrantDocSearch || '').trim().toLowerCase();
+
+  window.LegalWorld.openQdrantDomain = async (domainKey) => {
+    state.qdrantActiveDomain = domainKey;
+    state.qdrantDocSearch = '';
+    state.qdrantExpandedFile = null;
+    if (!state.qdrantDocsCache) state.qdrantDocsCache = {};
+    if (!state.qdrantDocsCache[domainKey]) {
+      renderZoneDiscovery(body);
+      try {
+        const res = await fetch(`/api/v1/qdrant/documents?domain=${encodeURIComponent(domainKey)}`);
+        const data = await res.json();
+        state.qdrantDocsCache[domainKey] = data.items || [];
+      } catch (e) {
+        state.qdrantDocsCache[domainKey] = [];
+      }
+    }
+    renderZoneDiscovery(body);
+  };
+
+  window.LegalWorld.backToQdrantGroups = () => {
+    state.qdrantActiveDomain = null;
+    state.qdrantDocSearch = '';
+    state.qdrantExpandedFile = null;
+    renderZoneDiscovery(body);
+  };
+
+  window.LegalWorld.filterQdrantDocs = (val) => {
+    state.qdrantDocSearch = val || '';
+    renderZoneDiscovery(body);
+    const inp = body.querySelector('#qdrant-doc-search');
+    if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  };
+
+  window.LegalWorld.toggleQdrantDoc = (fg) => {
+    state.qdrantExpandedFile = state.qdrantExpandedFile === fg ? null : fg;
+    renderZoneDiscovery(body);
+  };
+
+  if (activeGroupKey) {
+    const grp = qGroups.find((g) => g.key === activeGroupKey) || qGroups[0];
+    const cached = (state.qdrantDocsCache && state.qdrantDocsCache[activeGroupKey]);
+    const list = (cached || []).filter((doc) => {
+      if (!searchQuery) return true;
+      return (`${doc.ten_van_ban} ${doc.so_hieu} ${doc.loai_van_ban} ${doc.file_goc}`).toLowerCase().includes(searchQuery);
+    });
+    body.innerHTML = `
+      <div class="space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <button type="button" onclick="window.LegalWorld.backToQdrantGroups()"
+            class="mystic-btn px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-[#0C0F29]/90 border border-[#35D9F2]/40 text-[#35D9F2] hover:bg-[#21123F]">
+            ← Quay lại 4 nhóm
+          </button>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">${list.length} văn bản thật</span>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="w-2.5 h-2.5 rounded-full" style="background:${grp.color};box-shadow:0 0 10px ${grp.color}"></span>
+          <h3 class="text-sm font-bold text-[#F1F5FF]">${grp.icon} ${esc(grp.label)}</h3>
+        </div>
+        <input id="qdrant-doc-search" type="text" value="${esc(state.qdrantDocSearch || '')}"
+          oninput="window.LegalWorld.filterQdrantDocs(this.value)"
+          placeholder="Tìm tên văn bản, số hiệu..."
+          class="w-full px-3 py-2 rounded-xl text-xs bg-[#080B1E]/90 border border-[#8B5CF6]/45 text-white placeholder-slate-400 focus:outline-none focus:border-[#35D9F2]" />
+        ${
+          !cached
+            ? `<div class="text-xs text-[#35D9F2] py-4 text-center">Đang tải danh sách văn bản thật từ Qdrant...</div>`
+            : list.length === 0
+              ? `<div class="text-xs text-slate-400 py-4 text-center">Không tìm thấy văn bản phù hợp.</div>`
+              : `<div class="space-y-2 max-h-[420px] overflow-y-auto pr-1">
+                  ${list.map((doc) => {
+                    const expanded = state.qdrantExpandedFile === doc.file_goc;
+                    return `<div class="rounded-xl bg-[#0C0F29]/90 border border-[#8B5CF6]/35 p-3 space-y-1.5">
+                      <button type="button" onclick="window.LegalWorld.toggleQdrantDoc('${esc(doc.file_goc).replace(/'/g, "\\'")}')" class="w-full text-left space-y-1">
+                        <div class="text-xs font-bold text-[#F1F5FF] leading-snug">${esc(doc.ten_van_ban)}</div>
+                        <div class="flex flex-wrap items-center gap-2 text-[10px] text-slate-300">
+                          ${doc.so_hieu ? `<span class="text-[#35D9F2] font-semibold">${esc(doc.so_hieu)}</span>` : ''}
+                          ${doc.loai_van_ban ? `<span class="px-1.5 py-0.5 rounded bg-[#21123F] text-[#C4B5FD]">${esc(doc.loai_van_ban)}</span>` : ''}
+                          <span class="text-[#D6B36A]">${doc.chunks_count} chunks</span>
+                        </div>
+                      </button>
+                      ${
+                        expanded
+                          ? `<div class="mt-2 pt-2 border-t border-[#8B5CF6]/30 text-[11px] text-slate-200 leading-relaxed space-y-1">
+                              ${doc.sample_citation ? `<div class="text-[#35D9F2] font-semibold">${esc(doc.sample_citation)}</div>` : ''}
+                              <div>${esc(doc.sample_content || 'Không có nội dung xem trước.')}</div>
+                            </div>`
+                          : ''
+                      }
+                    </div>`;
+                  }).join('')}
+                </div>`
+        }
+      </div>
+    `;
+    return;
+  }
+
+  body.innerHTML = `
+    <div class="space-y-4">
+      <div class="flex items-center justify-between gap-2">
+        <div class="text-[11px] font-bold uppercase tracking-wider text-[#C4B5FD]">4 Nhóm Pháp Luật Chính · Dữ liệu Qdrant</div>
+        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">${qTotalDocs || 0} VB · ${Number(qTotalChunks || 0).toLocaleString('vi-VN')} chunks</span>
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        ${qGroups.map((g) => {
+          const stat = qByDomain[g.key] || { documents_count: 0, chunks_count: 0 };
+          return `<button type="button" onclick="window.LegalWorld.openQdrantDomain('${g.key}')"
+            style="border-color:${g.color}88;box-shadow:0 0 18px ${g.color}28;"
+            class="mystic-btn p-4 rounded-2xl text-left border bg-[#0C0F29]/90 hover:bg-[#21123F]/90 transition space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xl">${g.icon}</span>
+              <span class="w-2.5 h-2.5 rounded-full" style="background:${g.color};box-shadow:0 0 10px ${g.color}"></span>
+            </div>
+            <div class="text-sm font-bold text-[#F1F5FF]">${esc(g.label)}</div>
+            <div class="text-xs font-semibold text-[#35D9F2]">${stat.documents_count} văn bản</div>
+            <div class="text-[10px] text-[#D6B36A]">${Number(stat.chunks_count).toLocaleString('vi-VN')} chunks · Qdrant</div>
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="text-[11px] text-slate-300 text-center">Nhấn vào từng nhóm để xem danh sách văn bản pháp luật thật, tìm kiếm và đọc nội dung.</div>
+    </div>
+  `;
+}
+
+function _legacyRenderZoneDiscoveryUnused(body) {
   const selected = LEGAL_DOMAINS.find((d) => d.id === state.selectedDomainId) || LEGAL_DOMAINS[0];
   const matchedDocs = getDomainMatchedDocs(selected);
   const matchedQuestions = getDomainMatchedQuestions(selected);

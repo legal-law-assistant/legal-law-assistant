@@ -27,6 +27,7 @@ try:
     from backend.services.chat_service import answer_question
     from backend.services.team_bridge import (
         get_integration_status,
+        get_qdrant_documents,
         get_team_catalog,
         get_team_data_summary,
         get_team_eval_questions,
@@ -36,6 +37,7 @@ except ImportError:
     from services.chat_service import answer_question  # type: ignore
     from services.team_bridge import (  # type: ignore
         get_integration_status,
+        get_qdrant_documents,
         get_team_catalog,
         get_team_data_summary,
         get_team_eval_questions,
@@ -110,6 +112,12 @@ def team_data_catalog():
 def team_data_eval_questions(category: str | None = None, domain: str | None = None):
     items = get_team_eval_questions(category=category, domain=domain)
     return {"total": len(items), "items": items}
+
+
+@app.get("/api/v1/qdrant/documents", tags=["Team Real Data"])
+def qdrant_documents(domain: str | None = None):
+    items = get_qdrant_documents(domain=domain)
+    return {"total": len(items), "domain": domain, "items": items}
 
 
 # 5. Tự động gắn toàn bộ router Production từ backend/app/api/routes.py (Auth, CRUD, Chat, History, Saved, Admin...)
