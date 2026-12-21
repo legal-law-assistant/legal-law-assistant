@@ -1,0 +1,205 @@
+"""Pydantic schemas cho Agent, Retrieval và Citation Validator.
+
+Các schema CitationItem và AgentResponse tương thích trực tiếp với hợp đồng API
+trong backend/schemas.py (AskResponse, Citation, CitationStatus).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+from uuid import uuid4
+
+from langchain_core.documents import Document
+from pydantic import BaseModel, Field
+
+CitationStatus = Literal[
+    "NOT_VALIDATED",
+    "VALID",
+    "INVALID",
+    "PARTIALLY_VALID",
+]
+
+LegalDomain = Literal[
+    "dan_su",
+    "giao_thong",
+    "giao_duc",
+    "lao_dong",
+    "tong_hop",
+]
+
+IssueType = Literal[
+    "NONE",
+    "NO_EVIDENCE",
+    "OUT_OF_RANGE_SOURCE",
+    "FABRICATED_CITATION",
+    "WRONG_ARTICLE_OR_LAW",
+    "UNSUPPORTED_CLAIM",
+    "MISATTRIBUTED_QUOTE",
+    "MISSING_AMENDMENT",
+]
+
+
+class LegalDocumentChunk(BaseModel):
+    """Một đoạn văn bản pháp luật được truy xuất từ RAG hoặc kho dữ liệu."""
+
+    chunk_id: str = Field(..., description="Mã định danh đoạn văn bản")
+    doc_code: str = Field(default="", description="Mã văn bản theo Phụ lục, vd: DS01, GT06")
+    document_name: str = Field(..., description="Tên văn bản pháp luật")
+    document_number: str | None = Field(default=None, description="Số hiệu văn bản, vd: 91/2015/QH13")
+    domain: str = Field(default="tong_hop", description="Lĩnh vực: dan_su, giao_thong, giao_duc, lao_dong")
+    article: str | None = Field(default=None, description="Điều luật, vd: Điều 328")
+    clause: str | None = Field(default=None, description="Khoản, vd: Khoản 2")
+    point: str | None = Field(default=None, description="Điểm, vd: Điểm a")
+    topic: str | None = Field(default=None, description="Chủ đề pháp lý")
+    source_file: str | None = Field(default=None, description="Tên file nguồn trong Phụ lục")
+    url: str | None = Field(default=None, description="Đường dẫn văn bản nguồn nếu có")
+    content: str = Field(..., description="Nội dung đoạn văn bản pháp luật")
+    score: float = Field(default=0.0, description="Điểm tương đồng / độ phù hợp truy xuất")
+    metadata: dict[str, Any] = Field(default_factory=dict, description="Metadata bổ sung")
+
+    def to_langchain_document(self) -> Document:
+        """Chuyển đổi sang LangChain Document để tương thích LangChain/Qdrant."""
+        meta = {
+            "chunk_id": self.chunk_id,
+            "doc_code": self.doc_code,
+            "source": self.document_name,
+            "document_name": self.document_name,
+            "document_number": self.document_number,
+            "domain": self.domain,
+            "article": self.article,
+            "clause": self.clause,
+            "point": self.point,
+            "topic": self.topic,
+            "source_file": self.source_file,
+            "url": self.url,
+            "score": self.score,
+            **self.metadata,
+        }
+        return Document(page_content=self.content, metadata=meta)
+
+    @classmethod
+    def from_langchain_document(
+        cls,
+        doc: Document,
+        fallback_index: int = 0,
+    ) -> "LegalDocumentChunk":
+        """Chuyển đổi từ LangChain Document (ví dụ từ QdrantVectorStore)."""
+        meta = dict(doc.metadata or {})
+        doc_name = (
+            meta.get("document_name")
+            or meta.get("source")
+            or meta.get("title")
+            or "Văn bản pháp luật chưa rõ tên"
+        )
+        chunk_id = str(meta.get("chunk_id") or meta.get("id") or f"chunk_{fallback_index}")
+        return cls(
+            chunk_id=chunk_id,
+            doc_code=str(meta.get("doc_code") or ""),
+            document_name=str(doc_name),
+            document_number=meta.get("document_number"),
+            domain=str(meta.get("domain") or "tong_hop"),
+            article=meta.get("article"),
+            clause=meta.get("clause"),
+            point=meta.get("point"),
+            topic=meta.get("topic"),
+            source_file=meta.get("source_file"),
+            url=meta.get("url"),
+            content=doc.page_content,
+            score=float(meta.get("score") or 0.0),
+            metadata=meta,
+        )
+
+
+class LegalIssue(BaseModel):
+    """Một vấn đề pháp lý con sau khi phân rã câu hỏi phức tạp."""
+
+    issue_id: str
+    description: str
+    domain: str = "tong_hop"
+    sub_query: str
+    target_doc_codes: list[str] = Field(default_factory=list)
+    target_articles: list[str] = Field(default_factory=list)
+
+
+class CitationItem(BaseModel):
+    """Trích dẫn pháp luật có cấu trúc, khớp schema Citation của Backend."""
+
+    document_name: str
+    document_number: str | None = None
+    article: str | None = None
+    clause: str | None = None
+    point: str | None = None
+    url: str | None = None
+    excerpt: str
+    validation_status: CitationStatus = "NOT_VALIDATED"
+
+    doc_code: str | None = None
+    chunk_id: str | None = None
+    source_index: int | None = None
+    reason: str | None = None
+
+    def to_backend_citation(self) -> dict[str, Any]:
+        """Xuất đúng các trường của backend/schemas.py::Citation."""
+        return {
+            "document_name": self.document_name,
+            "document_number": self.document_number,
+            "article": self.article,
+            "clause": self.clause,
+            "point": self.point,
+            "url": self.url,
+            "excerpt": self.excerpt,
+            "validation_status": self.validation_status,
+        }
+
+
+class ClaimVerification(BaseModel):
+    """Kết quả đối chiếu từng khẳng định pháp lý trong câu trả lời với nguồn."""
+
+    claim: str
+    cited_refs: list[str] = Field(default_factory=list)
+    supported: bool
+    matched_chunk_id: str | None = None
+    issue_type: IssueType = "NONE"
+    reason: str = ""
+
+
+class ValidationResult(BaseModel):
+    """Kết quả tổng hợp của Citation Validator."""
+
+    is_valid: bool
+    status: CitationStatus
+    reason: str
+    supported_claims: list[str] = Field(default_factory=list)
+    unsupported_claims: list[str] = Field(default_factory=list)
+    invalid_citations: list[str] = Field(default_factory=list)
+    claim_verifications: list[ClaimVerification] = Field(default_factory=list)
+    missing_aspects: list[str] = Field(default_factory=list)
+    suggested_queries: list[str] = Field(default_factory=list)
+    citation_accuracy: float = 0.0
+    citation_completeness: float = 0.0
+
+
+class AgentResponse(BaseModel):
+    """Đầu ra hoàn chỉnh của Agent điều phối và Citation Validator."""
+
+    answer: str
+    explanation: str = ""
+    citations: list[CitationItem] = Field(default_factory=list)
+    citation_status: CitationStatus = "NOT_VALIDATED"
+    legal_issues: list[LegalIssue] = Field(default_factory=list)
+    retrieved_doc_codes: list[str] = Field(default_factory=list)
+    validation_result: ValidationResult | None = None
+    retry_count: int = 0
+    self_corrected: bool = False
+    validation_history: list[dict[str, Any]] = Field(default_factory=list)
+    latency_ms: float = 0.0
+    trace: list[str] = Field(default_factory=list)
+
+    def to_backend_dict(self, request_id: str | None = None) -> dict[str, Any]:
+        """Xuất payload tương thích hoàn toàn với backend/schemas.py::AskResponse."""
+        return {
+            "answer": self.answer,
+            "citations": [c.to_backend_citation() for c in self.citations],
+            "citation_status": self.citation_status,
+            "request_id": request_id or str(uuid4()),
+        }
