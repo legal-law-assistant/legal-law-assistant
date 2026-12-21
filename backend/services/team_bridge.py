@@ -339,6 +339,7 @@ def _map_qdrant_hit(hit: dict[str, Any], index: int, fallback_domain: str | None
             "ten_phan": hit.get("ten_phan"),
             "ten_dieu": hit.get("ten_dieu"),
             "loai_van_ban": hit.get("loai_van_ban"),
+            "ngay_ban_hanh": hit.get("ngay_ban_hanh"),
             "la_vbhn": hit.get("la_vbhn"),
             "la_van_ban_sua_doi": hit.get("la_van_ban_sua_doi"),
             "file_goc": hit.get("file_goc"),
@@ -600,7 +601,7 @@ def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
                             info["qdrant_collection"],
                             limit=1000,
                             offset=offset,
-                            with_payload=["file_goc", "linh_vuc", "ten_van_ban", "so_hieu", "loai_van_ban", "noi_dung", "trich_dan"],
+                            with_payload=["file_goc", "linh_vuc", "ten_van_ban", "so_hieu", "loai_van_ban", "ngay_ban_hanh", "noi_dung", "trich_dan"],
                             with_vectors=False,
                         )
                         for p in pts:
@@ -615,6 +616,7 @@ def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
                                     "ten_van_ban": str(pl.get("ten_van_ban") or pl.get("so_hieu") or fg),
                                     "so_hieu": str(pl.get("so_hieu") or ""),
                                     "loai_van_ban": str(pl.get("loai_van_ban") or ""),
+                                    "ngay_ban_hanh": str(pl.get("ngay_ban_hanh") or ""),
                                     "chunks_count": 0,
                                     "sample_citation": str(pl.get("trich_dan") or ""),
                                     "sample_content": str(pl.get("noi_dung") or "")[:900],
