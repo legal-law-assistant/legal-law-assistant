@@ -752,9 +752,38 @@ function renderZoneDiscovery(body) {
   const matchedDocs = getDomainMatchedDocs(selected);
   const matchedQuestions = getDomainMatchedQuestions(selected);
   const hasRealCorpus = matchedDocs.length > 0;
+  const qCorpus = state.teamDataSummary?.qdrant_corpus;
+  const qByDomain = qCorpus?.by_domain || {};
+  const qTotalDocs = qCorpus?.total_documents || 0;
+  const qTotalChunks = qCorpus?.total_chunks || 0;
+  const qLabels = [
+    { key: 'giao_duc', label: 'Giáo dục', color: '#8B5CF6' },
+    { key: 'giao_thong', label: 'Giao thông', color: '#35D9F2' },
+    { key: 'dan_su', label: 'Dân sự', color: '#10B981' },
+    { key: 'lao_dong', label: 'Lao động', color: '#F59E0B' },
+  ];
 
   body.innerHTML = `
     <div class="space-y-4">
+      ${
+        qTotalDocs > 0
+          ? `<div class="rounded-2xl bg-[#0C0F29]/90 border border-[#35D9F2]/40 p-3 space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="text-[11px] font-bold uppercase tracking-wider text-[#35D9F2]">Kho Qdrant thật (RAG Hiền)</div>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">${qTotalDocs} VB · ${Number(qTotalChunks).toLocaleString('vi-VN')} chunks</span>
+              </div>
+              <div class="grid grid-cols-2 gap-1.5">
+                ${qLabels.map((item) => {
+                  const stat = qByDomain[item.key] || { documents_count: 0, chunks_count: 0 };
+                  return `<div class="px-2.5 py-1.5 rounded-xl bg-[#080B1E]/80 border border-[#8B5CF6]/30 flex items-center justify-between gap-1">
+                    <span class="flex items-center gap-1.5 text-[11px] text-slate-200 font-semibold"><span class="w-2 h-2 rounded-full" style="background:${item.color}"></span>${item.label}</span>
+                    <span class="text-[10px] font-bold text-[#35D9F2]">${stat.documents_count} VB</span>
+                  </div>`;
+                }).join('')}
+              </div>
+            </div>`
+          : ''
+      }
       <div>
         <div class="text-[11px] font-bold uppercase tracking-wider text-[#C4B5FD] mb-2">11 Lĩnh vực pháp luật · Quảng trường Huyền bí 3D</div>
         <div class="grid grid-cols-2 gap-1.5">

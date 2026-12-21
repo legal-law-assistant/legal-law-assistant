@@ -526,6 +526,63 @@ def run_team_ask(question: str, conversation_id: str | None = None) -> dict[str,
     }
 
 
+def get_qdrant_domain_stats() -> dict[str, Any]:
+    """Đếm trực tiếp số văn bản và chunks theo 4 lĩnh vực từ Qdrant collection `phap_luat` (cache sau lần đầu)."""
+    if "qdrant_domain_stats" in _CACHE:
+        return _CACHE["qdrant_domain_stats"]
+
+    info = _probe_qdrant_status()
+    result: dict[str, Any] = {
+        "connected": info["qdrant_connected"],
+        "collection": info["qdrant_collection"],
+        "total_chunks": info["qdrant_points"],
+        "total_documents": 0,
+        "vector_dim": info["qdrant_dim"],
+        "by_domain": {},
+    }
+    if not info["qdrant_connected"] or info["qdrant_mode"] != "server" or not info["qdrant_url"]:
+        return result
+
+    try:
+        from qdrant_client import QdrantClient  # type: ignore
+
+        client = QdrantClient(url=str(info["qdrant_url"]), timeout=10, check_compatibility=False)
+        try:
+            dom_docs: dict[str, set[str]] = {}
+            dom_chunks: dict[str, int] = {}
+            all_docs: set[str] = set()
+            offset = None
+            while True:
+                pts, offset = client.scroll(
+                    info["qdrant_collection"],
+                    limit=1000,
+                    offset=offset,
+                    with_payload=["file_goc", "linh_vuc"],
+                    with_vectors=False,
+                )
+                for p in pts:
+                    payload = p.payload or {}
+                    lv = str(payload.get("linh_vuc") or "khac")
+                    fg = payload.get("file_goc")
+                    dom_chunks[lv] = dom_chunks.get(lv, 0) + 1
+                    if fg:
+                        all_docs.add(str(fg))
+                        dom_docs.setdefault(lv, set()).add(str(fg))
+                if offset is None:
+                    break
+            result["total_documents"] = len(all_docs)
+            result["by_domain"] = {
+                lv: {"documents_count": len(dom_docs.get(lv, set())), "chunks_count": cnt}
+                for lv, cnt in sorted(dom_chunks.items())
+            }
+            _CACHE["qdrant_domain_stats"] = result
+        finally:
+            client.close()
+    except Exception as exc:
+        logger.warning("Không thể thống kê Qdrant theo lĩnh vực: %s", exc)
+    return result
+
+
 def get_team_data_summary() -> dict[str, Any]:
     """Thống kê dữ liệu thật đã kết nối từ cả 2 nhánh feature/rag (Hiền) và feature/agent (Ánh)."""
     docs_dir = _resolve_rag_docs_dir()
@@ -534,6 +591,7 @@ def get_team_data_summary() -> dict[str, Any]:
     seed = _load_agent_seed_chunks()
     eval_qs = get_team_eval_questions()
     hien_chunks = _load_hien_txt_chunks()
+    qdrant_stats = get_qdrant_domain_stats()
 
     cat_by_domain: dict[str, int] = {}
     for item in catalog:
@@ -547,10 +605,13 @@ def get_team_data_summary() -> dict[str, Any]:
 
     return {
         "connected": True,
+        "qdrant_corpus": qdrant_stats,
         "rag_branch": {
             "owner": "Nguyễn Thanh Hiền (feature/rag)",
-            "documents_count": len(hien_files),
-            "parsed_article_chunks": len(hien_chunks),
+            "documents_count": qdrant_stats["total_documents"] or len(hien_files),
+            "parsed_article_chunks": qdrant_stats["total_chunks"] or len(hien_chunks),
+            "by_domain": qdrant_stats["by_domain"],
+            "bundled_txt_count": len(hien_files),
             "files": hien_files,
         },
         "agent_branch": {
