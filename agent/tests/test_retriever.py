@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from langchain_core.documents import Document
 
+from agent.config import AgentConfig
 from agent.retriever import (
     InMemoryLegalRetriever,
     MultiDocumentRetriever,
+    QdrantRAGRetriever,
     RagCallableAdapter,
 )
 from agent.schemas import LegalIssue
@@ -115,3 +119,81 @@ def test_rag_callable_adapter_supports_dict_and_langchain_documents():
     assert results[0].doc_code == "LD01"
     assert results[1].doc_code == "LD03"
     assert results[1].score == 0.84
+
+
+def test_rag_callable_adapter_supports_tim_kiem_vietnamese_schema():
+    def fake_tim_kiem(cau_hoi: str, k: int = 5, linh_vuc: str | None = None):
+        return [
+            {
+                "chunk_id": "168_2024_nd_cp_d7_c1",
+                "van_ban": "Nghị định 168/2024/NĐ-CP",
+                "so_hieu": "168/2024/NĐ-CP",
+                "linh_vuc": linh_vuc or "giao_thong",
+                "dieu": "7",
+                "khoan": "2",
+                "diem": "h-k",
+                "phan": 0,
+                "ten_phan": "",
+                "trich_dan": "Điều 7 khoản 2 điểm h-k, Nghị định 168/2024/NĐ-CP",
+                "noi_dung": "Phạt tiền từ 400.000 đồng đến 600.000 đồng đối với người không đội mũ bảo hiểm.",
+                "ngay_ban_hanh": "2024-12-26",
+                "diem_tuong_dong": 0.7123,
+            }
+        ]
+
+    adapter = RagCallableAdapter(fake_tim_kiem)
+    results = adapter.retrieve("không đội mũ bảo hiểm", top_k=3, filters={"domain": "giao_thong"})
+    assert len(results) == 1
+    chunk = results[0]
+    assert chunk.document_number == "168/2024/NĐ-CP"
+    assert chunk.doc_code == "GT06"
+    assert chunk.article == "Điều 7"
+    assert chunk.clause == "Khoản 2"
+    assert chunk.point == "Điểm h-k"
+    assert chunk.phan == 0
+    assert chunk.trich_dan == "Điều 7 khoản 2 điểm h-k, Nghị định 168/2024/NĐ-CP"
+    assert "400.000 đồng" in chunk.content
+    assert chunk.ngay_ban_hanh == "2024-12-26"
+    assert chunk.score == 0.7123
+
+
+def test_qdrant_rag_retriever_maps_tim_kiem_payload_fields_and_phap_luat_default():
+    assert AgentConfig().qdrant_collection == "phap_luat"
+
+    retriever = QdrantRAGRetriever.__new__(QdrantRAGRetriever)
+    retriever.collection_name = "phap_luat"
+    retriever.embed_fn = lambda q: [0.1, 0.2, 0.3]
+
+    fake_point = SimpleNamespace(
+        id="uuid-1",
+        score=0.815,
+        payload={
+            "chunk_id": "99_2022_nd_cp_d17_p1_c1",
+            "van_ban": "Điều khoản thi hành (phần 1) (kèm theo Nghị định 99/2022/NĐ-CP)",
+            "so_hieu": "99/2022/NĐ-CP",
+            "linh_vuc": "dan_su",
+            "dieu": "17",
+            "khoan": "1",
+            "diem": None,
+            "phan": 1,
+            "ten_phan": "Điều khoản thi hành của văn bản sửa đổi, bổ sung (phần 1)",
+            "trich_dan": "Điều 17 khoản 1, Điều khoản thi hành (phần 1)",
+            "noi_dung": "1. Nghị định này có hiệu lực thi hành kể từ ngày 15 tháng 01 năm 2026.",
+            "ngay_ban_hanh": "2026-01-15",
+        },
+    )
+    retriever.client = SimpleNamespace(
+        query_points=lambda **kwargs: SimpleNamespace(points=[fake_point])
+    )
+
+    chunks = retriever.retrieve("hiệu lực nghị định 99/2022", top_k=3, filters={"domain": "dan_su"})
+    assert len(chunks) == 1
+    ch = chunks[0]
+    assert ch.document_number == "99/2022/NĐ-CP"
+    assert ch.article == "Điều 17"
+    assert ch.clause == "Khoản 1"
+    assert ch.phan == 1
+    assert ch.ten_phan is not None and "phần 1" in ch.ten_phan
+    assert ch.trich_dan is not None and "Điều 17" in ch.trich_dan
+    assert "15 tháng 01 năm 2026" in ch.content
+    assert ch.score == 0.815

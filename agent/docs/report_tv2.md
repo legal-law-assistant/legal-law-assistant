@@ -58,9 +58,9 @@ flowchart TD
 ### 2.4. Tích hợp với hệ thống RAG và Backend FastAPI
 
 - **Cầu nối với module `rag/` (TV1):** Chuẩn hóa giao diện `BaseRetriever.retrieve(query, top_k, filters) -> list[LegalDocumentChunk]`, hỗ trợ sẵn:
-  - `QdrantRAGRetriever`: truy vấn trực tiếp Qdrant theo `QDRANT_URL`, `QDRANT_COLLECTION` và embedding của Gemini/OpenAI.
-  - `RagCallableAdapter`: bọc bất kỳ hàm `retrieve(...)`, `dict`, `LangChain Document` hay `VectorStore` nào từ module `rag/`.
-  - `InMemoryLegalRetriever`: bộ tìm kiếm BM25 + khớp chính xác Điều/Mã/Số hiệu phục vụ chạy offline và kiểm thử tự động.
+  - `QdrantRAGRetriever`: mặc định collection **`phap_luat`** (model **`BAAI/bge-m3`**, 1.024 chiều), hỗ trợ cả `qdrant_url` (Qdrant server) lẫn `qdrant_path` (`data/qdrant` nhúng), đọc đầy đủ các trường `so_hieu`, `dieu`, `khoan`, `diem`, `phan`, `ten_phan`, `trich_dan`, `noi_dung`, `ngay_ban_hanh` và bộ lọc `linh_vuc` / `so_hieu`.
+  - `RagCallableAdapter`: bọc trực tiếp hàm `rag.truy_xuat.tim_kiem(cau_hoi, k=..., linh_vuc=...)`, `dict`, `LangChain Document` hay `VectorStore` từ module `rag/`.
+  - `InMemoryLegalRetriever`: bộ tìm kiếm BM25 + khớp chính xác Điều/Mã/Số hiệu trên 63 đoạn hạt giống phục vụ chạy offline và kiểm thử tự động.
 - **Tương thích hợp đồng Backend (TV3 — `backend/schemas.py`):** Lớp `LegalAssistantAgent` và hàm `agent.runner.answer_question(request)` trả về đúng cấu trúc `AskResponse` gồm `answer`, `citations` (mỗi phần tử đủ 8 trường `document_name`, `document_number`, `article`, `clause`, `point`, `url`, `excerpt`, `validation_status`), `citation_status` (`VALID`, `PARTIALLY_VALID`, `INVALID`, `NOT_VALIDATED`) và `request_id`.
 - **Cấu hình LLM linh hoạt (`agent/llm.py`, `agent/config.py`):** Tự động nhận diện `GOOGLE_API_KEY` (`GeminiRESTClient`), `OPENAI_API_KEY` / `OPENAI_BASE_URL` (`OpenAICompatibleClient`), `LLM_API_KEY` (theo `.env.example`), hoặc `DeterministicLegalLLM` khi chạy không có API key.
 
@@ -83,7 +83,7 @@ Module `agent/text_utils.py` chuẩn hóa tiếng Việt (xử lý `đ/Đ`, bỏ
 | Lớp kiểm tra | Cơ chế & điều kiện phát hiện | Mã lỗi (`IssueType`) |
 |---|---|---|
 | **Lớp 1: Tính hợp lệ toàn cục của nguồn** | Kiểm tra danh sách tài liệu rỗng; phát hiện `[Nguồn X]` vượt quá số lượng tài liệu truy xuất; phát hiện Điều luật, mã `[CODE]` hoặc số hiệu văn bản không xuất hiện trong tập nguồn đã truy xuất. | `NO_EVIDENCE`, `OUT_OF_RANGE_SOURCE`, `FABRICATED_CITATION` |
-| **Lớp 2: Đối chiếu từng khẳng định (`claim-by-claim`)** | Tách câu trả lời thành từng khẳng định pháp lý; kiểm tra câu có kèm trích dẫn hay không; kiểm tra Điều luật và tên/số hiệu văn bản trong cùng câu có thuộc cùng một văn bản nguồn hay bị gán chéo. | `UNSUPPORTED_CLAIM`, `WRONG_ARTICLE_OR_LAW` |
+| **Lớp 2: Đối chiếu từng khẳng định (`claim-by-claim`)** | Tách câu trả lời thành từng khẳng định pháp lý; kiểm tra câu có kèm trích dẫn hay không; kiểm tra đồng thời `so_hieu`, `dieu` và **`phan`** (`0` vs `>0` cho Quy chế/điều khoản đính kèm) để tránh gán chéo văn bản hoặc nhầm Điều trùng số khác phần. | `UNSUPPORTED_CLAIM`, `WRONG_ARTICLE_OR_LAW` |
 | **Lớp 3: Đối chiếu nội dung, thông số & cập nhật 2026** | Kiểm tra độ chồng lấp từ khóa pháp lý giữa khẳng định và đoạn trích; phát hiện sai lệch thông số định lượng (ví dụ tỷ lệ `%`, số ngày, số năm); phát hiện câu trả lời dẫn quy định cũ (`GT06`, `GD05`) ở chủ đề đã có văn bản sửa đổi năm 2026 (`GT07`, `GD06`) mà bỏ sót văn bản mới. | `MISATTRIBUTED_QUOTE`, `MISSING_AMENDMENT` |
 | **Lớp 4: Kiểm tra ngữ nghĩa bằng LLM** | Khi sử dụng LLM thực, gửi cặp *(câu trả lời, tài liệu nguồn)* yêu cầu kiểm tra suy diễn (semantic entailment) để phát hiện trường hợp trích đúng nhãn nhưng suy diễn sai ý điều luật. **Nguyên tắc an toàn:** LLM không được phép ghi đè lỗi rule-based thành `VALID`. | `UNSUPPORTED_CLAIM` |
 
@@ -108,10 +108,10 @@ agent/
 ├── schemas.py                          # Pydantic models tương thích backend/schemas.py
 ├── state.py                            # LangGraph AgentState
 ├── text_utils.py                       # Chuẩn hóa tiếng Việt & trích xuất trích dẫn đa dạng
-├── corpus.py                           # Loader cho catalog 27 văn bản & bộ eval từ DATA
+├── corpus.py                           # Loader cho catalog 65 văn bản (theo so_hieu + alias DS01..LD04) & DATA
 ├── llm.py                              # Gemini REST, OpenAI-compatible, LangChain & Mock LLM
-├── retriever.py                        # MultiDocumentRetriever, QdrantRAGRetriever, RagCallableAdapter, InMemory
-├── citation_validator.py               # CitationValidator (Rule-based + LLM) & CitationItem builder
+├── retriever.py                        # MultiDocumentRetriever, QdrantRAGRetriever (phap_luat), RagCallableAdapter, InMemory
+├── citation_validator.py               # CitationValidator (so_hieu, dieu, phan; Rule-based + LLM)
 ├── nodes.py                            # 7 node xử lý trong LangGraph
 ├── graph.py                            # StateGraph & conditional edges cho self-correction
 ├── runner.py                           # Facade LegalAssistantAgent & answer_question() cho Backend
@@ -119,18 +119,18 @@ agent/
 ├── requirements.txt                    # Dependencies của module Agent
 ├── README.md                           # Hướng dẫn cài đặt, chạy thử và tích hợp
 ├── data/
-│   ├── legal_catalog.json              # Danh mục 27 văn bản nguồn Phụ lục DATA (DS01..LD04)
-│   ├── legal_corpus_seed.json          # Dữ liệu hạt giống gắn với các Điều/Khoản trong DATA
+│   ├── legal_catalog.json              # Danh mục 65 văn bản thống nhất theo so_hieu (kèm alias DS01..LD04)
+│   ├── legal_corpus_seed.json          # Tập 63 đoạn hạt giống gắn với DATA (chỉ dùng offline/test)
 │   └── eval_questions.json             # 60 câu hỏi kiểm thử 5 nhóm (Easy..Citation-focused)
 ├── eval/
 │   ├── __init__.py
-│   └── evaluate.py                     # Đánh giá 4 phiên bản với 7 chỉ số
+│   └── evaluate.py                     # Đánh giá 4 phiên bản (--qdrant hoặc seed mock) với 7 chỉ số
 ├── tests/
 │   ├── conftest.py
-│   ├── test_citation_validator.py      # 10 unit tests cho Citation Validator
-│   ├── test_retriever.py               # 4 unit tests cho Multi-doc Retrieval & RAG adapter
+│   ├── test_citation_validator.py      # 11 unit tests cho Citation Validator (gồm kiểm tra trường phan)
+│   ├── test_retriever.py               # 6 unit tests cho Multi-doc Retrieval, tim_kiem & QdrantRAGRetriever
 │   ├── test_agent_graph.py             # 6 integration/e2e tests (đa văn bản, self-correction, fallback, Backend)
-│   └── test_evaluation.py              # 2 tests kiểm tra catalog 27 văn bản, 60 câu & benchmark
+│   └── test_evaluation.py              # 2 tests kiểm tra catalog 65 văn bản, 60 câu & benchmark
 └── docs/
     └── report_tv2.md                   # Báo cáo chi tiết phần TV2
 ```
@@ -142,20 +142,22 @@ agent/
 ### 5.1. Kiểm thử tự động (`pytest`)
 
 Chạy `.venv/bin/python -m pytest agent/tests -v` trên Python 3.15.1:
-- **Kết quả:** **22/22 test cases đạt (`22 passed in 0.41s`)**, `pip check` không có xung đột thư viện.
+- **Kết quả:** **25/25 test cases đạt (`25 passed in 0.58s`)**, `pip check` không có xung đột thư viện.
 - **Đối chiếu các ca kiểm thử trong `docs/testing-report.md`:**
 
 | Mã TC | Thành phần | Nội dung kiểm thử | Kết quả | Bằng chứng thực tế |
 |---|---|---|---|---|
-| `TC-05` | Agent | Điều phối đa bước (`analyze → decompose → retrieve → generate → validate`) và tổng hợp đa văn bản (`DS01+DS04`, `LD01+LD02`, `GT01+GT07`) | **PASS** | `test_agent_graph.py` (6/6 passed), `test_retriever.py` (4/4 passed), CLI JSON demo trả về đúng `AskResponse`. |
-| `TC-06` | Citation Validator | Trích xuất đa định dạng (`[Nguồn X]`, `[DS01]`, `Điểm/Khoản/Điều`, số hiệu văn bản) và xác nhận câu trả lời khớp nguồn | **PASS** | `test_citation_validator.py` (`test_extract_citations...`, `test_validate_passes...`, tương thích LangChain `Document`). |
-| `TC-07` | Citation Validator | Phát hiện `[Nguồn X]` vượt phạm vi, Điều/luật bịa đặt, gán nhầm văn bản, sai thông số, thiếu sửa đổi 2026; kích hoạt Self-correction phục hồi từ vòng 1 sang `VALID` ở vòng 2 và fallback an toàn khi hết retry | **PASS** | `test_validate_detects_*` & `test_agent_self_correction_loop_recovers_from_bad_citations` (`retry_count=1`, `self_corrected=True`), `test_agent_triggers_safe_fallback_when_retries_exhausted`. |
+| `TC-05` | Agent | Điều phối đa bước (`analyze → decompose → retrieve → generate → validate`) và tổng hợp đa văn bản (`DS01+DS04`, `LD01+LD02`, `GT01+GT07`, kết nối Qdrant `phap_luat`) | **PASS** | `test_agent_graph.py` (6/6 passed), `test_retriever.py` (6/6 passed), CLI & truy vấn trực tiếp trên Qdrant `phap_luat` trả về `VALID`. |
+| `TC-06` | Citation Validator | Trích xuất đa định dạng (`[Nguồn X]`, `[DS01]`, `Điểm/Khoản/Điều`, `so_hieu`), đối chiếu `(so_hieu, dieu, phan)` và xác nhận câu trả lời khớp nguồn | **PASS** | `test_citation_validator.py` (`test_extract_citations...`, `test_validate_passes...`, `test_validate_distinguishes_phan_zero_vs_attached_phan_one`). |
+| `TC-07` | Citation Validator | Phát hiện `[Nguồn X]` vượt phạm vi, Điều/luật bịa đặt, gán nhầm văn bản/phần, sai thông số, thiếu sửa đổi 2026; kích hoạt Self-correction phục hồi từ vòng 1 sang `VALID` ở vòng 2 và fallback an toàn khi hết retry | **PASS** | `test_validate_detects_*` & `test_agent_self_correction_loop_recovers_from_bad_citations` (`retry_count=1`, `self_corrected=True`), `test_agent_triggers_safe_fallback_when_retries_exhausted`. |
 
 ### 5.2. Đánh giá so sánh 4 phiên bản trên 60 câu hỏi từ `DATA`
 
-Theo kế hoạch kiểm chứng ở Mục 2.2 và Mục 8 của báo cáo tổng thể, hệ thống được đánh giá trên **60 câu hỏi** trích từ `DATA` thuộc 5 nhóm (*Easy: 15*, *Medium: 15*, *Multi-document: 14*, *Hard: 8*, *Citation-focused: 8*) bằng lệnh `.venv/bin/python -m agent.eval.evaluate` (chạy chế độ offline `provider=mock` trên tập hạt giống `legal_corpus_seed.json`):
+#### A. Kết quả chạy kiểm chứng logic offline (`provider=mock` trên 63 đoạn hạt giống `legal_corpus_seed.json`)
 
-#### Bảng 1. Kết quả tổng hợp trên toàn bộ 60 câu hỏi
+> **Lưu ý phạm vi:** Bảng 1 và Bảng 2 dưới đây được đo bằng `DeterministicLegalLLM` (`provider=mock`) trên **63 đoạn hạt giống** trong `agent/data/legal_corpus_seed.json` (không phải dữ liệu Qdrant toàn văn 6.632 chunk), nhằm kiểm chứng logic phân rã vấn đề, điều phối đa văn bản và vòng lặp kiểm tra trích dẫn.
+
+#### Bảng 1. Kết quả tổng hợp trên 60 câu hỏi (chế độ `mock` + 63 đoạn hạt giống)
 
 | Phiên bản | Recall@K | Answer Accuracy | Citation Accuracy | Citation Completeness | Hallucination Rate | Latency (ms) | Self-correction Rate |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -164,7 +166,7 @@ Theo kế hoạch kiểm chứng ở Mục 2.2 và Mục 8 của báo cáo tổn
 | **3. LLM + RAG + Agent** | 99.44% | 96.53% | 100.00% | 93.31% | 1.67% | 0.89 | 0.00% |
 | **4. LLM + RAG + Agent + Citation Validator** | **99.44%** | **96.53%** | **100.00%** | **93.31%** | **0.00%** | 6.75 | **1.67%** |
 
-#### Bảng 2. Phân tích nhóm trọng tâm (`Multi-document` 14 câu & `Citation-focused` 8 câu)
+#### Bảng 2. Phân tích nhóm trọng tâm (chế độ `mock` + 63 đoạn hạt giống)
 
 | Nhóm câu hỏi | Phiên bản | Recall@K | Answer Accuracy | Citation Completeness | Hallucination Rate |
 |---|---|---:|---:|---:|---:|
@@ -177,10 +179,23 @@ Theo kế hoạch kiểm chứng ở Mục 2.2 và Mục 8 của báo cáo tổn
 | | `LLM + RAG + Agent` | 100.00% | 100.00% | 100.00% | 12.50% |
 | | `LLM + RAG + Agent + Validator` | **100.00%** | **100.00%** | **100.00%** | **0.00%** |
 
+#### B. Kết quả đo thực tế trên Qdrant thật (`phap_luat`, 6.632 chunk, `BAAI/bge-m3`)
+
+Chạy `.venv/bin/python -m agent.eval.evaluate --qdrant` kết nối trực tiếp tới **Qdrant thật** (`data/qdrant`, collection `phap_luat`, 65 văn bản, 6.632 point, model nhúng `BAAI/bge-m3` qua `rag.truy_xuat.tim_kiem`, bộ sinh `provider=mock`):
+
+#### Bảng 3. Kết quả thực nghiệm trên Qdrant thật (`phap_luat`, 60 câu hỏi `DATA`)
+
+| Phiên bản | Recall@K | Answer Accuracy | Citation Accuracy | Citation Completeness | Hallucination Rate | Latency (ms) | Self-correction Rate |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **1. LLM** | 6.67% | 0.00% | 0.00% | 0.00% | 100.00% | 0.00 | 0.00% |
+| **2. LLM + RAG (Qdrant `phap_luat`)** | 71.03% | 73.89% | 99.81% | 75.53% | 3.33% | 109.57 | 0.00% |
+| **3. LLM + RAG + Agent (Qdrant `phap_luat`)** | **76.41%** | **81.81%** | 99.56% | **80.86%** | 3.33% | 172.20 | 0.00% |
+| **4. LLM + RAG + Agent + Citation Validator** | **76.41%** | 79.58% | 98.33% | 79.19% | 3.33% | 408.27 | 0.00% |
+
 #### Nhận xét thực nghiệm:
-1. **Giá trị của Agent điều phối đa văn bản:** Ở nhóm *Multi-document*, so với `LLM + RAG` đơn thuần, việc phân rã `LegalIssue` và truy xuất đa văn bản giúp **Recall@K tăng từ 91.67% lên 97.62% (+5.95%)**, **Answer Accuracy tăng từ 88.69% lên 92.26% (+3.57%)** và **Citation Completeness tăng từ 73.45% lên 78.45% (+5.00%)**.
-2. **Giá trị của Citation Validator & Self-correction:** Ở nhóm *Citation-focused*, phiên bản không có Validator xuất hiện `12.50%` lỗi trích dẫn không khớp/thiếu kiểm chứng (`EV-056`); khi bật Citation Validator, hệ thống tự phát hiện và hiệu chỉnh qua Self-correction (`Self-correction Rate = 1.67%` toàn bộ bộ test), đưa **Hallucination Rate về 0.00%** trên cả 5 nhóm câu hỏi với chi phí thời gian tăng thêm chỉ vài mili-giây ở chế độ kiểm chứng cục bộ.
-3. **Phạm vi dữ liệu và kế hoạch đo lại:** Các số liệu trên được đo tự động trong môi trường offline (`provider=mock`) trên `legal_corpus_seed.json` (các thẻ tham chiếu tổng hợp từ 43 trang `DATA`) nhằm kiểm chứng logic định tuyến, trích xuất và kiểm tra trích dẫn. Khi TV1 hoàn tất nạp toàn văn 27 tệp `.doc/.docx/.pdf` vào Qdrant và hệ thống cấu hình API key LLM thực (Gemini/OpenAI), nhóm chỉ cần chạy lại `.venv/bin/python -m agent.eval.evaluate` để ghi nhận bảng số liệu cuối cùng trên dữ liệu toàn văn.
+1. **Trên dữ liệu Qdrant thật (`phap_luat`, 6.632 chunk):** Agent điều phối đa văn bản giúp **Recall@K tăng từ 71.03% lên 76.41% (+5.38%)**, **Answer Accuracy tăng từ 73.89% lên 81.81% (+7.92%)** và **Citation Completeness tăng từ 75.53% lên 80.86% (+5.33%)** so với `LLM + RAG` truy vấn đơn lẻ.
+2. **Độ trễ trên Qdrant thật:** Trung bình ~172 ms cho `LLM + RAG + Agent` và ~408 ms khi bật đầy đủ `Citation Validator` (gồm thời gian nhúng câu hỏi bằng `BAAI/bge-m3` trên CPU và truy xuất nhiều truy vấn con).
+3. **Kế hoạch hoàn thiện thêm:** Khi gắn API key LLM thực (Gemini/OpenAI), chạy lại `.venv/bin/python -m agent.eval.evaluate --qdrant` để đo thêm hiệu năng tổng hợp ngôn ngữ tự nhiên của LLM thật trên tập chunk `phap_luat`.
 
 ---
 

@@ -190,7 +190,7 @@ class DeterministicLegalLLM(BaseLLMClient):
         for idx, src in relevant_sources:
             doc_code = f" [{src['doc_code']}]" if src["doc_code"] else ""
             article_prefix = f"{src['article']}, " if src["article"] else ""
-            body = src["content"].strip()
+            body = re.sub(r"\s*\n+\s*", " ", src["content"]).strip()
             lines.append(
                 f"- Theo {article_prefix}{src['document_name']}{doc_code} "
                 f"[Nguồn {idx}]: {body}"
