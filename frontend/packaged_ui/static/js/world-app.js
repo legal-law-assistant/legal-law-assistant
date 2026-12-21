@@ -762,6 +762,14 @@ function renderZoneDiscovery(body) {
   const activeGroupKey = state.qdrantActiveDomain || null;
   const searchQuery = (state.qdrantDocSearch || '').trim().toLowerCase();
 
+  const qApiBase = (() => {
+    try {
+      const p = new URLSearchParams(window.location.search).get('api');
+      if (p) return p.replace(/\/+$/, '');
+    } catch {}
+    return (window.LEGAL_API_BASE || (window.LegalApp && window.LegalApp.apiBase) || '').replace(/\/+$/, '');
+  })();
+
   window.LegalWorld.openQdrantDomain = async (domainKey) => {
     state.qdrantActiveDomain = domainKey;
     state.qdrantDocSearch = '';
@@ -770,11 +778,14 @@ function renderZoneDiscovery(body) {
     if (!state.qdrantDocsCache[domainKey]) {
       renderZoneDiscovery(body);
       try {
-        const res = await fetch(`/api/v1/qdrant/documents?domain=${encodeURIComponent(domainKey)}`);
+        const res = await fetch(`${qApiBase}/api/v1/qdrant/documents?domain=${encodeURIComponent(domainKey)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         state.qdrantDocsCache[domainKey] = data.items || [];
+        state.qdrantDocsError = null;
       } catch (e) {
         state.qdrantDocsCache[domainKey] = [];
+        state.qdrantDocsError = `OFFLINE: ${e.message || 'Không kết nối được Backend API'}`;
       }
     }
     renderZoneDiscovery(body);
@@ -836,6 +847,7 @@ function renderZoneDiscovery(body) {
                         <div class="text-xs font-bold text-[#F1F5FF] leading-snug">${esc(doc.ten_van_ban)}</div>
                         <div class="flex flex-wrap items-center gap-2 text-[10px] text-slate-300">
                           ${doc.so_hieu ? `<span class="text-[#35D9F2] font-semibold">${esc(doc.so_hieu)}</span>` : ''}
+                          ${doc.ngay_ban_hanh ? `<span class="text-emerald-300">BH: ${esc(doc.ngay_ban_hanh)}</span>` : ''}
                           ${doc.loai_van_ban ? `<span class="px-1.5 py-0.5 rounded bg-[#21123F] text-[#C4B5FD]">${esc(doc.loai_van_ban)}</span>` : ''}
                           <span class="text-[#D6B36A]">${doc.chunks_count} chunks</span>
                         </div>
@@ -886,7 +898,7 @@ function renderZoneDiscovery(body) {
   `;
   if (!qTotalDocs && !state.qdrantStatsLoading && !state.qdrantStatsError) {
     state.qdrantStatsLoading = true;
-    fetch('/api/v1/team-data/summary')
+    fetch(`${qApiBase}/api/v1/team-data/summary`)
       .then((r) => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then((data) => {
         state.teamDataSummary = data;
