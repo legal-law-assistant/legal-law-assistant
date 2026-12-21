@@ -17,7 +17,7 @@ from backend.app.main import app
 from backend.app.services import legal_ingestion_service as lis_module
 from backend.app.services.chat_service import runtime_state
 from backend.app.services.legal_ingestion_service import LegalIngestionService
-from rag.retriever import DEFAULT_FASTEMBED_VI_MODEL, QdrantLegalRetriever, close_local_qdrant_client
+from backend.app._compat.rag_retriever import DEFAULT_FASTEMBED_VI_MODEL, QdrantLegalRetriever, close_local_qdrant_client
 
 client = TestClient(app)
 

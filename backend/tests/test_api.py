@@ -5,7 +5,7 @@ import zipfile
 
 from fastapi.testclient import TestClient
 
-from agent.validator import CitationValidator
+from backend.app._compat.agent_validator import CitationValidator
 from backend.app.main import app
 from backend.app.services.chat_service import runtime_state
 
