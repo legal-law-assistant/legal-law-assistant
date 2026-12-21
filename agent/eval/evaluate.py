@@ -26,10 +26,10 @@ from typing import Any
 
 from agent.citation_validator import CitationValidator
 from agent.config import AgentConfig
-from agent.corpus import load_eval_dataset, load_seed_corpus
+from agent.corpus import load_eval_dataset, load_legal_catalog, load_seed_corpus
 from agent.llm import BaseLLMClient, create_llm_client
 from agent.nodes import AgentNodes
-from agent.retriever import InMemoryLegalRetriever
+from agent.retriever import BaseRetriever, InMemoryLegalRetriever, RagCallableAdapter
 from agent.runner import LegalAssistantAgent
 from agent.schemas import LegalDocumentChunk
 from agent.text_utils import extract_article_refs, extract_doc_codes, extract_doc_numbers, normalize_vi
@@ -46,17 +46,44 @@ def _compute_recall_at_k(
     retrieved: list[LegalDocumentChunk],
     expected_chunk_ids: list[str],
     expected_doc_codes: list[str],
+    expected_articles: list[str],
     is_answerable: bool,
+    use_qdrant: bool = False,
 ) -> float:
     if not is_answerable:
         return 1.0
-    if expected_chunk_ids:
+    if not use_qdrant and expected_chunk_ids:
         ret_ids = {c.chunk_id for c in retrieved}
         hits = sum(1 for cid in expected_chunk_ids if cid in ret_ids)
         return hits / len(expected_chunk_ids)
+    # Trên Qdrant thật (6.632 chunk), đối chiếu theo cặp (so_hieu/doc_code, Điều) hoặc doc_code
+    catalog = load_legal_catalog()
+    expected_so_hieu = {
+        (catalog.get(code) or {}).get("so_hieu") or code for code in expected_doc_codes
+    }
+    if expected_articles and expected_so_hieu:
+        # Tách các Điều kỳ vọng (vd "Điều 8, Điều 15" -> ["Điều 8", "Điều 15"])
+        flat_articles: list[str] = []
+        for art_str in expected_articles:
+            flat_articles.extend(extract_article_refs(art_str) or [art_str])
+        hits = 0
+        for art in flat_articles:
+            art_norm = normalize_vi(art)
+            if any(
+                (ch.document_number in expected_so_hieu or ch.doc_code in expected_doc_codes)
+                and (art_norm in normalize_vi(ch.article or "") or art_norm in normalize_vi(ch.trich_dan or ""))
+                for ch in retrieved
+            ):
+                hits += 1
+        return hits / max(len(flat_articles), 1)
     if expected_doc_codes:
         ret_codes = {c.doc_code for c in retrieved if c.doc_code}
-        hits = sum(1 for code in expected_doc_codes if code in ret_codes)
+        ret_nums = {c.document_number for c in retrieved if c.document_number}
+        hits = sum(
+            1
+            for code in expected_doc_codes
+            if code in ret_codes or ((catalog.get(code) or {}).get("so_hieu") in ret_nums)
+        )
         return hits / len(expected_doc_codes)
     return 1.0
 
@@ -135,10 +162,11 @@ def _run_single_config(
     config_name: str,
     item: dict[str, Any],
     llm: BaseLLMClient,
-    retriever: InMemoryLegalRetriever,
+    retriever: BaseRetriever,
     validator: CitationValidator,
     agent_nodes: AgentNodes,
     full_agent: LegalAssistantAgent,
+    use_qdrant: bool = False,
 ) -> dict[str, Any]:
     question = item["question"]
     expected_chunk_ids = item.get("expected_chunk_ids") or []
@@ -204,7 +232,14 @@ def _run_single_config(
         raise ValueError(f"Cấu hình không hợp lệ: {config_name}")
 
     latency_ms = (time.perf_counter() - started) * 1000.0
-    recall_k = _compute_recall_at_k(retrieved, expected_chunk_ids, expected_doc_codes, is_answerable)
+    recall_k = _compute_recall_at_k(
+        retrieved,
+        expected_chunk_ids,
+        expected_doc_codes,
+        expected_articles,
+        is_answerable,
+        use_qdrant=use_qdrant,
+    )
     ans_acc = _compute_answer_accuracy(answer, expected_keywords, is_answerable)
     cit_acc, cit_comp, halluc = _compute_citation_metrics(
         answer=answer,
@@ -233,6 +268,7 @@ def run_benchmark(
     dataset_path: Path | None = None,
     config: AgentConfig | None = None,
     limit: int | None = None,
+    use_qdrant: bool = False,
 ) -> dict[str, Any]:
     """Chạy đánh giá so sánh cả 4 cấu hình và trả về bảng tổng hợp các chỉ số."""
     cfg = config or AgentConfig.from_env()
@@ -241,7 +277,13 @@ def run_benchmark(
         dataset = dataset[:limit]
 
     llm = create_llm_client(cfg)
-    retriever = InMemoryLegalRetriever(load_seed_corpus(cfg.seed_corpus_path))
+    retriever: BaseRetriever
+    if use_qdrant:
+        from rag.truy_xuat import tim_kiem
+
+        retriever = RagCallableAdapter(tim_kiem)
+    else:
+        retriever = InMemoryLegalRetriever(load_seed_corpus(cfg.seed_corpus_path))
     validator = CitationValidator(llm)
     agent_nodes = AgentNodes(config=cfg, retriever=retriever, llm=llm, citation_validator=validator)
     full_agent = LegalAssistantAgent(config=cfg, retriever=retriever, llm=llm, citation_validator=validator)
@@ -259,6 +301,7 @@ def run_benchmark(
                 validator=validator,
                 agent_nodes=agent_nodes,
                 full_agent=full_agent,
+                use_qdrant=use_qdrant,
             )
             for item in dataset
         ]
@@ -324,10 +367,11 @@ def format_markdown_report(results: dict[str, Any]) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Đánh giá 4 phiên bản hệ thống Legal Law Assistant")
     parser.add_argument("--limit", type=int, default=None, help="Giới hạn số câu hỏi kiểm thử")
+    parser.add_argument("--qdrant", action="store_true", help="Chạy trên Qdrant thật (collection phap_luat)")
     parser.add_argument("--output-json", type=str, default=None, help="Đường dẫn lưu JSON kết quả")
     args = parser.parse_args()
 
-    results = run_benchmark(limit=args.limit)
+    results = run_benchmark(limit=args.limit, use_qdrant=args.qdrant)
     print(format_markdown_report(results))
 
     if args.output_json:

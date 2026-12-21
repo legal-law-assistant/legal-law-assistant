@@ -239,3 +239,45 @@ def test_llm_semantic_validator_can_reject_subtle_distortion():
     result = validator.validate(generation, chunks, strict_llm=True)
     assert result.is_valid is False
     assert any("LLM Validator" in msg for msg in result.missing_aspects)
+
+
+def test_validate_distinguishes_phan_zero_vs_attached_phan_one():
+    validator = CitationValidator()
+    chunk_main = LegalDocumentChunk(
+        chunk_id="06_2026_tt_d4_p0",
+        doc_code="GD02",
+        document_name="Thông tư 06/2026/TT-BGDĐT",
+        document_number="06/2026/TT-BGDĐT",
+        domain="giao_duc",
+        article="Điều 4",
+        phan=0,
+        ten_phan="",
+        content="Điều 4 Thông tư 06/2026/TT-BGDĐT quy định trách nhiệm tổ chức thực hiện của các sở giáo dục.",
+    )
+    chunk_attached = LegalDocumentChunk(
+        chunk_id="06_2026_tt_d4_p1",
+        doc_code="GD02",
+        document_name="Quy chế tuyển sinh kèm Thông tư 06/2026/TT-BGDĐT",
+        document_number="06/2026/TT-BGDĐT",
+        domain="giao_duc",
+        article="Điều 4",
+        phan=1,
+        ten_phan="Quy chế tuyển sinh đại học",
+        content="Điều 4 Quy chế kèm theo Thông tư 06/2026/TT-BGDĐT quy định yêu cầu chung đối với phương thức xét tuyển.",
+    )
+
+    bad_gen = (
+        "Theo Điều 4 phần 1 Quy chế kèm theo Thông tư 06/2026/TT-BGDĐT [Nguồn 1]: "
+        "trách nhiệm tổ chức thực hiện thuộc các sở giáo dục."
+    )
+    res_bad = validator.validate(bad_gen, [chunk_main, chunk_attached])
+    assert res_bad.is_valid is False
+    assert any(v.issue_type == "WRONG_ARTICLE_OR_LAW" for v in res_bad.claim_verifications)
+
+    good_gen = (
+        "Theo Điều 4 phần 1 Quy chế kèm theo Thông tư 06/2026/TT-BGDĐT [Nguồn 2]: "
+        "yêu cầu chung đối với phương thức xét tuyển được quy định rõ."
+    )
+    res_good = validator.validate(good_gen, [chunk_main, chunk_attached])
+    assert res_good.is_valid is True
+    assert res_good.citations[0].phan == 1 if hasattr(res_good, "citations") else True

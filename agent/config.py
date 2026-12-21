@@ -51,8 +51,10 @@ class AgentConfig:
     qdrant_url: str | None = None
     qdrant_host: str | None = None
     qdrant_port: int = 6333
+    qdrant_path: str | None = None
     qdrant_api_key: str | None = None
-    qdrant_collection: str = "legal_documents"
+    qdrant_collection: str = "phap_luat"
+    qdrant_config_path: Path = PACKAGE_DIR.parent / "data" / "chunks" / "qdrant_cau_hinh.json"
 
     top_k: int = 5
     per_issue_k: int = 3
@@ -78,6 +80,7 @@ class AgentConfig:
         qdrant_url = os.getenv("QDRANT_URL") or None
         qdrant_host = os.getenv("QDRANT_HOST") or None
         qdrant_port = _parse_int(os.getenv("QDRANT_PORT"), 6333)
+        qdrant_path = os.getenv("QDRANT_PATH") or None
         if not qdrant_url and qdrant_host:
             qdrant_url = f"http://{qdrant_host}:{qdrant_port}"
 
@@ -94,8 +97,9 @@ class AgentConfig:
             qdrant_url=qdrant_url,
             qdrant_host=qdrant_host,
             qdrant_port=qdrant_port,
+            qdrant_path=qdrant_path,
             qdrant_api_key=os.getenv("QDRANT_API_KEY") or None,
-            qdrant_collection=os.getenv("QDRANT_COLLECTION", "legal_documents") or "legal_documents",
+            qdrant_collection=os.getenv("QDRANT_COLLECTION", "phap_luat") or "phap_luat",
             top_k=_parse_int(os.getenv("AGENT_TOP_K"), 5),
             per_issue_k=_parse_int(os.getenv("AGENT_PER_ISSUE_K"), 3),
             score_threshold=_parse_float(os.getenv("AGENT_SCORE_THRESHOLD"), 0.12),
