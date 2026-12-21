@@ -17,18 +17,19 @@ class Settings(BaseSettings):
 
     app_name: str = "LEGAL ASSISTANT"
     app_full_name: str = "Trợ lý tra cứu pháp luật sử dụng RAG, Agent và cơ chế tự kiểm tra trích dẫn"
+    app_env: str = os.getenv("APP_ENV", "development")  # development | production
     software_version: str = os.getenv("SOFTWARE_VERSION", "1.0.0")
     app_mode: str = os.getenv("APP_MODE", "demo")  # demo | live
     app_host: str = "0.0.0.0"
     app_port: int = 8000
 
-    # Authentication & RBAC (override JWT_SECRET_KEY in production .env)
-    jwt_secret_key: str = os.getenv("JWT_SECRET_KEY", "legal-assistant-dev-secret-change-in-prod-2026")
+    # Authentication & RBAC (bắt buộc cấu hình qua env trong production)
+    jwt_secret_key: str = os.getenv("JWT_SECRET_KEY", "")
     jwt_expire_minutes: int = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
     default_admin_email: str = os.getenv("DEFAULT_ADMIN_EMAIL", "admin@legalai.vn")
-    default_admin_password: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "Admin@123")
+    default_admin_password: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
     default_user_email: str = os.getenv("DEFAULT_USER_EMAIL", "user@legalai.vn")
-    default_user_password: str = os.getenv("DEFAULT_USER_PASSWORD", "User@123")
+    default_user_password: str = os.getenv("DEFAULT_USER_PASSWORD", "")
 
     # Database: PostgreSQL in production/Docker, SQLite local fallback for instant run
     database_url: str = os.getenv(
@@ -63,7 +64,10 @@ class Settings(BaseSettings):
 
     # Agent self-correction limit
     max_self_correction_attempts: int = 2
-    cors_origins: str = "*"
+    cors_origins: str = os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000",
+    )
 
     @property
     def data_dir(self) -> Path:
@@ -91,6 +95,25 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     settings = Settings()
+    if settings.app_env.lower() == "production":
+        missing = [
+            name
+            for name, val in [
+                ("JWT_SECRET_KEY", settings.jwt_secret_key),
+                ("DEFAULT_ADMIN_PASSWORD", settings.default_admin_password),
+                ("DEFAULT_USER_PASSWORD", settings.default_user_password),
+            ]
+            if not (val or "").strip()
+        ]
+        if missing:
+            raise RuntimeError(f"Thiếu biến môi trường bắt buộc trong production: {', '.join(missing)}")
+    else:
+        if not settings.jwt_secret_key.strip():
+            settings.jwt_secret_key = "dev-only-jwt-secret-not-for-production"
+        if not settings.default_admin_password.strip():
+            settings.default_admin_password = "Admin@123"
+        if not settings.default_user_password.strip():
+            settings.default_user_password = "User@123"
     settings.questions_dir.mkdir(parents=True, exist_ok=True)
     settings.legal_documents_dir.mkdir(parents=True, exist_ok=True)
     settings.legal_versions_dir.mkdir(parents=True, exist_ok=True)
