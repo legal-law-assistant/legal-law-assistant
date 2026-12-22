@@ -90,6 +90,7 @@ class InMemoryLegalRetriever(BaseRetriever):
         filters = filters or {}
         filter_domain = filters.get("domain")
         filter_doc_codes = set(filters.get("doc_codes") or [])
+        filter_so_hieu = set(filters.get("so_hieu") or [])
 
         q_tokens = tokenize_vi(query)
         if not q_tokens:
@@ -109,6 +110,8 @@ class InMemoryLegalRetriever(BaseRetriever):
             if filter_domain and filter_domain != "tong_hop" and chunk.domain != filter_domain:
                 continue
             if filter_doc_codes and chunk.doc_code not in filter_doc_codes:
+                continue
+            if filter_so_hieu and (chunk.document_number or "") not in filter_so_hieu:
                 continue
 
             tf = self._doc_tokens[idx]
@@ -174,7 +177,13 @@ class RagCallableAdapter(BaseRetriever):
             try:
                 raw_results = self.rag_backend(query, top_k=top_k, filters=filters)
             except TypeError:
-                raw_results = self.rag_backend(query)
+                try:
+                    linh_vuc = (filters or {}).get("domain")
+                    if linh_vuc == "tong_hop":
+                        linh_vuc = None
+                    raw_results = self.rag_backend(query, k=top_k, linh_vuc=linh_vuc)
+                except TypeError:
+                    raw_results = self.rag_backend(query)
         elif hasattr(self.rag_backend, "retrieve"):
             raw_results = self.rag_backend.retrieve(query, top_k=top_k, filters=filters)
         elif hasattr(self.rag_backend, "similarity_search_with_score"):
@@ -193,48 +202,52 @@ class RagCallableAdapter(BaseRetriever):
                 chunk = LegalDocumentChunk.from_langchain_document(doc, fallback_index=idx)
                 chunks.append(chunk.model_copy(update={"score": float(score)}))
             elif isinstance(item, dict):
-                chunks.append(
-                    LegalDocumentChunk(
-                        chunk_id=str(item.get("chunk_id") or f"rag_{idx}"),
-                        doc_code=str(item.get("doc_code") or ""),
-                        document_name=str(item.get("document_name") or item.get("source") or "Văn bản pháp luật"),
-                        document_number=item.get("document_number"),
-                        domain=str(item.get("domain") or "tong_hop"),
-                        article=item.get("article"),
-                        clause=item.get("clause"),
-                        point=item.get("point"),
-                        topic=item.get("topic"),
-                        source_file=item.get("source_file"),
-                        url=item.get("url"),
-                        content=str(item.get("content") or item.get("page_content") or ""),
-                        score=float(item.get("score") or 0.0),
-                        metadata=dict(item.get("metadata") or {}),
-                    )
-                )
+                chunks.append(LegalDocumentChunk.from_rag_payload(item, fallback_index=idx))
             else:
                 chunks.append(LegalDocumentChunk.from_langchain_document(item, fallback_index=idx))
         return chunks[:top_k]
 
 
 class QdrantRAGRetriever(BaseRetriever):
-    """Adapter truy xuất trực tiếp từ Qdrant vector database cho hệ thống RAG."""
+    """Adapter truy xuất trực tiếp từ Qdrant (collection phap_luat, BAAI/bge-m3 hoặc API embedding)."""
 
     def __init__(
         self,
-        qdrant_url: str,
-        collection_name: str = "legal_documents",
+        qdrant_url: str | None = None,
+        collection_name: str = "phap_luat",
         api_key: str | None = None,
         embed_fn: Callable[[str], list[float]] | None = None,
         config: AgentConfig | None = None,
+        qdrant_path: str | None = None,
     ) -> None:
         from qdrant_client import QdrantClient
 
-        self.client = QdrantClient(url=qdrant_url, api_key=api_key, check_compatibility=False)
-        self.collection_name = collection_name
         self.config = config or AgentConfig.from_env()
+        self.collection_name = collection_name or self.config.qdrant_collection
+        if qdrant_url:
+            self.client = QdrantClient(url=qdrant_url, api_key=api_key, check_compatibility=False)
+        elif qdrant_path:
+            self.client = QdrantClient(path=qdrant_path)
+        else:
+            raise ValueError("QdrantRAGRetriever cần qdrant_url hoặc qdrant_path.")
         self.embed_fn = embed_fn or self._default_embed_fn()
 
     def _default_embed_fn(self) -> Callable[[str], list[float]]:
+        model_name = self.config.embedding_model or "BAAI/bge-m3"
+        if "bge-m3" in model_name.lower() or "/" in model_name and not model_name.startswith("models/"):
+            try:
+                from sentence_transformers import SentenceTransformer
+
+                st_model = SentenceTransformer(model_name)
+                st_model.max_seq_length = 1024 if "bge-m3" in model_name.lower() else 512
+
+                def _st_embed(text: str) -> list[float]:
+                    return st_model.encode([text], normalize_embeddings=True)[0].tolist()
+
+                return _st_embed
+            except ImportError:
+                pass
+
         provider = self.config.resolve_provider()
         api_key = self.config.resolve_api_key(provider)
         if provider == "gemini" and api_key:
@@ -274,7 +287,7 @@ class QdrantRAGRetriever(BaseRetriever):
             return _openai_embed
 
         raise ValueError(
-            "QdrantRAGRetriever cần embed_fn hoặc API key embedding (Gemini/OpenAI)."
+            "QdrantRAGRetriever cần embed_fn, sentence-transformers (BAAI/bge-m3) hoặc API key embedding."
         )
 
     def retrieve(
@@ -283,50 +296,37 @@ class QdrantRAGRetriever(BaseRetriever):
         top_k: int = 5,
         filters: dict[str, Any] | None = None,
     ) -> list[LegalDocumentChunk]:
+        from qdrant_client.models import FieldCondition, Filter, MatchAny, MatchValue
+
         vector = self.embed_fn(query)
         if not vector:
             return []
 
+        conditions: list[FieldCondition] = []
+        if filters:
+            linh_vuc = filters.get("domain")
+            if linh_vuc and linh_vuc != "tong_hop":
+                conditions.append(FieldCondition(key="linh_vuc", match=MatchValue(value=linh_vuc)))
+            so_hieu_list = list(filters.get("so_hieu") or [])
+            if so_hieu_list:
+                conditions.append(FieldCondition(key="so_hieu", match=MatchAny(any=so_hieu_list)))
+
+        query_filter = Filter(must=conditions) if conditions else None
         response = self.client.query_points(
             collection_name=self.collection_name,
             query=vector,
             limit=top_k,
+            query_filter=query_filter,
             with_payload=True,
         )
         points = getattr(response, "points", response)
         chunks: list[LegalDocumentChunk] = []
         for idx, point in enumerate(points):
             payload = dict(getattr(point, "payload", None) or {})
-            meta = dict(payload.get("metadata") or {})
-            merged = {**meta, **payload}
-            content = str(
-                merged.get("page_content")
-                or merged.get("content")
-                or merged.get("text")
-                or ""
-            )
-            doc_name = str(
-                merged.get("document_name")
-                or merged.get("source")
-                or "Văn bản pháp luật"
-            )
+            payload.setdefault("id", getattr(point, "id", f"qdrant_{idx}"))
+            score = float(getattr(point, "score", 0.0) or 0.0)
             chunks.append(
-                LegalDocumentChunk(
-                    chunk_id=str(merged.get("chunk_id") or getattr(point, "id", f"qdrant_{idx}")),
-                    doc_code=str(merged.get("doc_code") or ""),
-                    document_name=doc_name,
-                    document_number=merged.get("document_number"),
-                    domain=str(merged.get("domain") or "tong_hop"),
-                    article=merged.get("article"),
-                    clause=merged.get("clause"),
-                    point=merged.get("point"),
-                    topic=merged.get("topic"),
-                    source_file=merged.get("source_file"),
-                    url=merged.get("url"),
-                    content=content,
-                    score=float(getattr(point, "score", 0.0) or 0.0),
-                    metadata=merged,
-                )
+                LegalDocumentChunk.from_rag_payload(payload, score=score, fallback_index=idx)
             )
         return chunks
 
@@ -406,22 +406,29 @@ class MultiDocumentRetriever:
             extra_hits = self.base_retriever.retrieve(query, top_k=self.per_issue_k)
             _ingest(f"correction_{idx}", extra_hits, weight=1.35)
 
-        # 4. Mở rộng văn bản sửa đổi / liên quan (vd: GT06 -> GT07, GD05 -> GD06)
+        # 4. Mở rộng văn bản sửa đổi / liên quan theo so_hieu hoặc doc_code
         if self.enable_amendment_expansion:
-            seen_codes = {c.doc_code for c in best_chunks.values() if c.doc_code}
-            amendment_codes: list[str] = []
-            for code in list(seen_codes):
-                entry = self.catalog.get(code)
+            seen_keys = {
+                key
+                for c in best_chunks.values()
+                for key in (c.document_number, c.doc_code)
+                if key
+            }
+            amendment_so_hieu: list[str] = []
+            for key in list(seen_keys):
+                entry = self.catalog.get(key)
                 if not entry:
                     continue
-                for amend_code in entry.get("amended_by", []):
-                    if amend_code not in amendment_codes:
-                        amendment_codes.append(amend_code)
-            if amendment_codes:
+                for amend_id in entry.get("amended_by", []):
+                    amend_entry = self.catalog.get(amend_id)
+                    target_sh = (amend_entry or {}).get("so_hieu") or amend_id
+                    if target_sh not in amendment_so_hieu:
+                        amendment_so_hieu.append(target_sh)
+            if amendment_so_hieu:
                 amend_hits = self.base_retriever.retrieve(
                     question,
                     top_k=2,
-                    filters={"doc_codes": amendment_codes},
+                    filters={"so_hieu": amendment_so_hieu},
                 )
                 _ingest("amendment_expansion", amend_hits, weight=1.05)
 
@@ -436,7 +443,7 @@ class MultiDocumentRetriever:
         per_doc_counts: Counter[str] = Counter()
         # Vòng 1: ưu tiên tối đa 2 chunk/văn bản để nhường chỗ cho nhiều văn bản liên quan
         for chunk in ranked:
-            code = chunk.doc_code or chunk.document_name
+            code = chunk.document_number or chunk.doc_code or chunk.document_name
             if per_doc_counts[code] < 2:
                 selected.append(chunk)
                 per_doc_counts[code] += 1
@@ -455,7 +462,7 @@ class MultiDocumentRetriever:
 
 
 def build_retriever(config: AgentConfig | None = None) -> BaseRetriever:
-    """Khởi tạo retriever phù hợp với môi trường hiện tại (Qdrant nếu cấu hình đủ, ngược lại InMemory)."""
+    """Khởi tạo retriever phù hợp với môi trường hiện tại (Qdrant phap_luat nếu cấu hình đủ, ngược lại InMemory)."""
     cfg = config or AgentConfig.from_env()
     if cfg.qdrant_url and cfg.resolve_provider() != "mock":
         try:
@@ -463,6 +470,15 @@ def build_retriever(config: AgentConfig | None = None) -> BaseRetriever:
                 qdrant_url=cfg.qdrant_url,
                 collection_name=cfg.qdrant_collection,
                 api_key=cfg.qdrant_api_key,
+                config=cfg,
+            )
+        except Exception:
+            pass
+    if cfg.qdrant_path and cfg.llm_provider != "mock":
+        try:
+            return QdrantRAGRetriever(
+                qdrant_path=cfg.qdrant_path,
+                collection_name=cfg.qdrant_collection,
                 config=cfg,
             )
         except Exception:

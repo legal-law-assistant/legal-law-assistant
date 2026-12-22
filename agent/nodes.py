@@ -418,6 +418,8 @@ class AgentNodes:
         context_blocks: list[str] = []
         for idx, doc in enumerate(documents, start=1):
             meta_parts = [f"Từ: {doc.document_name}"]
+            if doc.document_number:
+                meta_parts.append(doc.document_number)
             if doc.doc_code:
                 meta_parts.append(f"[{doc.doc_code}]")
             if doc.article:
@@ -426,6 +428,8 @@ class AgentNodes:
                 meta_parts.append(doc.clause)
             if doc.point:
                 meta_parts.append(doc.point)
+            if doc.phan is not None and doc.phan > 0:
+                meta_parts.append(f"Phần {doc.phan}" + (f" ({doc.ten_phan})" if doc.ten_phan else ""))
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
             context_blocks.append(f"{header}\n{doc.content}")
         context_text = "\n\n".join(context_blocks)
@@ -566,7 +570,9 @@ class AgentNodes:
         """Xử lý an toàn khi hết lượt self-correction mà trích dẫn vẫn chưa đạt hoàn toàn."""
         val_dict = dict(state.get("validation_result") or {})
         structured = list(state.get("structured_citations") or [])
-        valid_citations = [c for c in structured if c.validation_status == "VALID"]
+        valid_citations = [
+            c for c in structured if c.validation_status in ("VALID", "PARTIALLY_VALID")
+        ]
         prev_gen = (state.get("generation") or "").strip()
         reason = val_dict.get("reason", "Chưa đủ căn cứ pháp luật được xác minh đầy đủ.")
 

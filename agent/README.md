@@ -39,8 +39,8 @@ agent/
 ├── main.py                     # CLI Entry point chạy thử Agent
 ├── requirements.txt
 ├── data/
-│   ├── legal_catalog.json      # Danh mục 27 văn bản nguồn trong Phụ lục DATA (DS01..LD04)
-│   ├── legal_corpus_seed.json  # Tập dữ liệu hạt giống gắn với 400 câu hỏi DATA (offline/test)
+│   ├── legal_catalog.json      # Danh mục 65 văn bản thống nhất theo so_hieu (kèm alias DS01..LD04)
+│   ├── legal_corpus_seed.json  # Tập 63 đoạn hạt giống gắn với DATA (offline/test)
 │   └── eval_questions.json     # 60 câu hỏi kiểm thử 5 nhóm (Easy, Medium, Multi-document, Hard, Citation-focused)
 ├── eval/
 │   └── evaluate.py             # Script so sánh 4 phiên bản (LLM, LLM+RAG, LLM+RAG+Agent, Full System)
@@ -56,11 +56,11 @@ agent/
 
 ## 4. Tích hợp với RAG và Backend
 
-### 4.1. Tích hợp RAG (`rag/`)
+### 4.1. Tích hợp RAG (`rag/` & Qdrant `phap_luat`)
 - `LegalAssistantAgent(retriever=...)` chấp nhận trực tiếp:
-  1. `QdrantRAGRetriever` (kết nối Qdrant theo `QDRANT_URL` và `QDRANT_COLLECTION`).
-  2. `RagCallableAdapter` (bọc bất kỳ hàm `retrieve(query, top_k=...)`, LangChain `VectorStore`, hoặc `BaseRetriever` từ module `rag/` của TV1).
-  3. `InMemoryLegalRetriever` (mặc định khi chạy offline hoặc chạy unit test).
+  1. `QdrantRAGRetriever` (mặc định collection **`phap_luat`**, model **`BAAI/bge-m3`**, hỗ trợ cả `qdrant_url` lẫn `qdrant_path="data/qdrant"` và đọc đủ `so_hieu`, `dieu`, `khoan`, `diem`, `phan`, `ten_phan`, `trich_dan`, `noi_dung`, `ngay_ban_hanh`).
+  2. `RagCallableAdapter` (bọc trực tiếp hàm `rag.truy_xuat.tim_kiem(cau_hoi, k=..., linh_vuc=...)`, LangChain `VectorStore`, hoặc `BaseRetriever`).
+  3. `InMemoryLegalRetriever` (mặc định khi chạy offline hoặc chạy unit test trên 63 đoạn hạt giống).
 
 ### 4.2. Tương thích Backend (`backend/schemas.py`)
 Hàm `agent.main.answer_question(request)` và `LegalAssistantAgent.ask_backend(...)` trả về đúng cấu trúc `AskResponse`:
