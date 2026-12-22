@@ -85,7 +85,7 @@ text={}
 for r in rows: text.setdefault((r["so_hieu"],str(r["dieu"])),[]).append(r["noi_dung"]+" "+r["ten_dieu"])
 bad=0
 with OUT.open("w",newline="",encoding="utf-8-sig") as f:
-    w=csv.writer(f); w.writerow(["id","linh_vuc","loai","cau_hoi","dap_an","da_kiem_tra"])
+    w=csv.writer(f); w.writerow(["id","linh_vuc","loai","cau_hoi","dap_an","tu_khoa","da_kiem_tra"])
     for i,(lv,loai,q,ans,kw) in enumerate(Q,1):
         ok="ngoai_pham_vi"
         if ans:
@@ -96,5 +96,5 @@ with OUT.open("w",newline="",encoding="utf-8-sig") as f:
                 elif kw.lower() not in t.lower(): miss.append(f"{p}: không thấy '{kw}'")
             ok="OK" if not miss else "; ".join(miss)
             if miss: bad+=1; print(f"Q{i} {q[:50]} -> {ok}")
-        w.writerow([f"Q{i:02d}",lv,loai,q,ans,ok])
+        w.writerow([f"Q{i:02d}",lv,loai,q,ans,kw,ok])
 print(f"{len(Q)} câu, {bad} câu cần xem lại -> {OUT}")
