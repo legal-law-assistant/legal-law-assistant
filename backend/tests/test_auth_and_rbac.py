@@ -141,3 +141,15 @@ def test_register_profile_password_change_logout_and_admin_lock():
     )
     assert unlock_resp.status_code == 200
     assert unlock_resp.json()["is_active"] is True
+
+
+def test_guest_blocked_from_write_endpoints_with_401():
+    """Guest (không có Bearer token) phải bị chặn 401 khi gọi API ghi/scan/resync/xóa văn bản."""
+    scan_resp = client.post("/api/legal-documents/scan")
+    assert scan_resp.status_code == 401
+
+    resync_resp = client.post("/api/legal-documents/resync-failed")
+    assert resync_resp.status_code == 401
+
+    delete_resp = client.delete("/api/legal-documents/nonexistent-id")
+    assert delete_resp.status_code == 401

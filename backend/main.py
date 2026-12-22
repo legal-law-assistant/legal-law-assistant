@@ -55,9 +55,17 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+import os
+
+_cors_raw = os.getenv(
+    "CORS_ORIGINS",
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000",
+)
+_cors_origins = [o.strip() for o in _cors_raw.split(",") if o.strip() and o.strip() != "*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -139,7 +147,8 @@ try:
         except Exception as exc:
             logger.warning("Bỏ qua auto-sync dữ liệu văn bản lúc khởi động: %s", exc)
 
-    threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
+    if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("AUTO_SCAN_ON_STARTUP", "true").lower() != "false":
+        threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
 except Exception as exc:
     logger.exception("Lỗi import full_api_router (Auth/CRUD/Chat/History/Saved/Admin...): %s", exc)
 

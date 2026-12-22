@@ -102,9 +102,15 @@ router.include_router(version_router)
 
 def _guard_write_access(current_user: UserORM | None) -> None:
     """
-    Chặn tài khoản vai trò USER thông thường gọi trực tiếp các API quản trị/ghi dữ liệu (Mục 10).
+    Chặn guest (401) và tài khoản USER thường (403) gọi các API quản trị/ghi dữ liệu.
+    Chỉ tài khoản vai trò ADMIN mới được phép thực hiện thao tác ghi/xóa/upload/đổi mode.
     """
-    if current_user is not None and current_user.role != "admin":
+    if current_user is None:
+        raise HTTPException(
+            status_code=401,
+            detail="Yêu cầu đăng nhập bằng tài khoản ADMIN để thực hiện thao tác quản trị/ghi dữ liệu.",
+        )
+    if current_user.role != "admin":
         raise HTTPException(
             status_code=403,
             detail="Quyền truy cập bị từ chối: Tài khoản USER không được phép thực hiện thao tác quản trị dữ liệu.",
