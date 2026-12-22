@@ -1,0 +1,35 @@
+services:
+  - type: web
+    name: legal-law-assistant-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: APP_MODE
+        value: live
+      - key: LLM_PROVIDER
+        value: auto
+      - key: LLM_MODEL
+        value: gemini-3.1-flash-lite
+      - key: QDRANT_COLLECTION
+        value: phap_luat
+      - key: EMBEDDING_MODEL
+        value: BAAI/bge-m3
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: DEFAULT_ADMIN_PASSWORD
+        sync: false
+      - key: DEFAULT_USER_PASSWORD
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
