@@ -255,33 +255,42 @@ def _probe_qdrant_status() -> dict[str, Any]:
         "qdrant_error": None,
     }
 
+    # 1. Ưu tiên kiểm tra Qdrant server qua pure REST (httpx, không phụ thuộc cygrpc/grpcio)
+    if qdrant_url:
+        try:
+            import httpx  # type: ignore
+
+            headers = {}
+            api_key = os.getenv("QDRANT_API_KEY")
+            if api_key:
+                headers["api-key"] = api_key
+            r = httpx.get(
+                f"{str(qdrant_url).rstrip('/')}/collections/{collection}",
+                headers=headers,
+                timeout=3.0,
+            )
+            r.raise_for_status()
+            res = (r.json() or {}).get("result") or {}
+            vec_cfg = ((res.get("config") or {}).get("params") or {}).get("vectors") or {}
+            dim = vec_cfg.get("size") if isinstance(vec_cfg, dict) else None
+            info.update(
+                {
+                    "qdrant_connected": True,
+                    "qdrant_mode": "server",
+                    "qdrant_points": int(res.get("points_count") or 0),
+                    "qdrant_dim": int(dim or info["qdrant_dim"] or 0),
+                    "qdrant_error": None,
+                }
+            )
+            return info
+        except Exception as exc:
+            info["qdrant_error"] = f"Server {qdrant_url}: {type(exc).__name__}: {exc}"
+
     try:
         from qdrant_client import QdrantClient  # type: ignore
     except Exception as exc:
-        info["qdrant_error"] = f"{type(exc).__name__}: {exc}"
+        info["qdrant_error"] = f"{info['qdrant_error'] or ''} | qdrant_client: {type(exc).__name__}: {exc}".strip(" |")
         return info
-
-    # 1. Ưu tiên kiểm tra Qdrant server nếu có URL
-    if qdrant_url:
-        try:
-            client = QdrantClient(url=str(qdrant_url), timeout=3, check_compatibility=False)
-            try:
-                col = client.get_collection(collection)
-                vec_cfg = col.config.params.vectors
-                dim = getattr(vec_cfg, "size", None) or info["qdrant_dim"]
-                info.update(
-                    {
-                        "qdrant_connected": True,
-                        "qdrant_mode": "server",
-                        "qdrant_points": int(col.points_count or 0),
-                        "qdrant_dim": int(dim or 0),
-                    }
-                )
-                return info
-            finally:
-                client.close()
-        except Exception as exc:
-            info["qdrant_error"] = f"Server {qdrant_url}: {type(exc).__name__}: {exc}"
 
     # 2. Fallback kiểm tra kho Qdrant nhúng cục bộ (read-only metadata)
     if local_path.exists():
@@ -544,6 +553,55 @@ def get_qdrant_domain_stats() -> dict[str, Any]:
     if not info["qdrant_connected"]:
         return result
 
+    # Ưu tiên pure REST (httpx) khi Qdrant server đang chạy — tránh bị Windows chặn DLL cygrpc
+    if info["qdrant_mode"] == "server" and info["qdrant_url"]:
+        try:
+            import httpx  # type: ignore
+
+            headers = {"Content-Type": "application/json"}
+            api_key = os.getenv("QDRANT_API_KEY")
+            if api_key:
+                headers["api-key"] = api_key
+            base = str(info["qdrant_url"]).rstrip("/")
+            dom_docs: dict[str, set[str]] = {}
+            dom_chunks: dict[str, int] = {}
+            all_docs: set[str] = set()
+            offset = None
+            with httpx.Client(timeout=15.0) as hclient:
+                while True:
+                    body: dict[str, Any] = {
+                        "limit": 1000,
+                        "with_payload": ["file_goc", "linh_vuc"],
+                        "with_vector": False,
+                    }
+                    if offset is not None:
+                        body["offset"] = offset
+                    resp = hclient.post(f"{base}/collections/{info['qdrant_collection']}/points/scroll", json=body, headers=headers)
+                    resp.raise_for_status()
+                    data = (resp.json() or {}).get("result") or {}
+                    pts = data.get("points") or []
+                    for p in pts:
+                        payload = p.get("payload") or {}
+                        lv = str(payload.get("linh_vuc") or "khac")
+                        fg = payload.get("file_goc")
+                        dom_chunks[lv] = dom_chunks.get(lv, 0) + 1
+                        if fg:
+                            all_docs.add(str(fg))
+                            dom_docs.setdefault(lv, set()).add(str(fg))
+                    offset = data.get("next_page_offset")
+                    if offset is None:
+                        break
+            result["total_documents"] = len(all_docs)
+            result["by_domain"] = {
+                lv: {"documents_count": len(dom_docs.get(lv, set())), "chunks_count": cnt}
+                for lv, cnt in sorted(dom_chunks.items())
+            }
+            _CACHE["qdrant_domain_stats"] = result
+            return result
+        except Exception as exc:
+            logger.warning("Không thể thống kê Qdrant REST theo lĩnh vực: %s", exc)
+            return result
+
     try:
         from qdrant_client import QdrantClient  # type: ignore
 
@@ -593,15 +651,62 @@ def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
     if "qdrant_documents_list" not in _CACHE:
         info = _probe_qdrant_status()
         docs_map: dict[str, dict[str, Any]] = {}
-        if info["qdrant_connected"]:
+        if info["qdrant_connected"] and info["qdrant_mode"] == "server" and info["qdrant_url"]:
+            try:
+                import httpx  # type: ignore
+
+                headers = {"Content-Type": "application/json"}
+                api_key = os.getenv("QDRANT_API_KEY")
+                if api_key:
+                    headers["api-key"] = api_key
+                base = str(info["qdrant_url"]).rstrip("/")
+                offset = None
+                with httpx.Client(timeout=15.0) as hclient:
+                    while True:
+                        body: dict[str, Any] = {
+                            "limit": 1000,
+                            "with_payload": ["file_goc", "linh_vuc", "ten_van_ban", "so_hieu", "loai_van_ban", "ngay_ban_hanh", "noi_dung", "trich_dan"],
+                            "with_vector": False,
+                        }
+                        if offset is not None:
+                            body["offset"] = offset
+                        resp = hclient.post(f"{base}/collections/{info['qdrant_collection']}/points/scroll", json=body, headers=headers)
+                        resp.raise_for_status()
+                        data = (resp.json() or {}).get("result") or {}
+                        for p in data.get("points") or []:
+                            pl = p.get("payload") or {}
+                            fg = str(pl.get("file_goc") or "").strip()
+                            if not fg:
+                                continue
+                            if fg not in docs_map:
+                                docs_map[fg] = {
+                                    "file_goc": fg,
+                                    "linh_vuc": str(pl.get("linh_vuc") or "khac"),
+                                    "ten_van_ban": str(pl.get("ten_van_ban") or pl.get("so_hieu") or fg),
+                                    "so_hieu": str(pl.get("so_hieu") or ""),
+                                    "loai_van_ban": str(pl.get("loai_van_ban") or ""),
+                                    "ngay_ban_hanh": str(pl.get("ngay_ban_hanh") or ""),
+                                    "chunks_count": 0,
+                                    "sample_citation": str(pl.get("trich_dan") or ""),
+                                    "sample_content": str(pl.get("noi_dung") or "")[:900],
+                                }
+                            docs_map[fg]["chunks_count"] += 1
+                        offset = data.get("next_page_offset")
+                        if offset is None:
+                            break
+                _CACHE["qdrant_documents_list"] = sorted(
+                    docs_map.values(),
+                    key=lambda d: (d["linh_vuc"], d["ten_van_ban"].lower()),
+                )
+            except Exception as exc:
+                logger.warning("Không thể lấy danh sách văn bản từ Qdrant REST: %s", exc)
+                return []
+        elif info["qdrant_connected"]:
             try:
                 from qdrant_client import QdrantClient  # type: ignore
 
                 root = _find_repo_root()
-                if info["qdrant_mode"] == "server" and info["qdrant_url"]:
-                    client = QdrantClient(url=str(info["qdrant_url"]), timeout=15, check_compatibility=False)
-                else:
-                    client = QdrantClient(path=str(root / "data" / "qdrant"))
+                client = QdrantClient(path=str(root / "data" / "qdrant"))
                 try:
                     offset = None
                     while True:
