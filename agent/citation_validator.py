@@ -113,6 +113,20 @@ def _article_matches_chunk(article_ref: str, chunk: LegalDocumentChunk) -> bool:
     return bool(re.search(pattern, chunk_art) or re.search(pattern, chunk_content))
 
 
+def _phan_matches_claim(sentence: str, chunk: LegalDocumentChunk) -> bool:
+    """Kiểm tra khớp trường `phan` (phân biệt Điều trùng số giữa văn bản chính phan=0 và phần đính kèm phan>0)."""
+    if chunk.phan is None:
+        return True
+    norm = normalize_vi(sentence)
+    phan_match = re.search(r"\bphan\s+(\d+)\b", norm)
+    if phan_match:
+        return int(phan_match.group(1)) == chunk.phan
+    attached_markers = ("quy che kem theo", "dieu khoan thi hanh cua van ban sua doi", "phan dinh kem")
+    if any(m in norm for m in attached_markers):
+        return chunk.phan > 0
+    return True
+
+
 def _doc_matches_chunk(
     doc_codes: list[str],
     doc_numbers: list[str],
@@ -253,8 +267,17 @@ class CitationValidator:
             if not any(num_norm in text for text in retrieved_searchable):
                 invalid_citations.append(f"Số hiệu {num} (không có trong nguồn đã truy xuất)")
 
-        # 2. Đối chiếu từng câu khẳng định pháp lý (claim-by-claim), giữ ngữ cảnh trích dẫn trong cùng gạch đầu dòng
-        bullet_blocks = [line.strip() for line in gen_text.splitlines() if line.strip()]
+        # 2. Đối chiếu từng câu khẳng định pháp lý (claim-by-claim), giữ ngữ cảnh trích dẫn trong cùng gạch đầu dòng / mục con
+        raw_lines = [line.strip() for line in gen_text.splitlines() if line.strip()]
+        bullet_blocks: list[str] = []
+        for raw_line in raw_lines:
+            is_new_bullet = bool(re.match(r"^[-*•]\s+", raw_line))
+            is_sub_item = bool(re.match(r"^(?:\d+\.|[a-zđ]\))\s+", raw_line, flags=re.IGNORECASE))
+            if is_sub_item and bullet_blocks and not is_new_bullet:
+                bullet_blocks[-1] = f"{bullet_blocks[-1]} {raw_line}"
+            else:
+                bullet_blocks.append(raw_line)
+
         sentence_items: list[tuple[str, str]] = []
         for block in bullet_blocks:
             clean_block = re.sub(r"^[-*•]\s+", "", block).strip()
@@ -415,12 +438,13 @@ class CitationValidator:
         else:
             candidate_chunks = list(chunks)
 
-        # Lọc các chunk thỏa mãn đồng thời Điều luật và Văn bản được nhắc trong câu
+        # Lọc các chunk thỏa mãn đồng thời Điều luật, Văn bản (so_hieu) và Phần (phan)
         matched_chunks: list[LegalDocumentChunk] = []
         for ch in candidate_chunks:
             articles_ok = all(_article_matches_chunk(art, ch) for art in art_refs) if art_refs else True
             doc_ok = _doc_matches_chunk(doc_codes, doc_numbers, doc_titles, ch)
-            if articles_ok and doc_ok:
+            phan_ok = _phan_matches_claim(sentence, ch)
+            if articles_ok and doc_ok and phan_ok:
                 matched_chunks.append(ch)
 
         if not matched_chunks:
@@ -631,6 +655,8 @@ class CitationValidator:
                     validation_status=item_status,
                     doc_code=ch.doc_code or None,
                     chunk_id=ch.chunk_id,
+                    phan=ch.phan,
+                    trich_dan=ch.trich_dan,
                     source_index=idx,
                     reason=None if item_status == "VALID" else validation_result.reason,
                 )

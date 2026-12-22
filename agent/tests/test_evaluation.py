@@ -3,16 +3,26 @@
 from __future__ import annotations
 
 from agent.config import AgentConfig
-from agent.corpus import load_eval_dataset, load_legal_catalog, load_seed_corpus
+from agent.corpus import (
+    load_eval_dataset,
+    load_legal_catalog,
+    load_legal_catalog_entries,
+    load_seed_corpus,
+)
 from agent.eval.evaluate import format_markdown_report, run_benchmark
 
 
 def test_catalog_and_eval_dataset_match_data_specification():
+    entries = load_legal_catalog_entries()
+    assert len(entries) == 65
     catalog = load_legal_catalog()
-    assert len(catalog) == 27
     for prefix, count in (("DS", 8), ("GT", 7), ("GD", 8), ("LD", 4)):
         for idx in range(1, count + 1):
             assert f"{prefix}0{idx}" in catalog
+    assert "91/2015/QH13" in catalog
+    assert "12/VBHN-VPQH" in catalog
+    assert "92/2015/QH13" in catalog  # alias của 12/VBHN-VPQH
+    assert "phap_luat" == AgentConfig().qdrant_collection
 
     chunks = load_seed_corpus()
     assert len(chunks) >= 35

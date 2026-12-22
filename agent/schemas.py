@@ -50,12 +50,98 @@ class LegalDocumentChunk(BaseModel):
     article: str | None = Field(default=None, description="Điều luật, vd: Điều 328")
     clause: str | None = Field(default=None, description="Khoản, vd: Khoản 2")
     point: str | None = Field(default=None, description="Điểm, vd: Điểm a")
+    phan: int | None = Field(default=None, description="Phần trong văn bản (0=chính, >0=Quy chế/đính kèm)")
+    ten_phan: str | None = Field(default=None, description="Tên phần đính kèm nếu có")
+    trich_dan: str | None = Field(default=None, description="Chuỗi trích dẫn chuẩn từ RAG")
+    la_vbhn: bool | None = Field(default=None, description="Cờ văn bản hợp nhất")
+    la_van_ban_sua_doi: bool | None = Field(default=None, description="Cờ văn bản sửa đổi")
+    ngay_ban_hanh: str | None = Field(default=None, description="Ngày ban hành YYYY-MM-DD")
     topic: str | None = Field(default=None, description="Chủ đề pháp lý")
     source_file: str | None = Field(default=None, description="Tên file nguồn trong Phụ lục")
     url: str | None = Field(default=None, description="Đường dẫn văn bản nguồn nếu có")
     content: str = Field(..., description="Nội dung đoạn văn bản pháp luật")
     score: float = Field(default=0.0, description="Điểm tương đồng / độ phù hợp truy xuất")
     metadata: dict[str, Any] = Field(default_factory=dict, description="Metadata bổ sung")
+
+    @classmethod
+    def from_rag_payload(
+        cls,
+        payload: dict[str, Any],
+        score: float | None = None,
+        fallback_index: int = 0,
+    ) -> "LegalDocumentChunk":
+        """Chuẩn hóa từ payload Qdrant/tim_kiem() của rag/ hoặc dict tiếng Anh."""
+        meta = dict(payload.get("metadata") or {})
+        merged = {**meta, **payload}
+
+        so_hieu = merged.get("so_hieu") or merged.get("document_number")
+        raw_dieu = merged.get("dieu") or merged.get("article")
+        raw_khoan = merged.get("khoan") or merged.get("clause")
+        raw_diem = merged.get("diem") or merged.get("point")
+
+        def _fmt_prefix(val: Any, prefix: str) -> str | None:
+            if val is None:
+                return None
+            text = str(val).strip()
+            if not text:
+                return None
+            if text.lower().startswith(prefix.lower()):
+                return text
+            return f"{prefix} {text}"
+
+        raw_phan = merged.get("phan")
+        phan_val = int(raw_phan) if raw_phan is not None and str(raw_phan).strip() != "" else None
+
+        doc_name = (
+            merged.get("van_ban")
+            or merged.get("document_name")
+            or merged.get("ten_van_ban")
+            or merged.get("source")
+            or "Văn bản pháp luật"
+        )
+        content = (
+            merged.get("noi_dung")
+            or merged.get("content")
+            or merged.get("page_content")
+            or merged.get("text")
+            or ""
+        )
+        resolved_score = (
+            float(score)
+            if score is not None
+            else float(merged.get("diem_tuong_dong") or merged.get("score") or 0.0)
+        )
+        doc_code = str(merged.get("doc_code") or "")
+        if not doc_code and so_hieu:
+            try:
+                from agent.corpus import get_so_hieu_to_doc_code
+
+                doc_code = get_so_hieu_to_doc_code().get(str(so_hieu), "")
+            except Exception:
+                doc_code = ""
+
+        return cls(
+            chunk_id=str(merged.get("chunk_id") or merged.get("id") or f"rag_{fallback_index}"),
+            doc_code=doc_code,
+            document_name=str(doc_name),
+            document_number=str(so_hieu) if so_hieu else None,
+            domain=str(merged.get("linh_vuc") or merged.get("domain") or "tong_hop"),
+            article=_fmt_prefix(raw_dieu, "Điều"),
+            clause=_fmt_prefix(raw_khoan, "Khoản"),
+            point=_fmt_prefix(raw_diem, "Điểm"),
+            phan=phan_val,
+            ten_phan=merged.get("ten_phan") or None,
+            trich_dan=merged.get("trich_dan") or None,
+            la_vbhn=merged.get("la_vbhn"),
+            la_van_ban_sua_doi=merged.get("la_van_ban_sua_doi"),
+            ngay_ban_hanh=merged.get("ngay_ban_hanh") or None,
+            topic=merged.get("ten_dieu") or merged.get("topic"),
+            source_file=merged.get("file_goc") or merged.get("source_file"),
+            url=merged.get("url"),
+            content=str(content),
+            score=resolved_score,
+            metadata=merged,
+        )
 
     def to_langchain_document(self) -> Document:
         """Chuyển đổi sang LangChain Document để tương thích LangChain/Qdrant."""
@@ -135,6 +221,8 @@ class CitationItem(BaseModel):
 
     doc_code: str | None = None
     chunk_id: str | None = None
+    phan: int | None = None
+    trich_dan: str | None = None
     source_index: int | None = None
     reason: str | None = None
 
