@@ -27,6 +27,7 @@ try:
     from backend.services.chat_service import answer_question
     from backend.services.team_bridge import (
         get_integration_status,
+        get_qdrant_documents,
         get_team_catalog,
         get_team_data_summary,
         get_team_eval_questions,
@@ -36,6 +37,7 @@ except ImportError:
     from services.chat_service import answer_question  # type: ignore
     from services.team_bridge import (  # type: ignore
         get_integration_status,
+        get_qdrant_documents,
         get_team_catalog,
         get_team_data_summary,
         get_team_eval_questions,
@@ -71,7 +73,7 @@ app.add_middleware(
 
 
 # 1. Kiểm tra trạng thái hoạt động của Backend (khớp test_main.py chuẩn nhóm)
-@app.get("/health", tags=["System"])
+@app.get("/health", tags=["System"], operation_id="core_health_check")
 def health_check():
     return {
         "status": "ok",
@@ -120,6 +122,12 @@ def team_data_eval_questions(category: str | None = None, domain: str | None = N
     return {"total": len(items), "items": items}
 
 
+@app.get("/api/v1/qdrant/documents", tags=["Team Real Data"])
+def qdrant_documents(domain: str | None = None):
+    items = get_qdrant_documents(domain=domain)
+    return {"total": len(items), "domain": domain, "items": items}
+
+
 # 5. Tự động gắn toàn bộ router Production từ backend/app/api/routes.py (Auth, CRUD, Chat, History, Saved, Admin...)
 try:
     import threading
@@ -142,7 +150,7 @@ try:
     if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("AUTO_SCAN_ON_STARTUP", "true").lower() != "false":
         threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
 except Exception as exc:
-    logger.info("Khởi chạy ở chế độ core API (/api/v1/ask); bỏ qua full router mở rộng: %s", exc)
+    logger.exception("Lỗi import full_api_router (Auth/CRUD/Chat/History/Saved/Admin...): %s", exc)
 
 
 # 6. Phục vụ giao diện LEGAL AI WORLD 3D (UI_06) & Portal tĩnh nếu có thư mục static/

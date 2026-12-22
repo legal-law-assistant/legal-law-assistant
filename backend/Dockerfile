@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend ./backend
 COPY rag ./rag
+COPY agent ./agent
 COPY data ./data
 
 EXPOSE 8000

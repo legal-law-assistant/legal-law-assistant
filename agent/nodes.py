@@ -1,0 +1,606 @@
+"""Các node xử lý của LangGraph Agent điều phối hỏi-đáp pháp luật đa văn bản."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from agent.citation_validator import CitationValidator
+from agent.config import AgentConfig
+from agent.llm import BaseLLMClient, DeterministicLegalLLM, create_llm_client
+from agent.retriever import BaseRetriever, MultiDocumentRetriever, build_retriever
+from agent.schemas import LegalDocumentChunk, LegalIssue
+from agent.state import AgentState
+from agent.text_utils import (
+    extract_article_refs,
+    extract_doc_codes,
+    extract_doc_numbers,
+    normalize_vi,
+)
+
+_DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "dan_su": (
+        "dan su",
+        "hop dong",
+        "dat coc",
+        "tra truoc",
+        "tai san",
+        "bao dam",
+        "cam co",
+        "the chap",
+        "lai suat",
+        "vay tien",
+        "boi thuong",
+        "thua ke",
+        "di chuc",
+        "ket hon",
+        "ly hon",
+        "hon nhan",
+        "cong chung",
+        "quyen tac gia",
+        "hinh anh",
+        "nang luc hanh vi",
+        "khang cao",
+        "can ho",
+    ),
+    "giao_thong": (
+        "giao thong",
+        "o to",
+        "xe may",
+        "xe gan may",
+        "bien so",
+        "cao toc",
+        "toc do",
+        "khoang cach an toan",
+        "nong do con",
+        "giay phep lai xe",
+        "gplx",
+        "chuyen lan",
+        "den do",
+        "den vang",
+        "day dai an toan",
+        "tre em",
+        "xe cuu thuong",
+        "tai khoan giao thong",
+        "phi duong bo",
+        "van tai hanh khach",
+        "xe tai",
+        "roi vai",
+        "168/2024",
+        "238/2026",
+    ),
+    "giao_duc": (
+        "giao duc",
+        "hoc sinh",
+        "sinh vien",
+        "nha giao",
+        "giao vien",
+        "hoc phi",
+        "mien hoc phi",
+        "khuyet tat",
+        "tot nghiep",
+        "thpt",
+        "tuyen sinh",
+        "dai hoc",
+        "tin chi",
+        "chuan dau ra",
+        "diem uu tien",
+        "nguyen vong",
+        "phuc khao",
+        "hoc them",
+        "13/2026",
+        "238/2025",
+        "248/2025",
+    ),
+    "lao_dong": (
+        "lao dong",
+        "nguoi lao dong",
+        "doanh nghiep",
+        "tuyen dung",
+        "thu viec",
+        "luong",
+        "hop dong lao dong",
+        "don phuong",
+        "cham dut hop dong",
+        "nghi viec",
+        "sa thai",
+        "tro cap thoi viec",
+        "that nghiep",
+        "bao hiem xa hoi",
+        "bhxh",
+        "thai san",
+        "luong huu",
+        "huu tri",
+        "ban dem",
+        "nghi giua gio",
+        "quay roi tinh duc",
+        "15 tuoi",
+        "14 tuoi",
+    ),
+}
+
+# Gợi ý ánh xạ vấn đề con sang các nhóm văn bản liên quan trong Phụ lục DATA
+_TOPIC_TO_DOC_CODES: list[tuple[tuple[str, ...], list[str]]] = [
+    (("can ho", "hinh thanh trong tuong lai", "bao dam", "dat coc", "tra truoc"), ["DS01", "DS04"]),
+    (("lai suat", "vay", "30%/nam", "20%/nam", "01/01/2017"), ["DS01", "DS05"]),
+    (("boi thuong", "thiet hai", "suc khoe", "cham soc", "khai thac tai san"), ["DS01", "DS06"]),
+    (("ly hon", "ket hon", "mang thai", "vo chong", "di chuc", "thua ke"), ["DS02", "DS01"]),
+    (("cong chung", "benh vien", "hai phan ba"), ["DS07", "DS01"]),
+    (("bien so", "che lap", "roi vai", "dat da", "vat lieu xay dung"), ["GT01", "GT06", "GT07"]),
+    (("cao toc", "toc do", "khoang cach", "80 km/h", "troi mua"), ["GT01", "GT03"]),
+    (("thu phi", "cuu thuong", "tai khoan giao thong", "van tai hanh khach"), ["GT02", "GT04", "GT05"]),
+    (("chuyen lan", "diem", "gplx", "thoi hieu xu phat"), ["GT06", "GT01"]),
+    (("hoc phi", "mien hoc phi", "khuyet tat", "hoan canh kho khan"), ["GD01", "GD04"]),
+    (("tuyen sinh", "nguyen vong", "xet tuyen"), ["GD02"]),
+    (("tin chi", "chuan dau ra", "tot nghiep dai hoc"), ["GD03"]),
+    (("tot nghiep thpt", "phuc khao", "dac cach", "13/2026"), ["GD05", "GD06"]),
+    (("dot pha phat trien giao duc", "248/2025"), ["GD07"]),
+    (("xuc pham", "nha giao", "04/2021"), ["GD08"]),
+    (("thai san", "nuoi con", "bhxh", "nghi sinh"), ["LD01", "LD02"]),
+    (("tro cap thoi viec", "that nghiep", "sa thai", "cham dut hop dong"), ["LD01", "LD03"]),
+    (("luong huu", "huu tri xa hoi", "76 tuoi", "15 nam"), ["LD02", "LD04"]),
+    (("khang cao", "so tham", "92/2015"), ["DS03"]),
+    (("quyen tac gia", "tac pham", "so huu tri tue"), ["DS08"]),
+]
+
+
+def _detect_domains(question: str) -> list[str]:
+    q_norm = normalize_vi(question)
+    scores: list[tuple[int, str]] = []
+    for domain, keywords in _DOMAIN_KEYWORDS.items():
+        hits = sum(1 for kw in keywords if kw in q_norm)
+        if hits > 0:
+            scores.append((hits, domain))
+    scores.sort(key=lambda pair: pair[0], reverse=True)
+    if not scores:
+        return ["tong_hop"]
+    top_score = scores[0][0]
+    return [dom for sc, dom in scores if sc >= max(1, top_score - 1)][:2]
+
+
+def _heuristic_decompose(question: str, domains: list[str]) -> list[LegalIssue]:
+    """Phân rã câu hỏi pháp luật thành các vấn đề con và truy vấn mục tiêu."""
+    q_norm = normalize_vi(question)
+    explicit_articles = extract_article_refs(question)
+    explicit_codes = extract_doc_codes(question)
+    explicit_numbers = extract_doc_numbers(question)
+
+    # Tách theo các vế liên từ phổ biến trong câu hỏi tình huống Việt Nam
+    raw_clauses = re.split(
+        r"\s*(?:,|;| và | đồng thời | còn | mặt khác | ngoài ra )\s*",
+        question.strip(),
+        flags=re.IGNORECASE,
+    )
+    meaningful_clauses = [
+        clause.strip(" ?.") for clause in raw_clauses if len(clause.strip()) >= 18
+    ]
+
+    # Xác định nhóm doc_code mục tiêu từ quy tắc miền & chủ đề
+    inferred_codes: list[str] = list(explicit_codes)
+    for keywords, codes in _TOPIC_TO_DOC_CODES:
+        if any(kw in q_norm for kw in keywords):
+            for code in codes:
+                if code not in inferred_codes:
+                    inferred_codes.append(code)
+
+    issues: list[LegalIssue] = []
+    if len(meaningful_clauses) > 1 and (len(inferred_codes) > 1 or len(meaningful_clauses) <= 4):
+        for idx, clause in enumerate(meaningful_clauses[:3], start=1):
+            clause_norm = normalize_vi(clause)
+            clause_codes: list[str] = []
+            for keywords, codes in _TOPIC_TO_DOC_CODES:
+                if any(kw in clause_norm for kw in keywords):
+                    for code in codes:
+                        if code not in clause_codes:
+                            clause_codes.append(code)
+            issues.append(
+                LegalIssue(
+                    issue_id=f"issue_{idx}",
+                    description=clause,
+                    domain=domains[0] if domains else "tong_hop",
+                    sub_query=clause,
+                    target_doc_codes=clause_codes or inferred_codes[:2],
+                    target_articles=extract_article_refs(clause) or explicit_articles,
+                )
+            )
+    else:
+        issues.append(
+            LegalIssue(
+                issue_id="issue_1",
+                description=question.strip(),
+                domain=domains[0] if domains else "tong_hop",
+                sub_query=question.strip(),
+                target_doc_codes=inferred_codes,
+                target_articles=explicit_articles,
+            )
+        )
+
+    # Nếu liên quan nhiều văn bản rõ rệt, tạo thêm sub-query theo từng doc_code để không bỏ sót văn bản thứ 2
+    if len(inferred_codes) >= 2 and len(issues) == 1:
+        for idx, code in enumerate(inferred_codes[:3], start=2):
+            issues.append(
+                LegalIssue(
+                    issue_id=f"issue_{idx}",
+                    description=f"Đối chiếu quy định tại văn bản [{code}] liên quan tình huống",
+                    domain=domains[0] if domains else "tong_hop",
+                    sub_query=f"{question.strip()} [{code}]",
+                    target_doc_codes=[code],
+                    target_articles=explicit_articles,
+                )
+            )
+
+    if explicit_numbers and all(not iss.target_doc_codes for iss in issues):
+        issues[0].sub_query = f"{question.strip()} {' '.join(explicit_numbers)}"
+
+    return issues
+
+
+class AgentNodes:
+    """Chứa toàn bộ các node trong đồ thị LangGraph của Agent điều phối."""
+
+    def __init__(
+        self,
+        config: AgentConfig | None = None,
+        retriever: BaseRetriever | None = None,
+        llm: Any = None,
+        citation_validator: CitationValidator | None = None,
+    ) -> None:
+        self.config = config or AgentConfig.from_env()
+        self.llm: BaseLLMClient = (
+            llm
+            if isinstance(llm, BaseLLMClient)
+            else (create_llm_client(self.config) if llm is None else self._wrap_llm(llm))
+        )
+        base_ret = retriever or build_retriever(self.config)
+        self.multi_retriever = MultiDocumentRetriever(
+            base_retriever=base_ret,
+            catalog_path=self.config.catalog_path,
+            top_k=self.config.top_k,
+            per_issue_k=self.config.per_issue_k,
+            enable_amendment_expansion=self.config.enable_amendment_expansion,
+        )
+        self.citation_validator = citation_validator or CitationValidator(self.llm)
+
+    @staticmethod
+    def _wrap_llm(llm: Any) -> BaseLLMClient:
+        from agent.llm import LangChainLLMAdapter
+
+        return LangChainLLMAdapter(llm)
+
+    # ================== NODE 1: QUESTION ANALYSIS ==================
+    def analyze_question(self, state: AgentState) -> AgentState:
+        """Phân tích câu hỏi đầu vào: xác định lĩnh vực, thực thể pháp lý và mức độ đa văn bản."""
+        question = state["question"].strip()
+        domains = _detect_domains(question)
+        explicit_articles = extract_article_refs(question)
+        explicit_numbers = extract_doc_numbers(question)
+        explicit_codes = extract_doc_codes(question)
+
+        q_norm = normalize_vi(question)
+        is_multi_aspect = (
+            len(domains) > 1
+            or "dong thoi" in q_norm
+            or "sua doi" in q_norm
+            or "2026" in q_norm
+            or question.count(",") >= 2
+            or any(sep in q_norm for sep in (" con ", " mat khac ", " ngoai ra "))
+        )
+        analysis = {
+            "domains": domains,
+            "explicit_articles": explicit_articles,
+            "explicit_doc_numbers": explicit_numbers,
+            "explicit_doc_codes": explicit_codes,
+            "is_multi_aspect": is_multi_aspect,
+        }
+        trace = list(state.get("trace") or [])
+        trace.append(f"analyze_question(domains={domains}, multi_aspect={is_multi_aspect})")
+        return {
+            **state,
+            "domains": domains,
+            "question_analysis": analysis,
+            "trace": trace,
+        }
+
+    # ================== NODE 2: LEGAL ISSUE DECOMPOSITION ==================
+    def decompose_issues(self, state: AgentState) -> AgentState:
+        """Phân rã câu hỏi pháp luật thành các vấn đề con và sub-queries."""
+        question = state["question"].strip()
+        domains = state.get("domains") or _detect_domains(question)
+        issues = _heuristic_decompose(question, domains)
+
+        # Nếu có LLM thực, kết hợp phân rã ngữ nghĩa sâu hơn
+        if not isinstance(self.llm, DeterministicLegalLLM):
+            llm_issues = self._llm_decompose(question, domains)
+            if llm_issues:
+                existing_queries = {normalize_vi(iss.sub_query) for iss in issues}
+                for l_iss in llm_issues:
+                    if normalize_vi(l_iss.sub_query) not in existing_queries:
+                        issues.append(l_iss)
+                        existing_queries.add(normalize_vi(l_iss.sub_query))
+                issues = issues[:4]
+
+        sub_queries = [iss.sub_query for iss in issues]
+        trace = list(state.get("trace") or [])
+        trace.append(f"decompose_issues(count={len(issues)})")
+        return {
+            **state,
+            "legal_issues": issues,
+            "sub_queries": sub_queries,
+            "trace": trace,
+        }
+
+    def _llm_decompose(self, question: str, domains: list[str]) -> list[LegalIssue]:
+        system_prompt = (
+            "Bạn là chuyên gia phân tích câu hỏi pháp luật Việt Nam.\n"
+            "Hãy phân rã câu hỏi thành tối đa 3 vấn đề pháp lý con để tìm kiếm đa văn bản.\n"
+            'Trả về JSON dạng: {"issues": [{"description": str, "sub_query": str, "target_articles": [str]}]}.'
+        )
+        user_prompt = f"Lĩnh vực dự kiến: {domains}\nCâu hỏi: {question}"
+        try:
+            data = self.llm.generate_json(system_prompt, user_prompt)
+            raw_issues = data.get("issues") or []
+            parsed: list[LegalIssue] = []
+            for idx, item in enumerate(raw_issues[:3], start=1):
+                if not isinstance(item, dict) or not item.get("sub_query"):
+                    continue
+                parsed.append(
+                    LegalIssue(
+                        issue_id=f"llm_issue_{idx}",
+                        description=str(item.get("description") or item["sub_query"]),
+                        domain=domains[0] if domains else "tong_hop",
+                        sub_query=str(item["sub_query"]),
+                        target_articles=list(item.get("target_articles") or []),
+                    )
+                )
+            return parsed
+        except Exception:
+            return []
+
+    # ================== NODE 3: MULTI-DOCUMENT RETRIEVAL ==================
+    def retrieve_documents(self, state: AgentState) -> AgentState:
+        """Truy xuất và hợp nhất tài liệu từ nhiều văn bản cho tình huống pháp luật."""
+        question = state["question"]
+        issues = state.get("legal_issues") or [
+            LegalIssue(
+                issue_id="issue_1",
+                description=question,
+                domain=(state.get("domains") or ["tong_hop"])[0],
+                sub_query=question,
+            )
+        ]
+
+        extra_queries: list[str] = []
+        existing_docs: list[LegalDocumentChunk] | None = None
+        if state.get("needs_re_retrieval"):
+            val = state.get("validation_result") or {}
+            extra_queries.extend(val.get("suggested_queries") or [])
+            if state.get("correction_feedback"):
+                extra_queries.append(str(state["correction_feedback"]))
+            existing_docs = state.get("documents") or None
+
+        documents, evidence_by_issue = self.multi_retriever.retrieve_for_issues(
+            question=question,
+            issues=issues,
+            extra_queries=extra_queries,
+            existing_docs=existing_docs,
+            top_k=self.config.top_k + (2 if state.get("needs_re_retrieval") else 0),
+        )
+
+        trace = list(state.get("trace") or [])
+        doc_codes = sorted({d.doc_code or d.document_name for d in documents})
+        trace.append(f"retrieve_documents(docs={len(documents)}, sources={doc_codes})")
+
+        return {
+            **state,
+            "documents": documents,
+            "evidence_by_issue": evidence_by_issue,
+            "needs_re_retrieval": False,
+            "trace": trace,
+        }
+
+    # ================== NODE 4: ANSWER GENERATION ==================
+    def generate_answer(self, state: AgentState) -> AgentState:
+        """Tổng hợp câu trả lời từ nhiều tài liệu kèm trích dẫn [Nguồn X] và Điều/Khoản."""
+        question = state["question"]
+        documents = state.get("documents") or []
+        issues = state.get("legal_issues") or []
+        retry_count = int(state.get("retry_count", 0))
+
+        if not documents:
+            generation = (
+                "Không đủ thông tin trong tài liệu để trả lời câu hỏi này "
+                "do hệ thống chưa tìm thấy căn cứ pháp luật phù hợp."
+            )
+            trace = list(state.get("trace") or [])
+            trace.append("generate_answer(no_documents)")
+            return {**state, "generation": generation, "extracted_citations": [], "trace": trace}
+
+        context_blocks: list[str] = []
+        for idx, doc in enumerate(documents, start=1):
+            meta_parts = [f"Từ: {doc.document_name}"]
+            if doc.document_number:
+                meta_parts.append(doc.document_number)
+            if doc.doc_code:
+                meta_parts.append(f"[{doc.doc_code}]")
+            if doc.article:
+                meta_parts.append(doc.article)
+            if doc.clause:
+                meta_parts.append(doc.clause)
+            if doc.point:
+                meta_parts.append(doc.point)
+            if doc.phan is not None and doc.phan > 0:
+                meta_parts.append(f"Phần {doc.phan}" + (f" ({doc.ten_phan})" if doc.ten_phan else ""))
+            header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
+            context_blocks.append(f"{header}\n{doc.content}")
+        context_text = "\n\n".join(context_blocks)
+
+        issues_summary = "\n".join(f"- {iss.description}" for iss in issues) if issues else f"- {question}"
+
+        correction_note = ""
+        if retry_count > 0 and state.get("validation_result"):
+            prev_val = state["validation_result"]
+            correction_note = (
+                "\n\nPhản hồi kiểm tra trích dẫn lần trước (BẮT BUỘC KHẮC PHỤC):\n"
+                f"- Lý do chưa đạt: {prev_val.get('reason', '')}\n"
+                f"- Trích dẫn lỗi cần loại bỏ/sửa: {prev_val.get('invalid_citations', [])}\n"
+                f"- Khẳng định thiếu căn cứ cần bỏ hoặc bổ sung nguồn: {prev_val.get('unsupported_claims', [])}\n"
+            )
+
+        system_prompt = (
+            "Bạn là trợ lý tra cứu pháp luật Việt Nam.\n"
+            "Nhiệm vụ: tổng hợp quy định từ nhiều văn bản được cung cấp để trả lời chính xác, dễ hiểu.\n"
+            "QUY TẮC NGHIÊM NGẶT:\n"
+            "1. CHỈ sử dụng thông tin có trong các [Nguồn X] được cung cấp.\n"
+            "2. KHÔNG bịa đặt Điều/Khoản, mức phạt, thời hạn hay tên văn bản ngoài nguồn.\n"
+            "3. Mỗi khẳng định pháp lý PHẢI gắn kèm Điều/Khoản, tên văn bản và [Nguồn X].\n"
+            "4. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "
+            '"Không đủ thông tin trong tài liệu để trả lời."\n'
+            "5. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật."
+        )
+        user_prompt = (
+            f"Câu hỏi: {question}\n\n"
+            f"Các khía cạnh cần kiểm tra:\n{issues_summary}\n\n"
+            f"Các tài liệu pháp luật liên quan:\n{context_text}"
+            f"{correction_note}\n\n"
+            "Hãy trả lời câu hỏi dựa trên các tài liệu trên, kèm theo trích dẫn nguồn cụ thể."
+        )
+
+        generation = self.llm.generate(system_prompt, user_prompt).strip()
+        extracted = self.citation_validator.extract_citations(generation)
+
+        trace = list(state.get("trace") or [])
+        trace.append(f"generate_answer(attempt={retry_count + 1}, citations={len(extracted)})")
+        return {
+            **state,
+            "generation": generation,
+            "extracted_citations": extracted,
+            "trace": trace,
+        }
+
+    # ================== NODE 5: CITATION VALIDATION ==================
+    def validate_citations(self, state: AgentState) -> AgentState:
+        """Kiểm tra tính chính xác của trích dẫn và kích hoạt Self-correction nếu lỗi."""
+        question = state["question"]
+        generation = state.get("generation", "")
+        documents = state.get("documents") or []
+        retry_count = int(state.get("retry_count", 0))
+        max_retries = int(state.get("max_retries", self.config.max_retries))
+
+        val_result = self.citation_validator.validate(
+            generation=generation,
+            documents=documents,
+            question=question,
+        )
+        structured = self.citation_validator.build_structured_citations(
+            generation=generation,
+            documents=documents,
+            validation_result=val_result,
+        )
+
+        history = list(state.get("validation_history") or [])
+        history.append(
+            {
+                "attempt": retry_count + 1,
+                "status": val_result.status,
+                "is_valid": val_result.is_valid,
+                "reason": val_result.reason,
+                "citation_accuracy": val_result.citation_accuracy,
+                "citation_completeness": val_result.citation_completeness,
+                "invalid_citations": list(val_result.invalid_citations),
+                "unsupported_claims": list(val_result.unsupported_claims),
+            }
+        )
+
+        needs_re_retrieval = (not val_result.is_valid) and (retry_count < max_retries)
+        next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count
+        self_corrected = bool(state.get("self_corrected")) or (retry_count > 0 and val_result.is_valid)
+
+        correction_feedback = ""
+        if needs_re_retrieval:
+            correction_feedback = " ".join(
+                filter(None, [val_result.reason, *val_result.missing_aspects[:2]])
+            )
+
+        trace = list(state.get("trace") or [])
+        trace.append(
+            f"validate_citations(status={val_result.status}, is_valid={val_result.is_valid}, "
+            f"retry={next_retry_count}/{max_retries})"
+        )
+
+        return {
+            **state,
+            "validation_result": val_result.model_dump(),
+            "structured_citations": structured,
+            "validation_history": history,
+            "needs_re_retrieval": needs_re_retrieval,
+            "retry_count": next_retry_count,
+            "self_corrected": self_corrected,
+            "correction_feedback": correction_feedback,
+            "trace": trace,
+        }
+
+    # ================== NODE 6: FINALIZE ==================
+    def finalize_response(self, state: AgentState) -> AgentState:
+        """Hoàn thiện phần giải thích và trạng thái cuối cùng khi trích dẫn đạt kiểm tra."""
+        issues = state.get("legal_issues") or []
+        docs = state.get("documents") or []
+        retry_count = int(state.get("retry_count", 0))
+        doc_labels = sorted(
+            {
+                f"{d.document_name} [{d.doc_code}]" if d.doc_code else d.document_name
+                for d in docs
+            }
+        )
+        correction_msg = (
+            f" Hệ thống đã tự điều chỉnh (self-correction) sau {retry_count} vòng kiểm tra."
+            if retry_count > 0
+            else ""
+        )
+        explanation = (
+            f"Đã phân rã {len(issues)} vấn đề pháp lý, truy xuất {len(docs)} đoạn chứng cứ "
+            f"từ {len(doc_labels)} văn bản ({', '.join(doc_labels) or 'Không có'}) "
+            f"và xác minh trích dẫn đạt chuẩn.{correction_msg}"
+        )
+        trace = list(state.get("trace") or [])
+        trace.append("finalize_response")
+        return {**state, "explanation": explanation, "trace": trace}
+
+    # ================== NODE 7: FALLBACK ==================
+    def fallback_response(self, state: AgentState) -> AgentState:
+        """Xử lý an toàn khi hết lượt self-correction mà trích dẫn vẫn chưa đạt hoàn toàn."""
+        val_dict = dict(state.get("validation_result") or {})
+        structured = list(state.get("structured_citations") or [])
+        valid_citations = [
+            c for c in structured if c.validation_status in ("VALID", "PARTIALLY_VALID")
+        ]
+        prev_gen = (state.get("generation") or "").strip()
+        reason = val_dict.get("reason", "Chưa đủ căn cứ pháp luật được xác minh đầy đủ.")
+
+        if prev_gen and valid_citations:
+            final_text = (
+                f"Lưu ý: Một phần câu trả lời chưa được xác minh đầy đủ trích dẫn.\n\n"
+                f"{prev_gen}\n\n"
+                f"Trạng thái kiểm tra: {reason}"
+            )
+            final_status = "PARTIALLY_VALID"
+        else:
+            final_text = (
+                "Xin lỗi, hệ thống chưa tìm thấy đủ nguồn văn bản pháp luật được kiểm chứng "
+                "để trả lời chắc chắn câu hỏi này. Vui lòng cung cấp thêm ngữ cảnh hoặc "
+                "tra cứu văn bản pháp luật gốc."
+            )
+            final_status = "INVALID"
+
+        val_dict["status"] = final_status
+        val_dict["is_valid"] = False
+
+        trace = list(state.get("trace") or [])
+        trace.append(f"fallback_response(status={final_status})")
+        return {
+            **state,
+            "generation": final_text,
+            "structured_citations": valid_citations if final_status == "PARTIALLY_VALID" else [],
+            "validation_result": val_dict,
+            "explanation": f"Đã kích hoạt fallback an toàn sau {state.get('retry_count', 0)} lần thử lại: {reason}",
+            "trace": trace,
+        }

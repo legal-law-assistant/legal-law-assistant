@@ -1,0 +1,17 @@
+{
+  "version": "UI_03",
+  "version_number": 3,
+  "parent_version": "UI_02",
+  "max_versions": 23,
+  "immutable": false,
+  "created_at": "2026-12-07T18:11:00+07:00",
+  "git_branch": "feature/frontend",
+  "target_remote": "world3d (https://github.com/dlhchu98-sketch/legal-ai-world-3d.git)",
+  "title": "UI_03 — Hân (Sinh viên Thăng Long), Xóa nhãn Nhân vật Khối 3D & Kịch bản 3D Xuyên suốt 11 Câu chuyện Pháp luật",
+  "changes_from_previous": [
+    "Đổi người dẫn chuyện từ Minh (SV Bách Khoa) sang Hân (Sinh viên Thăng Long), xóa sạch mọi cụm từ SV Bách Khoa.",
+    "Xóa hoàn toàn dòng nhãn 'Nhân vật: Khối Qdrant 3D / ...' trên góc màn hình video 3D.",
+    "Xây dựng trọn bộ kịch bản 3D xuyên suốt 'MỘT HÀNH TRÌNH – 11 CÂU CHUYỆN PHÁP LUẬT' qua 5 Chương (11 lĩnh vực liên kết + Lời kết) với dàn nhân vật cố định ngoại hình, trang phục và giọng nói (Minh, Linh, Bà Hoa, Tuấn, Chị Hương – Luật sư, Ông Thành – Đối tác và Hân – Sinh viên Thăng Long).",
+    "Liên kết trực tiếp cả 11 bục trên Quảng trường Pháp luật 3D (Zone 01) tới đúng phân cảnh 3D tương ứng trong hành trình của Minh, hỗ trợ phát liền mạch xuyên suốt 5 chương."
+  ]
+}

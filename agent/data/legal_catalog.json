@@ -1,0 +1,949 @@
+[
+  {
+    "so_hieu": "91/2015/QH13",
+    "doc_code": "DS01",
+    "aliases": [],
+    "document_name": "Bộ luật 91/2015/QH13",
+    "document_number": "91/2015/QH13",
+    "source_file": "DS_BoLuat_91-2015-QH13_Dan-su.doc.doc",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "52/2014/QH13",
+      "12/VBHN-VPQH",
+      "21/2021/NĐ-CP",
+      "01/2019/NQ-HĐTP",
+      "02/2022/NQ-HĐTP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "52/2014/QH13",
+    "doc_code": "DS02",
+    "aliases": [],
+    "document_name": "Luật 52/2014/QH13",
+    "document_number": "52/2014/QH13",
+    "source_file": "DS_Luat_52-2014-QH13_Hon-nhan-gia-dinh_VBHN.docx",
+    "domain": "dan_su",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13",
+      "12/VBHN-VPQH"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "12/VBHN-VPQH",
+    "doc_code": "DS03",
+    "aliases": [
+      "92/2015/QH13"
+    ],
+    "document_name": "Bộ luật 12/VBHN-VPQH",
+    "document_number": "12/VBHN-VPQH",
+    "source_file": "DS_VBHN_12-VPQH_To-tung-dan-su.docx",
+    "domain": "dan_su",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13",
+      "52/2014/QH13"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "21/2021/NĐ-CP",
+    "doc_code": "DS04",
+    "aliases": [],
+    "document_name": "Nghị định 21/2021/NĐ-CP",
+    "document_number": "21/2021/NĐ-CP",
+    "source_file": "DS_NghiDinh_21-2021-ND-CP_Bao-dam-nghia-vu.doc",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13",
+      "99/2022/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "01/2019/NQ-HĐTP",
+    "doc_code": "DS05",
+    "aliases": [],
+    "document_name": "Nghị quyết 01/2019/NQ-HĐTP",
+    "document_number": "01/2019/NQ-HĐTP",
+    "source_file": "DS_NghiQuyet_01-2019-NQ-HDTP_Lai-suat.doc",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "02/2022/NQ-HĐTP",
+    "doc_code": "DS06",
+    "aliases": [],
+    "document_name": "Nghị quyết 02/2022/NQ-HĐTP",
+    "document_number": "02/2022/NQ-HĐTP",
+    "source_file": "DS_NghiQuyet_02-2022-NQ-HDTP_Boi-thuong-ngoai-hop-dong.doc",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "46/2024/QH15",
+    "doc_code": "DS07",
+    "aliases": [],
+    "document_name": "Luật 46/2024/QH15",
+    "document_number": "46/2024/QH15",
+    "source_file": "2026_297_109_VBHN-VPQH.docx",
+    "domain": "dan_su",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "50/2005/QH11",
+    "doc_code": "DS08",
+    "aliases": [],
+    "document_name": "Luật 50/2005/QH11",
+    "document_number": "50/2005/QH11",
+    "source_file": "DS_VBHN_67-2026_So-huu-tri-tue.docx",
+    "domain": "dan_su",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "91/2015/QH13"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "01/2020/NQ-HĐTP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị quyết 01/2020/NQ-HĐTP",
+    "document_number": "01/2020/NQ-HĐTP",
+    "source_file": "DS_NghiQuyet_01-2020-NQ-HDTP_Tai-san-dong-ho.doc",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "03/2026/QH16",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 03/2026/QH16",
+    "document_number": "03/2026/QH16",
+    "source_file": "Luat_Ho-tich-2026_03-QH.docx",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "102/2024/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 102/2024/NĐ-CP",
+    "document_number": "102/2024/NĐ-CP",
+    "source_file": "Nghị định quy định chi tiết Luật Đất đai.docx",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "19/2023/QH15",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 19/2023/QH15",
+    "document_number": "19/2023/QH15",
+    "source_file": "Bảo vệ quyền lợi người tiêu dùng (19_2023_QH15).docx",
+    "domain": "dan_su",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "99/2022/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 99/2022/NĐ-CP",
+    "document_number": "99/2022/NĐ-CP",
+    "source_file": "DS_VBHN_2161-BTP_ND99-2022_Dang-ky-bien-phap-bao-dam.pdf",
+    "domain": "dan_su",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "43/2019/QH14",
+    "doc_code": "GD01",
+    "aliases": [],
+    "document_name": "Luật 43/2019/QH14",
+    "document_number": "43/2019/QH14",
+    "source_file": "GD_VBHN_72-VPQH_Luat-Giao-duc.pdf",
+    "domain": "giao_duc",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "238/2025/NĐ-CP",
+      "248/2025/QH15",
+      "04/2021/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "06/2026/TT-BGDĐT",
+    "doc_code": "GD02",
+    "aliases": [],
+    "document_name": "Thông tư 06/2026/TT-BGDĐT",
+    "document_number": "06/2026/TT-BGDĐT",
+    "source_file": "GD_ThongTu_06-2026-TT-BGDDT_Quy-che-tuyen-sinh.pdf",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "43/2019/QH14",
+      "56/2026/TT-BGDĐT"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "56/2026/TT-BGDĐT",
+    "doc_code": "GD03",
+    "aliases": [],
+    "document_name": "Thông tư 56/2026/TT-BGDĐT",
+    "document_number": "56/2026/TT-BGDĐT",
+    "source_file": "GD_ThongTu_56-2026-TT-BGDDT_Quy-che-dao-tao-dai-hoc.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "43/2019/QH14",
+      "06/2026/TT-BGDĐT"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "238/2025/NĐ-CP",
+    "doc_code": "GD04",
+    "aliases": [],
+    "document_name": "Nghị định 238/2025/NĐ-CP",
+    "document_number": "238/2025/NĐ-CP",
+    "source_file": "GD_NghiDinh_238-2025-ND-CP_Hoc-phi.doc",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "43/2019/QH14",
+      "217/2025/QH15"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "24/2024/TT-BGDĐT",
+    "doc_code": "GD05",
+    "aliases": [],
+    "document_name": "Thông tư 24/2024/TT-BGDĐT",
+    "document_number": "24/2024/TT-BGDĐT",
+    "source_file": "GD_ThongTu_24-2024-TT-BGDDT_Quy-che-thi-tot-nghiep-THPT.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "43/2019/QH14",
+      "13/2026/TT-BGDĐT"
+    ],
+    "amended_by": [
+      "13/2026/TT-BGDĐT"
+    ]
+  },
+  {
+    "so_hieu": "13/2026/TT-BGDĐT",
+    "doc_code": "GD06",
+    "aliases": [],
+    "document_name": "Thông tư 13/2026/TT-BGDĐT",
+    "document_number": "13/2026/TT-BGDĐT",
+    "source_file": "GD_ThongTu_13-2026-TT-BGDDT_Sua-quy-che-thi-THPT.doc",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": true,
+    "related_docs": [
+      "24/2024/TT-BGDĐT",
+      "43/2019/QH14"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "248/2025/QH15",
+    "doc_code": "GD07",
+    "aliases": [],
+    "document_name": "Nghị quyết 248/2025/QH15",
+    "document_number": "248/2025/QH15",
+    "source_file": "GD_NghiQuyet_248-2025-QH15_Co-che-dot-pha-giao-duc.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "43/2019/QH14"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "04/2021/NĐ-CP",
+    "doc_code": "GD08",
+    "aliases": [],
+    "document_name": "Nghị định 04/2021/NĐ-CP",
+    "document_number": "04/2021/NĐ-CP",
+    "source_file": "xử phạt hành chính ngành giáo dục .doc",
+    "domain": "giao_duc",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "43/2019/QH14"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "02/2022/TT-BGDĐT",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 02/2022/TT-BGDĐT",
+    "document_number": "02/2022/TT-BGDĐT",
+    "source_file": "07_VBHN-BGDĐT.pdf",
+    "domain": "giao_duc",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "102/2016/QH13",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 102/2016/QH13",
+    "document_number": "102/2016/QH13",
+    "source_file": "Luật Trẻ em.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "124/2025/QH15",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 124/2025/QH15",
+    "document_number": "124/2025/QH15",
+    "source_file": "GD_Luat_124-2025-QH15_Giao-duc-nghe-nghiep.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "125/2025/QH15",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 125/2025/QH15",
+    "document_number": "125/2025/QH15",
+    "source_file": "Luật Giáo dục đại học 125_2025_QH15.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "15/2026/TT-BGDĐT",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 15/2026/TT-BGDĐT",
+    "document_number": "15/2026/TT-BGDĐT",
+    "source_file": "Thông tư số 15_2026_TT-BGDĐT.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "19/2026/TT-BGDĐT",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 19/2026/TT-BGDĐT",
+    "document_number": "19/2026/TT-BGDĐT",
+    "source_file": "19_2026_TT-BGDDT_m_688191.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": true,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "217/2025/QH15",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị quyết 217/2025/QH15",
+    "document_number": "217/2025/QH15",
+    "source_file": "GD_NghiQuyet_217-2025-QH15_Mien-ho-tro-hoc-phi.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "29/2024/TT-BGDĐT",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 29/2024/TT-BGDĐT",
+    "document_number": "29/2024/TT-BGDĐT",
+    "source_file": "Thông tư 29_2024.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "19/2026/TT-BGDĐT"
+    ],
+    "amended_by": [
+      "19/2026/TT-BGDĐT"
+    ]
+  },
+  {
+    "so_hieu": "30/2024/TT-BGDĐT",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 30/2024/TT-BGDĐT",
+    "document_number": "30/2024/TT-BGDĐT",
+    "source_file": "Thông tư số 30_2024_TT-BGDĐT.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "38/2019/TT-BLĐTBXH",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 38/2019/TT-BLĐTBXH",
+    "document_number": "38/2019/TT-BLĐTBXH",
+    "source_file": "38_2019_TT-BLDTBXH_m_435900 (1).docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "54/2026/QH16",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 54/2026/QH16",
+    "document_number": "54/2026/QH16",
+    "source_file": "Luật-54-2026-QH16.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": true,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "66/2026/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 66/2026/NĐ-CP",
+    "document_number": "66/2026/NĐ-CP",
+    "source_file": "GD_NghiDinh_66-2026-ND-CP_Mam-non-tu-thuc.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "73/2025/QH15",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 73/2025/QH15",
+    "document_number": "73/2025/QH15",
+    "source_file": "GD_Luat_73-2025-QH15_Nha-giao.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "80/2017/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 80/2017/NĐ-CP",
+    "document_number": "80/2017/NĐ-CP",
+    "source_file": "Nghị định 80_2017_NĐ-CP.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "88/2022/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 88/2022/NĐ-CP",
+    "document_number": "88/2022/NĐ-CP",
+    "source_file": "GD_NghiDinh_88-2022-ND-CP_Xu-phat-GDNN.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "91/2026/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 91/2026/NĐ-CP",
+    "document_number": "91/2026/NĐ-CP",
+    "source_file": "GD_NghiDinh_91-2026-ND-CP_Giao-duc-dai-hoc.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "95/2026/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 95/2026/NĐ-CP",
+    "document_number": "95/2026/NĐ-CP",
+    "source_file": "GD_NghiDinh_95-2026-ND-CP_Giao-duc-nghe-nghiep.docx",
+    "domain": "giao_duc",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "36/2024/QH15",
+    "doc_code": "GT01",
+    "aliases": [],
+    "document_name": "Luật 36/2024/QH15",
+    "document_number": "36/2024/QH15",
+    "source_file": "GT_VBHN_55-VPQH_Luat-Trat-tu-an-toan-giao-thong-duong-bo.pdf",
+    "domain": "giao_thong",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "144/2026/VBHN-LQ-VPQH",
+      "74/2026/VBHN-TT-BXD",
+      "168/2024/NĐ-CP",
+      "238/2026/NĐ-CP",
+      "151/2024/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "144/2026/VBHN-LQ-VPQH",
+    "doc_code": "GT02",
+    "aliases": [
+      "35/2024/QH15"
+    ],
+    "document_name": "Luật 144/2026/VBHN-LQ-VPQH",
+    "document_number": "144/2026/VBHN-LQ-VPQH",
+    "source_file": "GT_VBHN_144-2026_Luat-Duong-bo.docx",
+    "domain": "giao_thong",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "36/2024/QH15",
+      "119/2024/NĐ-CP",
+      "130/2024/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "74/2026/VBHN-TT-BXD",
+    "doc_code": "GT03",
+    "aliases": [],
+    "document_name": "Thông tư 74/2026/VBHN-TT-BXD",
+    "document_number": "74/2026/VBHN-TT-BXD",
+    "source_file": "GT_VBHN_74-2026_TT38-2024_Toc-do-khoang-cach-an-toan.docx",
+    "domain": "giao_thong",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "36/2024/QH15",
+      "144/2026/VBHN-LQ-VPQH"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "119/2024/NĐ-CP",
+    "doc_code": "GT04",
+    "aliases": [],
+    "document_name": "Nghị định 119/2024/NĐ-CP",
+    "document_number": "119/2024/NĐ-CP",
+    "source_file": "GT_NghiDinh_119-2024-ND-CP_Thanh-toan-dien-tu.doc",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "144/2026/VBHN-LQ-VPQH",
+      "130/2024/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "130/2024/NĐ-CP",
+    "doc_code": "GT05",
+    "aliases": [],
+    "document_name": "Nghị định 130/2024/NĐ-CP",
+    "document_number": "130/2024/NĐ-CP",
+    "source_file": "GT_NghiDinh_130-2024-ND-CP_Phi-cao-toc.doc",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "144/2026/VBHN-LQ-VPQH",
+      "119/2024/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "168/2024/NĐ-CP",
+    "doc_code": "GT06",
+    "aliases": [],
+    "document_name": "Nghị định 168/2024/NĐ-CP",
+    "document_number": "168/2024/NĐ-CP",
+    "source_file": "GT_NghiDinh_168-2024-ND-CP_Xu-phat-giao-thong.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "36/2024/QH15",
+      "238/2026/NĐ-CP"
+    ],
+    "amended_by": [
+      "238/2026/NĐ-CP"
+    ]
+  },
+  {
+    "so_hieu": "238/2026/NĐ-CP",
+    "doc_code": "GT07",
+    "aliases": [],
+    "document_name": "Nghị định 238/2026/NĐ-CP",
+    "document_number": "238/2026/NĐ-CP",
+    "source_file": "GT_NghiDinh_238-2026-ND-CP_Sua-ND168-2024-xu-phat.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": true,
+    "related_docs": [
+      "168/2024/NĐ-CP",
+      "36/2024/QH15"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "108/2026/TT-BCA",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 108/2026/TT-BCA",
+    "document_number": "108/2026/TT-BCA",
+    "source_file": "Thông tư số 108_2026_TT-BCA.doc",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "12/2025/TT-BXD",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 12/2025/TT-BXD",
+    "document_number": "12/2025/TT-BXD",
+    "source_file": "GT_ThongTu_12-2025-TT-BXD_Tai-trong-kho-gioi-han-duong-bo.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "19/2026/TT-BXD"
+    ],
+    "amended_by": [
+      "19/2026/TT-BXD"
+    ]
+  },
+  {
+    "so_hieu": "151/2024/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 151/2024/NĐ-CP",
+    "document_number": "151/2024/NĐ-CP",
+    "source_file": "Nghị định 151_2024_NĐ-CP hướng dẫn Luật TT.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "19/2026/TT-BXD",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 19/2026/TT-BXD",
+    "document_number": "19/2026/TT-BXD",
+    "source_file": "GT_ThongTu_19-2026-TT-BXD_Sua-TT12-2025.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": true,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "56/2024/TT-BGTVT",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Thông tư 56/2024/TT-BGTVT",
+    "document_number": "56/2024/TT-BGTVT",
+    "source_file": "GT_ThongTu_56-2024-TT-BGTVT_QCVN-ben-xe.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "65/2026/VBHN-NĐ-BXD",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 65/2026/VBHN-NĐ-BXD",
+    "document_number": "65/2026/VBHN-NĐ-BXD",
+    "source_file": "GT_VBHN_65-2026_ND165-2024_Huong-dan-Luat-Duong-bo.docx",
+    "domain": "giao_thong",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "94/2026/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 94/2026/NĐ-CP",
+    "document_number": "94/2026/NĐ-CP",
+    "source_file": "Nghị định số 94_2026_NĐ-CP.docx",
+    "domain": "giao_thong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "45/2019/QH14",
+    "doc_code": "LD01",
+    "aliases": [],
+    "document_name": "Bộ luật 45/2019/QH14",
+    "document_number": "45/2019/QH14",
+    "source_file": "LD_VBHN_18-2026_Bo-luat-Lao-dong.pdf",
+    "domain": "lao_dong",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "41/2024/QH15",
+      "74/2025/QH15",
+      "135/2020/NĐ-CP",
+      "145/2020/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "41/2024/QH15",
+    "doc_code": "LD02",
+    "aliases": [],
+    "document_name": "Luật 41/2024/QH15",
+    "document_number": "41/2024/QH15",
+    "source_file": "LD_VBHN_19-2026_Bao-hiem-xa-hoi.docx",
+    "domain": "lao_dong",
+    "la_vbhn": true,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "45/2019/QH14",
+      "74/2025/QH15",
+      "176/2025/NĐ-CP",
+      "158/2025/NĐ-CP"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "74/2025/QH15",
+    "doc_code": "LD03",
+    "aliases": [],
+    "document_name": "Luật 74/2025/QH15",
+    "document_number": "74/2025/QH15",
+    "source_file": "LD_Luat_74-2025-QH15_Viec-lam.doc",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "45/2019/QH14",
+      "41/2024/QH15"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "176/2025/NĐ-CP",
+    "doc_code": "LD04",
+    "aliases": [],
+    "document_name": "Nghị định 176/2025/NĐ-CP",
+    "document_number": "176/2025/NĐ-CP",
+    "source_file": "LD_NghiDinh_176-2025-ND-CP_Tro-cap-huu-tri-xa-hoi.doc",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [
+      "41/2024/QH15"
+    ],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "135/2020/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 135/2020/NĐ-CP",
+    "document_number": "135/2020/NĐ-CP",
+    "source_file": "LD_NghiDinh_135-2020-ND-CP_Tuoi-nghi-huu.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "145/2020/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 145/2020/NĐ-CP",
+    "document_number": "145/2020/NĐ-CP",
+    "source_file": "LD_NghiDinh_145-2020-ND-CP_Dieu-kien-lao-dong-quan-he-lao-dong.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "158/2025/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 158/2025/NĐ-CP",
+    "document_number": "158/2025/NĐ-CP",
+    "source_file": "LD_NghiDinh_158-2025-ND-CP_BHXH-bat-buoc.doc",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "161/2026/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 161/2026/NĐ-CP",
+    "document_number": "161/2026/NĐ-CP",
+    "source_file": "LD_NghiDinh_161-2026-ND-CP_Tien-luong.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "188/2025/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 188/2025/NĐ-CP",
+    "document_number": "188/2025/NĐ-CP",
+    "source_file": "LD_NghiDinh_188-2025-ND-CP_Bao-hiem-y-te.doc",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "283/2026/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 283/2026/NĐ-CP",
+    "document_number": "283/2026/NĐ-CP",
+    "source_file": "LD_NghiDinh_283-2026-ND-CP_Xu-phat-lao-dong-BHXH.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "293/2025/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 293/2025/NĐ-CP",
+    "document_number": "293/2025/NĐ-CP",
+    "source_file": "LD_NghiDinh_293-2025-ND-CP_Luong-toi-thieu-vung.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "337/2025/NĐ-CP",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Nghị định 337/2025/NĐ-CP",
+    "document_number": "337/2025/NĐ-CP",
+    "source_file": "LD_NghiDinh_337-2025-ND-CP_Hop-dong-lao-dong-dien-tu.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  },
+  {
+    "so_hieu": "84/2015/QH13",
+    "doc_code": "",
+    "aliases": [],
+    "document_name": "Luật 84/2015/QH13",
+    "document_number": "84/2015/QH13",
+    "source_file": "LD_Luat_84-2015-QH13_An-toan-ve-sinh-lao-dong.docx",
+    "domain": "lao_dong",
+    "la_vbhn": false,
+    "la_van_ban_sua_doi": false,
+    "related_docs": [],
+    "amended_by": []
+  }
+]
