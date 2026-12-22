@@ -1,0 +1,8 @@
+{
+  "version": "UI_07",
+  "created_from": "UI_06",
+  "created_at_utc": "2026-12-16T01:25:29.125288+00:00",
+  "note": "Kết nối dữ liệu thật từ feature/rag (20 VB thật) & feature/agent (27 danh mục luật, 63 điều luật chuẩn hóa, 60 câu hỏi Ground-Truth)",
+  "commit_message": "feat(ui): create UI_07",
+  "immutable_baseline": "UI_01"
+}

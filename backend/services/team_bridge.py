@@ -1,0 +1,849 @@
+"""
+Cầu nối tích hợp Dữ liệu Thật Liên Nhóm (Team Real-Data Bridge — Đỗ Lê Hân / feature/backend).
+
+Kết nối trực tiếp dữ liệu thật từ cả 2 nhánh của nhóm:
+1. Nguyễn Thanh Hiền (`feature/rag` — 1_Hien_feature_rag.zip):
+   - 20 văn bản pháp luật Việt Nam thật đã làm sạch (`data/legal_documents/*.txt` hoặc `backend/data_bundle/legal_documents/*.txt`)
+   - Pipeline `rag.truy_xuat.tim_kiem` / `rag.pipeline.parse_legal_document_file` + `chunk_legal_document`
+2. Đặng Thị Ngọc Ánh (`feature/agent` — legal-law-assistant-feature-agent.zip):
+   - `agent.runner.LegalAssistantAgent` (LangGraph StateGraph + Citation Validator + Self-Correction)
+   - Danh mục 27 văn bản pháp luật chính thức (`legal_catalog.json`: DS01..DS08, GT01..GT07, GD01..GD08, LD01..LD04)
+   - 63 đoạn điều luật cấu trúc thật (`legal_corpus_seed.json`)
+   - 60 câu hỏi kiểm thử Ground-Truth 5 mức độ (`eval_questions.json`)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv()
+except Exception:
+    pass
+
+logger = logging.getLogger(__name__)
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_CACHE: dict[str, Any] = {}
+
+
+def _tokenize(text: str) -> set[str]:
+    tokens = set(re.findall(r"[0-9A-Za-zÀ-ỹ]{2,}", (text or "").lower()))
+    stop = {
+        "của", "và", "các", "những", "được", "trong", "theo", "tại", "về",
+        "cho", "với", "khi", "nếu", "thì", "một", "như", "này", "đó", "là",
+        "có", "không", "hay", "hoặc", "nhưng", "phải", "quy", "định", "pháp", "luật",
+    }
+    return {t for t in tokens if t not in stop}
+
+
+def _find_repo_root() -> Path:
+    for parent in [BACKEND_ROOT.parent, Path.cwd()]:
+        if (parent / "data").exists() or (parent / "agent").exists() or (parent / "rag").exists():
+            return parent
+    return Path.cwd()
+
+
+def _resolve_agent_data_dir() -> Path:
+    root = _find_repo_root()
+    candidates = [
+        root / "agent" / "data",
+        BACKEND_ROOT / "data_bundle" / "agent_data",
+    ]
+    for p in candidates:
+        if p.exists() and (p / "legal_catalog.json").exists():
+            return p
+    return BACKEND_ROOT / "data_bundle" / "agent_data"
+
+
+def _resolve_rag_docs_dir() -> Path:
+    root = _find_repo_root()
+    candidates = [
+        root / "data" / "legal_documents",
+        BACKEND_ROOT / "data_bundle" / "legal_documents",
+    ]
+    for p in candidates:
+        if p.exists() and any(f.suffix.lower() == ".txt" for f in p.iterdir() if f.is_file()):
+            return p
+    return BACKEND_ROOT / "data_bundle" / "legal_documents"
+
+
+def get_team_catalog() -> list[dict[str, Any]]:
+    if "catalog" not in _CACHE:
+        fp = _resolve_agent_data_dir() / "legal_catalog.json"
+        _CACHE["catalog"] = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else []
+    return _CACHE["catalog"]
+
+
+def get_team_eval_questions(category: str | None = None, domain: str | None = None) -> list[dict[str, Any]]:
+    if "eval_questions" not in _CACHE:
+        fp = _resolve_agent_data_dir() / "eval_questions.json"
+        _CACHE["eval_questions"] = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else []
+    rows: list[dict[str, Any]] = _CACHE["eval_questions"]
+    if category:
+        rows = [r for r in rows if str(r.get("category", "")).lower() == category.lower()]
+    if domain:
+        rows = [r for r in rows if str(r.get("domain", "")).lower() == domain.lower()]
+    return rows
+
+
+def _load_agent_seed_chunks() -> list[dict[str, Any]]:
+    if "seed_chunks" not in _CACHE:
+        fp = _resolve_agent_data_dir() / "legal_corpus_seed.json"
+        _CACHE["seed_chunks"] = json.loads(fp.read_text(encoding="utf-8")) if fp.exists() else []
+    return _CACHE["seed_chunks"]
+
+
+def _load_hien_txt_chunks() -> list[dict[str, Any]]:
+    """Tách nhanh các Điều luật thật từ 20 tệp .txt của Nguyễn Thanh Hiền (feature/rag)."""
+    if "hien_txt_chunks" in _CACHE:
+        return _CACHE["hien_txt_chunks"]
+
+    docs_dir = _resolve_rag_docs_dir()
+    chunks: list[dict[str, Any]] = []
+    if not docs_dir.exists():
+        _CACHE["hien_txt_chunks"] = chunks
+        return chunks
+
+    article_re = re.compile(r"(?m)^(Điều\s+\d+[a-zA-Z]?\.?[^\n]*)$")
+    domain_map = {
+        "dân sự": "dan_su",
+        "giao thông": "giao_thong",
+        "giáo dục": "giao_duc",
+        "lao động": "lao_dong",
+    }
+
+    for fp in sorted(docs_dir.glob("*.txt")):
+        try:
+            raw = fp.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        stem = fp.stem
+        parts = stem.split("__", 1)
+        dom_label = parts[0].strip() if len(parts) > 1 else "Pháp luật Việt Nam"
+        doc_short = parts[1].strip() if len(parts) > 1 else stem
+        dom_key = "tong_hop"
+        for k, v in domain_map.items():
+            if k in dom_label.lower():
+                dom_key = v
+                break
+
+        # Lấy tiêu đề thật (bỏ qua quốc hiệu/tiêu ngữ/số hiệu hành chính)
+        skip_prefixes = (
+            "cộng hòa xã hội",
+            "độc lập - tự do",
+            "độc lập – tự do",
+            "=== ",
+            "[trang ",
+            "quốc hội",
+            "chính phủ",
+            "số:",
+            "văn bản hợp nhất",
+            "bộ ",
+        )
+        first_lines = [ln.strip() for ln in raw.splitlines()[:35] if ln.strip()]
+        doc_title = next(
+            (
+                ln
+                for ln in first_lines
+                if len(ln) > 10
+                and not ln.startswith("===")
+                and not any(ln.lower().startswith(p) for p in skip_prefixes)
+                and not re.search(r",\s*ngày\s+\d+\s+tháng\s+\d+", ln.lower())
+                and not re.match(r"^(chương|mục|phần|điều)\s+", ln.lower())
+                and not re.match(r"^[\d\W]+$", ln)
+            ),
+            f"{dom_label} ({doc_short})",
+        )
+        matches = list(article_re.finditer(raw))
+        if not matches:
+            clean_body = re.sub(r"\[Trang\s+\d+\]\s*\d*", " ", raw)
+            clean_body = re.sub(r"\s+", " ", clean_body).strip()
+            chunks.append(
+                {
+                    "chunk_id": f"RAG_{stem[:20]}_0",
+                    "doc_code": doc_short[:20],
+                    "document_name": doc_title[:160],
+                    "document_number": doc_short,
+                    "domain": dom_key,
+                    "article": None,
+                    "clause": None,
+                    "point": None,
+                    "source_file": fp.name,
+                    "content": clean_body[:1200],
+                    "source_branch": "feature/rag",
+                }
+            )
+            continue
+
+        for i, m in enumerate(matches):
+            start = m.start()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(raw)
+            body = raw[start:end].strip()
+            body = re.sub(r"\[Trang\s+\d+\]\s*\d*", " ", body)
+            body = re.sub(r"\s+", " ", body).strip()
+            art_header = m.group(1).strip()
+            art_match = re.match(r"^(Điều\s+\d+[a-zA-Z]?)", art_header, re.IGNORECASE)
+            art_num = art_match.group(1) if art_match else art_header[:24]
+            chunks.append(
+                {
+                    "chunk_id": f"RAG_{fp.stem[:18]}_{i}",
+                    "doc_code": doc_short[:24],
+                    "document_name": doc_title[:160],
+                    "document_number": doc_short,
+                    "domain": dom_key,
+                    "article": art_num,
+                    "clause": None,
+                    "point": None,
+                    "source_file": fp.name,
+                    "content": body[:1400],
+                    "source_branch": "feature/rag",
+                }
+            )
+
+    _CACHE["hien_txt_chunks"] = chunks
+    return chunks
+
+
+def _probe_embedding_backend() -> tuple[bool, str | None]:
+    """Kiểm tra một lần xem PyTorch / sentence-transformers có nạp được trên máy hay không."""
+    if "embedding_probe" in _CACHE:
+        return _CACHE["embedding_probe"]
+    try:
+        import sentence_transformers  # type: ignore  # noqa: F401
+
+        result = (True, None)
+    except Exception as exc:
+        result = (False, f"{type(exc).__name__}: {exc}")
+        logger.warning("Embedding local (BAAI/bge-m3) chưa sẵn sàng: %s", result[1])
+    _CACHE["embedding_probe"] = result
+    return result
+
+
+def _probe_qdrant_status() -> dict[str, Any]:
+    """Kiểm tra kết nối Qdrant server (env/config) hoặc kho Qdrant nhúng cục bộ (`data/qdrant`)."""
+    root = _find_repo_root()
+    cfg_path = root / "data" / "chunks" / "qdrant_cau_hinh.json"
+    cfg: dict[str, Any] = {}
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception:
+            cfg = {}
+
+    collection = os.getenv("QDRANT_COLLECTION") or str(cfg.get("collection") or "phap_luat")
+    embedding_model = os.getenv("EMBEDDING_MODEL") or str(cfg.get("model") or "BAAI/bge-m3")
+    qdrant_url = os.getenv("QDRANT_URL") or cfg.get("qdrant_url")
+    local_path = root / "data" / "qdrant"
+
+    info: dict[str, Any] = {
+        "qdrant_connected": False,
+        "qdrant_mode": "unavailable",
+        "qdrant_collection": collection,
+        "qdrant_url": qdrant_url,
+        "qdrant_points": 0,
+        "qdrant_dim": int(cfg.get("dim") or 0),
+        "embedding_model": embedding_model,
+        "qdrant_error": None,
+    }
+
+    # 1. Ưu tiên kiểm tra Qdrant server qua pure REST (httpx, không phụ thuộc cygrpc/grpcio)
+    if qdrant_url:
+        try:
+            import httpx  # type: ignore
+
+            headers = {}
+            api_key = os.getenv("QDRANT_API_KEY")
+            if api_key:
+                headers["api-key"] = api_key
+            r = httpx.get(
+                f"{str(qdrant_url).rstrip('/')}/collections/{collection}",
+                headers=headers,
+                timeout=3.0,
+            )
+            r.raise_for_status()
+            res = (r.json() or {}).get("result") or {}
+            vec_cfg = ((res.get("config") or {}).get("params") or {}).get("vectors") or {}
+            dim = vec_cfg.get("size") if isinstance(vec_cfg, dict) else None
+            info.update(
+                {
+                    "qdrant_connected": True,
+                    "qdrant_mode": "server",
+                    "qdrant_points": int(res.get("points_count") or 0),
+                    "qdrant_dim": int(dim or info["qdrant_dim"] or 0),
+                    "qdrant_error": None,
+                }
+            )
+            return info
+        except Exception as exc:
+            info["qdrant_error"] = f"Server {qdrant_url}: {type(exc).__name__}: {exc}"
+
+    try:
+        from qdrant_client import QdrantClient  # type: ignore
+    except Exception as exc:
+        info["qdrant_error"] = f"{info['qdrant_error'] or ''} | qdrant_client: {type(exc).__name__}: {exc}".strip(" |")
+        return info
+
+    # 2. Fallback kiểm tra kho Qdrant nhúng cục bộ (read-only metadata)
+    if local_path.exists():
+        if "local_qdrant_meta" in _CACHE:
+            info.update(_CACHE["local_qdrant_meta"])
+            return info
+        try:
+            client = QdrantClient(path=str(local_path))
+            try:
+                col = client.get_collection(collection)
+                vec_cfg = col.config.params.vectors
+                dim = getattr(vec_cfg, "size", None) or info["qdrant_dim"]
+                meta = {
+                    "qdrant_connected": True,
+                    "qdrant_mode": "local",
+                    "qdrant_points": int(col.points_count or 0),
+                    "qdrant_dim": int(dim or 0),
+                }
+                _CACHE["local_qdrant_meta"] = meta
+                info.update(meta)
+            finally:
+                client.close()
+        except Exception as exc:
+            info["qdrant_error"] = f"Local {local_path}: {type(exc).__name__}: {exc}"
+
+    return info
+
+
+def _map_qdrant_hit(hit: dict[str, Any], index: int, fallback_domain: str | None = None) -> dict[str, Any]:
+    """Chuẩn hóa payload Qdrant thật của Hiền (`phap_luat`) sang schema Agent/Backend."""
+    trich_dan = hit.get("trich_dan")
+    doc_name = str(
+        hit.get("ten_van_ban")
+        or hit.get("van_ban")
+        or trich_dan
+        or "Văn bản pháp luật"
+    )
+    return {
+        "chunk_id": str(hit.get("chunk_id") or hit.get("id") or f"qdrant_{index}"),
+        "doc_code": str(hit.get("dieu_id") or hit.get("ma_van_ban") or hit.get("so_hieu") or ""),
+        "document_name": doc_name,
+        "document_number": hit.get("so_hieu"),
+        "domain": str(hit.get("linh_vuc") or fallback_domain or "tong_hop"),
+        "article": hit.get("dieu"),
+        "clause": hit.get("khoan"),
+        "point": hit.get("diem"),
+        "topic": hit.get("ten_dieu"),
+        "source_file": hit.get("file_goc"),
+        "content": re.sub(r"\s+", " ", str(hit.get("noi_dung") or hit.get("text") or "")).strip(),
+        "score": float(hit.get("diem_tuong_dong") or 0.0),
+        "metadata": {
+            "trich_dan": trich_dan,
+            "chuong": hit.get("chuong"),
+            "phan": hit.get("phan"),
+            "ten_phan": hit.get("ten_phan"),
+            "ten_dieu": hit.get("ten_dieu"),
+            "loai_van_ban": hit.get("loai_van_ban"),
+            "ngay_ban_hanh": hit.get("ngay_ban_hanh"),
+            "la_vbhn": hit.get("la_vbhn"),
+            "la_van_ban_sua_doi": hit.get("la_van_ban_sua_doi"),
+            "file_goc": hit.get("file_goc"),
+            "source_branch": "feature/rag (Qdrant)",
+        },
+        "source_branch": "feature/rag (Qdrant)",
+    }
+
+
+def _get_cached_agent() -> Any:
+    """Khởi tạo và cache singleton LangGraph LegalAssistantAgent."""
+    if "agent" in _CACHE:
+        return _CACHE["agent"]
+    from agent.runner import LegalAssistantAgent  # type: ignore
+
+    agent = LegalAssistantAgent(
+        retriever=lambda q, top_k=5, filters=None: retrieve_unified_real_evidence(
+            q,
+            top_k=top_k,
+            filters=filters,
+        )
+    )
+    _CACHE["agent"] = agent
+    return agent
+
+
+def retrieve_unified_real_evidence(
+    query: str,
+    top_k: int = 5,
+    domain: str | None = None,
+    filters: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Truy xuất kết hợp dữ liệu thật từ CẢ HAI nhánh:
+    - Nguyễn Thanh Hiền (`feature/rag`: `rag.truy_xuat.tim_kiem` + 20 tệp văn bản `.txt`)
+    - Đặng Thị Ngọc Ánh (`feature/agent`: 63 đoạn điều luật cấu trúc từ 27 văn bản chuẩn)
+    """
+    effective_domain = domain
+    if not effective_domain and filters:
+        raw_dom = filters.get("domain")
+        if raw_dom and raw_dom != "tong_hop":
+            effective_domain = str(raw_dom)
+
+    root = _find_repo_root()
+    cfg_path = root / "data" / "chunks" / "qdrant_cau_hinh.json"
+    emb_ok, _ = _probe_embedding_backend()
+    if emb_ok and cfg_path.exists():
+        try:
+            from rag.truy_xuat import tim_kiem  # type: ignore
+
+            raw_hits = tim_kiem(query, k=top_k, linh_vuc=effective_domain, cau_hinh=str(cfg_path))
+            if raw_hits:
+                return [_map_qdrant_hit(h, i, fallback_domain=effective_domain) for i, h in enumerate(raw_hits)]
+        except Exception as exc:
+            logger.info("Qdrant semantic retrieval chưa kích hoạt (%s) -> truy xuất trên bộ văn bản thật tích hợp.", exc)
+
+    q_tokens = _tokenize(query)
+    if not q_tokens:
+        return []
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+
+    # 1. Truy xuất trên 63 điều luật chuẩn hóa của Ánh (feature/agent)
+    for item in _load_agent_seed_chunks():
+        if effective_domain and item.get("domain") and item.get("domain") != effective_domain:
+            continue
+        hay = _tokenize(f"{item.get('document_name', '')} {item.get('article', '')} {item.get('topic', '')} {item.get('content', '')}")
+        if not hay:
+            continue
+        overlap = len(q_tokens & hay) / max(len(q_tokens), 1)
+        if overlap >= 0.18:
+            scored.append((round(overlap + 0.08, 4), {**item, "score": round(overlap, 4), "source_branch": "feature/agent"}))
+
+    # 2. Truy xuất trên 20 văn bản pháp luật thật của Hiền (feature/rag)
+    for item in _load_hien_txt_chunks():
+        if effective_domain and item.get("domain") and item.get("domain") != effective_domain:
+            continue
+        hay = _tokenize(f"{item.get('document_name', '')} {item.get('article', '')} {item.get('content', '')}")
+        if not hay:
+            continue
+        overlap = len(q_tokens & hay) / max(len(q_tokens), 1)
+        if overlap >= 0.18:
+            scored.append((round(overlap, 4), {**item, "score": round(overlap, 4)}))
+
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    # Khử trùng lặp theo (document_name, article)
+    unique: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for _, hit in scored:
+        key = (str(hit.get("document_name", "")).lower()[:60], str(hit.get("article") or "").lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(hit)
+        if len(unique) >= top_k:
+            break
+    return unique
+
+
+def run_team_ask(question: str, conversation_id: str | None = None) -> dict[str, Any]:
+    """
+    Thực thi truy vấn theo hợp đồng API `POST /api/v1/ask` (`AskResponse`) dùng 100% dữ liệu thật:
+    1. Nếu LangGraph Agent của Ánh (`agent.runner.LegalAssistantAgent`) đã cài đặt, gọi singleton kèm retriever dữ liệu thật.
+    2. Nếu chưa cài gói `langgraph`, tự thực thi truy xuất dữ liệu thật (Hiền + Ánh) và đối chiếu qua `CitationValidator`.
+    """
+    request_id = str(uuid4())
+
+    try:
+        agent = _get_cached_agent()
+        return agent.ask_backend(
+            question=question,
+            conversation_id=conversation_id,
+            request_id=request_id,
+        )
+    except Exception as exc:
+        logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
+
+    hits = retrieve_unified_real_evidence(question, top_k=4)
+    if not hits:
+        return {
+            "answer": (
+                "Không tìm thấy quy định pháp luật khớp trực tiếp trong kho 20 văn bản thật (`feature/rag`) "
+                "và 27 danh mục luật (`feature/agent`) cho câu hỏi này. Hệ thống không tự suy diễn."
+            ),
+            "citations": [],
+            "citation_status": "NOT_VALIDATED",
+            "request_id": request_id,
+        }
+
+    # Kiểm chứng thực tế bằng CitationValidator nội bộ
+    try:
+        from backend.app._compat.agent_validator import CitationValidator
+    except ImportError:
+        CitationValidator = None  # type: ignore
+
+    validator = CitationValidator() if CitationValidator else None
+    citations: list[dict[str, Any]] = []
+    valid_cnt = 0
+
+    for h in hits:
+        excerpt = str(h.get("content") or "").strip()[:520]
+        v_status = "NOT_VALIDATED"
+        if validator is not None and excerpt:
+            res = validator.validate(claim=question, evidence=excerpt, is_mock_source=False)
+            if res.status == "PASS":
+                v_status = "VALID"
+                valid_cnt += 1
+            elif res.status == "FAIL":
+                v_status = "INVALID"
+        citations.append(
+            {
+                "document_name": str(h.get("document_name") or "Văn bản pháp luật"),
+                "document_number": h.get("document_number"),
+                "article": h.get("article"),
+                "clause": h.get("clause"),
+                "point": h.get("point"),
+                "url": h.get("url"),
+                "excerpt": excerpt,
+                "validation_status": v_status,
+            }
+        )
+
+    if valid_cnt == len(citations) and valid_cnt > 0:
+        overall_status = "VALID"
+    elif valid_cnt > 0:
+        overall_status = "PARTIALLY_VALID"
+    else:
+        overall_status = "NOT_VALIDATED"
+
+    top_lines = []
+    for idx, c in enumerate(citations[:3], 1):
+        ref = f"{c['document_name']}" + (f" — {c['article']}" if c.get("article") else "")
+        top_lines.append(f"[{idx}] {ref}: {c['excerpt'][:260]}...")
+
+    answer = (
+        f"Căn cứ đối chiếu dữ liệu pháp luật thật (từ kho `feature/rag` của Hiền & `feature/agent` của Ánh):\n\n"
+        + "\n\n".join(top_lines)
+        + "\n\nLưu ý: Kết quả mang tính hỗ trợ tra cứu theo văn bản gốc đã đối chiếu, không thay thế tư vấn pháp lý chính thức."
+    )
+    return {
+        "answer": answer,
+        "citations": citations,
+        "citation_status": overall_status,
+        "request_id": request_id,
+    }
+
+
+def get_qdrant_domain_stats() -> dict[str, Any]:
+    """Đếm trực tiếp số văn bản và chunks theo 4 lĩnh vực từ Qdrant collection `phap_luat` (cache sau lần đầu)."""
+    if "qdrant_domain_stats" in _CACHE:
+        return _CACHE["qdrant_domain_stats"]
+
+    info = _probe_qdrant_status()
+    result: dict[str, Any] = {
+        "connected": info["qdrant_connected"],
+        "collection": info["qdrant_collection"],
+        "total_chunks": info["qdrant_points"],
+        "total_documents": 0,
+        "vector_dim": info["qdrant_dim"],
+        "by_domain": {},
+    }
+    if not info["qdrant_connected"]:
+        return result
+
+    # Ưu tiên pure REST (httpx) khi Qdrant server đang chạy — tránh bị Windows chặn DLL cygrpc
+    if info["qdrant_mode"] == "server" and info["qdrant_url"]:
+        try:
+            import httpx  # type: ignore
+
+            headers = {"Content-Type": "application/json"}
+            api_key = os.getenv("QDRANT_API_KEY")
+            if api_key:
+                headers["api-key"] = api_key
+            base = str(info["qdrant_url"]).rstrip("/")
+            dom_docs: dict[str, set[str]] = {}
+            dom_chunks: dict[str, int] = {}
+            all_docs: set[str] = set()
+            offset = None
+            with httpx.Client(timeout=15.0) as hclient:
+                while True:
+                    body: dict[str, Any] = {
+                        "limit": 1000,
+                        "with_payload": ["file_goc", "linh_vuc"],
+                        "with_vector": False,
+                    }
+                    if offset is not None:
+                        body["offset"] = offset
+                    resp = hclient.post(f"{base}/collections/{info['qdrant_collection']}/points/scroll", json=body, headers=headers)
+                    resp.raise_for_status()
+                    data = (resp.json() or {}).get("result") or {}
+                    pts = data.get("points") or []
+                    for p in pts:
+                        payload = p.get("payload") or {}
+                        lv = str(payload.get("linh_vuc") or "khac")
+                        fg = payload.get("file_goc")
+                        dom_chunks[lv] = dom_chunks.get(lv, 0) + 1
+                        if fg:
+                            all_docs.add(str(fg))
+                            dom_docs.setdefault(lv, set()).add(str(fg))
+                    offset = data.get("next_page_offset")
+                    if offset is None:
+                        break
+            result["total_documents"] = len(all_docs)
+            result["by_domain"] = {
+                lv: {"documents_count": len(dom_docs.get(lv, set())), "chunks_count": cnt}
+                for lv, cnt in sorted(dom_chunks.items())
+            }
+            _CACHE["qdrant_domain_stats"] = result
+            return result
+        except Exception as exc:
+            logger.warning("Không thể thống kê Qdrant REST theo lĩnh vực: %s", exc)
+            return result
+
+    try:
+        from qdrant_client import QdrantClient  # type: ignore
+
+        root = _find_repo_root()
+        if info["qdrant_mode"] == "server" and info["qdrant_url"]:
+            client = QdrantClient(url=str(info["qdrant_url"]), timeout=10, check_compatibility=False)
+        else:
+            client = QdrantClient(path=str(root / "data" / "qdrant"))
+        try:
+            dom_docs: dict[str, set[str]] = {}
+            dom_chunks: dict[str, int] = {}
+            all_docs: set[str] = set()
+            offset = None
+            while True:
+                pts, offset = client.scroll(
+                    info["qdrant_collection"],
+                    limit=1000,
+                    offset=offset,
+                    with_payload=["file_goc", "linh_vuc"],
+                    with_vectors=False,
+                )
+                for p in pts:
+                    payload = p.payload or {}
+                    lv = str(payload.get("linh_vuc") or "khac")
+                    fg = payload.get("file_goc")
+                    dom_chunks[lv] = dom_chunks.get(lv, 0) + 1
+                    if fg:
+                        all_docs.add(str(fg))
+                        dom_docs.setdefault(lv, set()).add(str(fg))
+                if offset is None:
+                    break
+            result["total_documents"] = len(all_docs)
+            result["by_domain"] = {
+                lv: {"documents_count": len(dom_docs.get(lv, set())), "chunks_count": cnt}
+                for lv, cnt in sorted(dom_chunks.items())
+            }
+            _CACHE["qdrant_domain_stats"] = result
+        finally:
+            client.close()
+    except Exception as exc:
+        logger.warning("Không thể thống kê Qdrant theo lĩnh vực: %s", exc)
+    return result
+
+
+def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
+    """Lấy danh sách văn bản pháp luật THẬT từ Qdrant `phap_luat` (nhóm theo `file_goc`, cache sau lần đầu)."""
+    if "qdrant_documents_list" not in _CACHE:
+        info = _probe_qdrant_status()
+        docs_map: dict[str, dict[str, Any]] = {}
+        if info["qdrant_connected"] and info["qdrant_mode"] == "server" and info["qdrant_url"]:
+            try:
+                import httpx  # type: ignore
+
+                headers = {"Content-Type": "application/json"}
+                api_key = os.getenv("QDRANT_API_KEY")
+                if api_key:
+                    headers["api-key"] = api_key
+                base = str(info["qdrant_url"]).rstrip("/")
+                offset = None
+                with httpx.Client(timeout=15.0) as hclient:
+                    while True:
+                        body: dict[str, Any] = {
+                            "limit": 1000,
+                            "with_payload": ["file_goc", "linh_vuc", "ten_van_ban", "so_hieu", "loai_van_ban", "ngay_ban_hanh", "noi_dung", "trich_dan"],
+                            "with_vector": False,
+                        }
+                        if offset is not None:
+                            body["offset"] = offset
+                        resp = hclient.post(f"{base}/collections/{info['qdrant_collection']}/points/scroll", json=body, headers=headers)
+                        resp.raise_for_status()
+                        data = (resp.json() or {}).get("result") or {}
+                        for p in data.get("points") or []:
+                            pl = p.get("payload") or {}
+                            fg = str(pl.get("file_goc") or "").strip()
+                            if not fg:
+                                continue
+                            if fg not in docs_map:
+                                docs_map[fg] = {
+                                    "file_goc": fg,
+                                    "linh_vuc": str(pl.get("linh_vuc") or "khac"),
+                                    "ten_van_ban": str(pl.get("ten_van_ban") or pl.get("so_hieu") or fg),
+                                    "so_hieu": str(pl.get("so_hieu") or ""),
+                                    "loai_van_ban": str(pl.get("loai_van_ban") or ""),
+                                    "ngay_ban_hanh": str(pl.get("ngay_ban_hanh") or ""),
+                                    "chunks_count": 0,
+                                    "sample_citation": str(pl.get("trich_dan") or ""),
+                                    "sample_content": str(pl.get("noi_dung") or "")[:900],
+                                }
+                            docs_map[fg]["chunks_count"] += 1
+                        offset = data.get("next_page_offset")
+                        if offset is None:
+                            break
+                _CACHE["qdrant_documents_list"] = sorted(
+                    docs_map.values(),
+                    key=lambda d: (d["linh_vuc"], d["ten_van_ban"].lower()),
+                )
+            except Exception as exc:
+                logger.warning("Không thể lấy danh sách văn bản từ Qdrant REST: %s", exc)
+                return []
+        elif info["qdrant_connected"]:
+            try:
+                from qdrant_client import QdrantClient  # type: ignore
+
+                root = _find_repo_root()
+                client = QdrantClient(path=str(root / "data" / "qdrant"))
+                try:
+                    offset = None
+                    while True:
+                        pts, offset = client.scroll(
+                            info["qdrant_collection"],
+                            limit=1000,
+                            offset=offset,
+                            with_payload=["file_goc", "linh_vuc", "ten_van_ban", "so_hieu", "loai_van_ban", "ngay_ban_hanh", "noi_dung", "trich_dan"],
+                            with_vectors=False,
+                        )
+                        for p in pts:
+                            pl = p.payload or {}
+                            fg = str(pl.get("file_goc") or "").strip()
+                            if not fg:
+                                continue
+                            if fg not in docs_map:
+                                docs_map[fg] = {
+                                    "file_goc": fg,
+                                    "linh_vuc": str(pl.get("linh_vuc") or "khac"),
+                                    "ten_van_ban": str(pl.get("ten_van_ban") or pl.get("so_hieu") or fg),
+                                    "so_hieu": str(pl.get("so_hieu") or ""),
+                                    "loai_van_ban": str(pl.get("loai_van_ban") or ""),
+                                    "ngay_ban_hanh": str(pl.get("ngay_ban_hanh") or ""),
+                                    "chunks_count": 0,
+                                    "sample_citation": str(pl.get("trich_dan") or ""),
+                                    "sample_content": str(pl.get("noi_dung") or "")[:900],
+                                }
+                            docs_map[fg]["chunks_count"] += 1
+                        if offset is None:
+                            break
+                    _CACHE["qdrant_documents_list"] = sorted(
+                        docs_map.values(),
+                        key=lambda d: (d["linh_vuc"], d["ten_van_ban"].lower()),
+                    )
+                finally:
+                    client.close()
+            except Exception as exc:
+                logger.warning("Không thể lấy danh sách văn bản từ Qdrant: %s", exc)
+                return []
+        else:
+            return []
+
+    items: list[dict[str, Any]] = _CACHE["qdrant_documents_list"]
+    if domain:
+        return [d for d in items if d["linh_vuc"] == domain]
+    return items
+
+
+def get_team_data_summary() -> dict[str, Any]:
+    """Thống kê dữ liệu thật đã kết nối từ cả 2 nhánh feature/rag (Hiền) và feature/agent (Ánh)."""
+    docs_dir = _resolve_rag_docs_dir()
+    hien_files = sorted(p.name for p in docs_dir.glob("*.txt")) if docs_dir.exists() else []
+    catalog = get_team_catalog()
+    seed = _load_agent_seed_chunks()
+    eval_qs = get_team_eval_questions()
+    hien_chunks = _load_hien_txt_chunks()
+    qdrant_stats = get_qdrant_domain_stats()
+
+    cat_by_domain: dict[str, int] = {}
+    for item in catalog:
+        d = str(item.get("domain") or "other")
+        cat_by_domain[d] = cat_by_domain.get(d, 0) + 1
+
+    eval_by_category: dict[str, int] = {}
+    for q in eval_qs:
+        c = str(q.get("category") or "Other")
+        eval_by_category[c] = eval_by_category.get(c, 0) + 1
+
+    return {
+        "connected": True,
+        "qdrant_corpus": qdrant_stats,
+        "rag_branch": {
+            "owner": "Nguyễn Thanh Hiền (feature/rag)",
+            "documents_count": qdrant_stats["total_documents"] or len(hien_files),
+            "parsed_article_chunks": qdrant_stats["total_chunks"] or len(hien_chunks),
+            "by_domain": qdrant_stats["by_domain"],
+            "bundled_txt_count": len(hien_files),
+            "files": hien_files,
+        },
+        "agent_branch": {
+            "owner": "Đặng Thị Ngọc Ánh (feature/agent)",
+            "catalog_documents_count": len(catalog),
+            "catalog_by_domain": cat_by_domain,
+            "seed_article_chunks": len(seed),
+            "eval_questions_count": len(eval_qs),
+            "eval_by_category": eval_by_category,
+        },
+    }
+
+
+def get_integration_status() -> dict[str, Any]:
+    """Báo cáo trạng thái kết nối thực tế giữa Backend (Hân) với RAG (Hiền), Agent (Ánh), Qdrant và LLM."""
+    rag_module = False
+    agent_module = False
+    llm_provider = "unavailable"
+    llm_configured = False
+    try:
+        import rag.truy_xuat  # type: ignore  # noqa: F401
+
+        rag_module = True
+    except Exception:
+        pass
+    try:
+        import agent.runner  # type: ignore  # noqa: F401
+        from agent.config import AgentConfig  # type: ignore
+
+        agent_module = True
+        cfg = AgentConfig.from_env()
+        resolved = cfg.resolve_provider()
+        llm_provider = resolved
+        llm_configured = resolved in {"gemini", "openai"}
+    except Exception:
+        pass
+
+    qdrant_info = _probe_qdrant_status()
+    emb_ok, emb_err = _probe_embedding_backend()
+    semantic_live = bool(qdrant_info["qdrant_connected"] and qdrant_info["qdrant_mode"] == "server" and emb_ok)
+    summary = get_team_data_summary()
+    return {
+        "rag_module_connected": rag_module or summary["rag_branch"]["documents_count"] > 0,
+        "agent_langgraph_connected": agent_module,
+        "qdrant_connected": qdrant_info["qdrant_connected"],
+        "qdrant_mode": qdrant_info["qdrant_mode"],
+        "qdrant_collection": qdrant_info["qdrant_collection"],
+        "qdrant_points": qdrant_info["qdrant_points"],
+        "qdrant_dim": qdrant_info["qdrant_dim"],
+        "qdrant_url": qdrant_info["qdrant_url"],
+        "qdrant_error": qdrant_info["qdrant_error"],
+        "embedding_model": qdrant_info["embedding_model"],
+        "embedding_ready": emb_ok,
+        "embedding_error": emb_err,
+        "llm_provider": llm_provider,
+        "llm_configured": llm_configured,
+        "retrieval_mode": "qdrant_semantic" if semantic_live else "real_corpus_lexical",
+        "real_rag_documents_count": summary["rag_branch"]["documents_count"],
+        "real_rag_article_chunks": summary["rag_branch"]["parsed_article_chunks"],
+        "real_agent_catalog_count": summary["agent_branch"]["catalog_documents_count"],
+        "real_agent_seed_chunks": summary["agent_branch"]["seed_article_chunks"],
+        "real_agent_eval_questions": summary["agent_branch"]["eval_questions_count"],
+    }

@@ -251,7 +251,11 @@ class QdrantRAGRetriever(BaseRetriever):
         provider = self.config.resolve_provider()
         api_key = self.config.resolve_api_key(provider)
         if provider == "gemini" and api_key:
-            model = self.config.embedding_model or "models/gemini-embedding-001"
+            raw_model = (self.config.embedding_model or "").strip()
+            if raw_model.startswith(("models/", "gemini-")):
+                model = raw_model if raw_model.startswith("models/") else f"models/{raw_model}"
+            else:
+                model = "models/gemini-embedding-001"
 
             def _gemini_embed(text: str) -> list[float]:
                 url = f"https://generativelanguage.googleapis.com/v1beta/{model}:embedContent"
