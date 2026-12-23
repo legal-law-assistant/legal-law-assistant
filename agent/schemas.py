@@ -247,6 +247,7 @@ class ClaimVerification(BaseModel):
     cited_refs: list[str] = Field(default_factory=list)
     supported: bool
     matched_chunk_id: str | None = None
+    matched_chunk_ids: list[str] = Field(default_factory=list)
     issue_type: IssueType = "NONE"
     reason: str = ""
 

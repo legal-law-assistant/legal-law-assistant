@@ -5,6 +5,8 @@ from __future__ import annotations
 from agent.config import AgentConfig
 from agent.llm import BaseLLMClient
 from agent.main import LegalAssistantAgent, answer_question
+from agent.retriever import BaseRetriever
+from agent.schemas import LegalDocumentChunk
 
 
 class _SelfCorrectingTestLLM(BaseLLMClient):
@@ -147,3 +149,98 @@ def test_backend_response_contract_compatibility():
         "validation_status",
     }
     assert first_cit["validation_status"] == "VALID"
+
+
+class _StaticRetirementRetriever(BaseRetriever):
+    def __init__(self, docs: list[LegalDocumentChunk]) -> None:
+        self._docs = docs
+
+    def retrieve(self, query: str, top_k: int = 5, filters=None) -> list[LegalDocumentChunk]:
+        return list(self._docs[:top_k])
+
+
+class _GeminiMarkdownRetirementLLM(BaseLLMClient):
+    def __init__(self) -> None:
+        self.system_prompts: list[str] = []
+        self.user_prompts: list[str] = []
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        if "phân rã câu hỏi" in system_prompt:
+            return "{}"
+        if "CITATION_VALIDATOR" in system_prompt:
+            return '{"is_valid": true, "reason": "Khớp nguồn.", "unsupported_claims": []}'
+
+        self.system_prompts.append(system_prompt)
+        self.user_prompts.append(user_prompt)
+        return (
+            "### Tuổi nghỉ hưu của lao động nữ năm 2026\n\n"
+            "Dựa trên các tài liệu được cung cấp, dưới đây là quy định chi tiết:\n\n"
+            "**1. Điều kiện lao động bình thường:**\n"
+            "- Theo Khoản 2 Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 2] và Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1], "
+            "tuổi nghỉ hưu của lao động nữ được điều chỉnh theo lộ trình đến đủ 60 tuổi vào năm 2035; "
+            "trong năm 2026, tuổi nghỉ hưu của lao động nữ là **57 tuổi** [Nguồn 1].\n\n"
+            "---\n"
+            "*Lưu ý: Thông tin trên chỉ mang tính tham khảo.*"
+        )
+
+
+def test_generate_answer_prompt_enforces_exact_source_tags_and_validates_gemini_markdown_retirement_answer():
+    docs = [
+        LegalDocumentChunk(
+            chunk_id="135_2020_nd_cp_d4_c1",
+            doc_code="",
+            document_name="Nghị định 135/2020/NĐ-CP",
+            document_number="135/2020/NĐ-CP",
+            domain="lao_dong",
+            article="Điều 4",
+            phan=0,
+            trich_dan="Điều 4 khoản 1-2, Nghị định 135/2020/NĐ-CP",
+            metadata={
+                "van_ban": "Nghị định 135/2020/NĐ-CP",
+                "ten_van_ban": "QUY ĐỊNH VỀ TUỔI NGHỈ HƯU",
+                "so_hieu": "135/2020/NĐ-CP",
+            },
+            content=(
+                "Tuổi nghỉ hưu của người lao động trong điều kiện lao động bình thường theo khoản 2 Điều 169 "
+                "của Bộ luật Lao động: cứ mỗi năm tăng thêm 04 tháng đối với lao động nữ cho đến khi đủ 60 tuổi "
+                "vào năm 2035. Năm 2026 | 57 tuổi."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="45_2019_qh14_d169",
+            doc_code="LD01",
+            document_name="Bộ luật 45/2019/QH14",
+            document_number="45/2019/QH14",
+            domain="lao_dong",
+            article="Điều 169",
+            phan=0,
+            trich_dan="Điều 169, Bộ luật 45/2019/QH14",
+            metadata={
+                "van_ban": "Bộ luật 45/2019/QH14",
+                "ten_van_ban": "LAO ĐỘNG Bộ luật Lao động số 45/2019/QH14 ngày 20 tháng 11 năm 2019",
+                "so_hieu": "45/2019/QH14",
+            },
+            content=(
+                "2. Tuổi nghỉ hưu của người lao động trong điều kiện lao động bình thường được điều chỉnh theo lộ trình "
+                "cho đến khi đủ 62 tuổi đối với lao động nam vào năm 2028 và đủ 60 tuổi đối với lao động nữ vào năm 2035."
+            ),
+        ),
+    ]
+    llm = _GeminiMarkdownRetirementLLM()
+    agent = LegalAssistantAgent(
+        config=AgentConfig(llm_provider="mock", max_retries=2, enable_amendment_expansion=False),
+        retriever=_StaticRetirementRetriever(docs),
+        llm=llm,
+    )
+    res = agent.ask("Tuổi nghỉ hưu của lao động nữ năm 2026?")
+
+    assert len(llm.system_prompts) == 1
+    sys_prompt = llm.system_prompts[0]
+    assert "[Nguồn i]" in sys_prompt
+    assert "không gộp kiểu `[Nguồn 1, 3]`" in sys_prompt
+    assert "nhắc chéo" in sys_prompt
+    assert "Tên: LAO ĐỘNG Bộ luật Lao động" in llm.user_prompts[0]
+
+    assert res.citation_status == "VALID"
+    assert res.retry_count == 0
+    assert {c.document_number for c in res.citations} == {"135/2020/NĐ-CP", "45/2019/QH14"}
