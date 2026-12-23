@@ -375,6 +375,129 @@ def _get_cached_agent() -> Any:
     return agent
 
 
+def _search_supabase_fts(
+    query: str,
+    top_k: int = 5,
+    domain: str | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Truy xuất miễn phí (không cần thẻ, không cần HF_TOKEN) trực tiếp từ Supabase PostgreSQL
+    `public.phap_luat_chunks` (6.632 chunks / 65 văn bản) bằng Full-Text Search, fallback ILIKE.
+    """
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    if not supa_url or not (query or "").strip():
+        return []
+
+    import psycopg2
+    from psycopg2.extras import RealDictCursor
+
+    tokens = sorted(_tokenize(query), key=len, reverse=True)[:5]
+    conn = psycopg2.connect(supa_url, connect_timeout=10)
+    try:
+        rows: list[dict[str, Any]] = []
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
+            fts_query = " | ".join(tokens) if tokens else query.strip()
+            if domain:
+                cur.execute(
+                    """
+                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                           chuong, phan, ten_phan, trich_dan, noi_dung,
+                           ts_rank(
+                             to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
+                             to_tsquery('simple', %s)
+                           ) AS score
+                    FROM public.phap_luat_chunks
+                    WHERE linh_vuc = %s
+                      AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
+                          @@ to_tsquery('simple', %s)
+                    ORDER BY score DESC
+                    LIMIT %s;
+                    """,
+                    (fts_query, domain, fts_query, int(top_k)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                           chuong, phan, ten_phan, trich_dan, noi_dung,
+                           ts_rank(
+                             to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
+                             to_tsquery('simple', %s)
+                           ) AS score
+                    FROM public.phap_luat_chunks
+                    WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
+                          @@ to_tsquery('simple', %s)
+                    ORDER BY score DESC
+                    LIMIT %s;
+                    """,
+                    (fts_query, fts_query, int(top_k)),
+                )
+            rows = [dict(r) for r in cur.fetchall()]
+
+            # 2) Fallback ILIKE nếu FTS trả 0 kết quả
+            if not rows and tokens:
+                like_pat = f"%{tokens[0]}%"
+                if domain:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                               loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                               chuong, phan, ten_phan, trich_dan, noi_dung, 0.25 AS score
+                        FROM public.phap_luat_chunks
+                        WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s)
+                        LIMIT %s;
+                        """,
+                        (domain, like_pat, like_pat, int(top_k)),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                               loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                               chuong, phan, ten_phan, trich_dan, noi_dung, 0.25 AS score
+                        FROM public.phap_luat_chunks
+                        WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s
+                        LIMIT %s;
+                        """,
+                        (like_pat, like_pat, int(top_k)),
+                    )
+                rows = [dict(r) for r in cur.fetchall()]
+
+        return [
+            {
+                "chunk_id": str(r.get("chunk_id") or f"supa_{i}"),
+                "doc_code": str(r.get("so_hieu") or r.get("file_goc") or ""),
+                "document_name": str(r.get("ten_van_ban") or r.get("trich_dan") or "Văn bản pháp luật"),
+                "document_number": r.get("so_hieu"),
+                "domain": str(r.get("linh_vuc") or domain or "tong_hop"),
+                "article": r.get("dieu"),
+                "clause": r.get("khoan"),
+                "point": r.get("diem"),
+                "topic": r.get("ten_phan"),
+                "source_file": r.get("file_goc"),
+                "content": re.sub(r"\s+", " ", str(r.get("noi_dung") or "")).strip(),
+                "score": float(r.get("score") or 0.0),
+                "metadata": {
+                    "trich_dan": r.get("trich_dan"),
+                    "ngay_ban_hanh": r.get("ngay_ban_hanh"),
+                    "chuong": r.get("chuong"),
+                    "phan": r.get("phan"),
+                    "ten_phan": r.get("ten_phan"),
+                    "loai_van_ban": r.get("loai_van_ban"),
+                    "file_goc": r.get("file_goc"),
+                    "source_branch": "supabase_fts",
+                },
+                "source_branch": "supabase_fts",
+            }
+            for i, r in enumerate(rows)
+        ]
+    finally:
+        conn.close()
+
+
 def retrieve_unified_real_evidence(
     query: str,
     top_k: int = 5,
@@ -382,15 +505,24 @@ def retrieve_unified_real_evidence(
     filters: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Truy xuất kết hợp dữ liệu thật từ CẢ HAI nhánh:
-    - Nguyễn Thanh Hiền (`feature/rag`: `rag.truy_xuat.tim_kiem` + 20 tệp văn bản `.txt`)
-    - Đặng Thị Ngọc Ánh (`feature/agent`: 63 đoạn điều luật cấu trúc từ 27 văn bản chuẩn)
+    Truy xuất kết hợp dữ liệu thật:
+    - Ưu tiên 1 (Cloud Free): Supabase PostgreSQL Full-Text Search (6.632 chunks / 65 VB, không cần HF_TOKEN).
+    - Ưu tiên 2 (Local): `rag.truy_xuat.tim_kiem` (Qdrant + BAAI/bge-m3).
+    - Fallback nội bộ: 63 seed chunks (`feature/agent`) + 20 tệp `.txt` (`feature/rag`).
     """
     effective_domain = domain
     if not effective_domain and filters:
         raw_dom = filters.get("domain")
         if raw_dom and raw_dom != "tong_hop":
             effective_domain = str(raw_dom)
+
+    if (os.getenv("SUPABASE_DB_URL") or "").strip():
+        try:
+            supa_hits = _search_supabase_fts(query, top_k=top_k, domain=effective_domain)
+            if supa_hits:
+                return supa_hits
+        except Exception as exc:
+            logger.warning("Supabase FTS truy xuất lỗi (%s) -> thử phương án dự phòng.", exc)
 
     root = _find_repo_root()
     cfg_path = root / "data" / "chunks" / "qdrant_cau_hinh.json"
@@ -536,10 +668,47 @@ def run_team_ask(question: str, conversation_id: str | None = None) -> dict[str,
     }
 
 
+def _embed_query_hf_api(query: str) -> list[float]:
+    """Tạo vector truy vấn BAAI/bge-m3 (1024-dim, L2-normalized) qua Hugging Face Inference API."""
+    token = (os.getenv("HF_TOKEN") or "").strip()
+    if not token:
+        raise RuntimeError("Thiếu biến môi trường HF_TOKEN để gọi Hugging Face Inference API cho BAAI/bge-m3.")
+    import math
+    import httpx
+
+    url = os.getenv(
+        "HF_EMBEDDING_URL",
+        "https://router.huggingface.co/hf-inference/models/BAAI/bge-m3/pipeline/feature-extraction",
+    ).strip()
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    with httpx.Client(timeout=20.0) as client:
+        resp = client.post(url, json={"inputs": query}, headers=headers)
+        resp.raise_for_status()
+        data = resp.json()
+    vec = data[0] if (isinstance(data, list) and data and isinstance(data[0], list)) else data
+    if not isinstance(vec, list) or len(vec) != 1024:
+        raise ValueError(f"HF Inference trả vector không hợp lệ: dim={len(vec) if isinstance(vec, list) else type(vec).__name__} (cần 1024)")
+    vec_f = [float(x) for x in vec]
+    norm = math.sqrt(sum(x * x for x in vec_f)) or 1.0
+    return [x / norm for x in vec_f]
+
+
 def get_qdrant_domain_stats() -> dict[str, Any]:
-    """Đếm trực tiếp số văn bản và chunks theo 4 lĩnh vực từ Qdrant collection `phap_luat` (cache sau lần đầu)."""
+    """Đếm trực tiếp số văn bản và chunks theo 4 lĩnh vực (ưu tiên Supabase pgvector, fallback Qdrant)."""
     if "qdrant_domain_stats" in _CACHE:
         return _CACHE["qdrant_domain_stats"]
+
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    if supa_url:
+        try:
+            from rag.pgvector_retriever import get_pgvector_stats  # type: ignore
+
+            pg_stats = get_pgvector_stats(supa_url)
+            if pg_stats.get("connected") and pg_stats.get("total_chunks", 0) > 0:
+                _CACHE["qdrant_domain_stats"] = pg_stats
+                return pg_stats
+        except Exception as exc:
+            logger.warning("Không thể thống kê Supabase pgvector: %s", exc)
 
     info = _probe_qdrant_status()
     result: dict[str, Any] = {
@@ -647,7 +816,41 @@ def get_qdrant_domain_stats() -> dict[str, Any]:
 
 
 def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
-    """Lấy danh sách văn bản pháp luật THẬT từ Qdrant `phap_luat` (nhóm theo `file_goc`, cache sau lần đầu)."""
+    """Lấy danh sách văn bản pháp luật THẬT (ưu tiên Supabase pgvector, fallback Qdrant)."""
+    if "qdrant_documents_list" not in _CACHE:
+        supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+        if supa_url:
+            try:
+                import psycopg2
+                from psycopg2.extras import RealDictCursor
+
+                conn = psycopg2.connect(supa_url, connect_timeout=10)
+                try:
+                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                        cur.execute(
+                            """
+                            SELECT file_goc, linh_vuc,
+                                   MAX(ten_van_ban) AS ten_van_ban,
+                                   MAX(so_hieu) AS so_hieu,
+                                   MAX(loai_van_ban) AS loai_van_ban,
+                                   MAX(ngay_ban_hanh) AS ngay_ban_hanh,
+                                   COUNT(*)::int AS chunks_count,
+                                   MIN(trich_dan) AS sample_citation,
+                                   LEFT(MIN(noi_dung), 900) AS sample_content
+                            FROM public.phap_luat_chunks
+                            WHERE file_goc <> ''
+                            GROUP BY file_goc, linh_vuc
+                            ORDER BY linh_vuc, LOWER(MAX(ten_van_ban));
+                            """
+                        )
+                        pg_docs = [dict(r) for r in cur.fetchall()]
+                    if pg_docs:
+                        _CACHE["qdrant_documents_list"] = pg_docs
+                finally:
+                    conn.close()
+            except Exception as exc:
+                logger.warning("Không thể lấy danh sách văn bản từ Supabase pgvector: %s", exc)
+
     if "qdrant_documents_list" not in _CACHE:
         info = _probe_qdrant_status()
         docs_map: dict[str, dict[str, Any]] = {}
