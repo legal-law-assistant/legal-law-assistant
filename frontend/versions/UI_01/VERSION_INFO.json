@@ -1,0 +1,38 @@
+{
+  "version": "UI_01",
+  "version_number": 1,
+  "max_versions": 23,
+  "immutable": true,
+  "is_baseline": true,
+  "created_at": "2026-12-07T16:49:00+07:00",
+  "git_branch": "feature/frontend",
+  "target_remote": "world3d (https://github.com/dlhchu98-sketch/legal-ai-world-3d.git)",
+  "title": "UI_01 — Phiên bản giao diện gốc (Baseline: Next.js App + LEGAL AI WORLD 3D)",
+  "description": "Ảnh chụp đầy đủ toàn bộ mã nguồn giao diện gốc không chỉnh sửa: Next.js frontend/src/ và trải nghiệm tương tác LEGAL AI WORLD 3D (5 khu vực, AI Guide 3D, 5 Video Cinema, Legal AI Application Mode, Presentation Mode, Fallback 2D và User/Admin Portal).",
+  "included_sources": {
+    "nextjs_app": "frontend/versions/UI_01/src/",
+    "world_3d_and_portals": "frontend/versions/UI_01/world-3d/"
+  },
+  "design_tokens": {
+    "primary_colors": ["#07142B", "#0F2544", "#1D4ED8", "#22D3EE", "#F59E0B", "#EEF5FF"],
+    "font_family": "Be Vietnam Pro, system-ui, sans-serif",
+    "style": "3D Isometric Futuristic Legal Campus + Soft Glassmorphism + Floating UI Panels"
+  },
+  "backend_api_bindings": [
+    "GET /api/status",
+    "GET /api/statistics",
+    "GET /api/legal-documents",
+    "GET /api/legal-documents/{id}/chunks",
+    "GET /api/questions",
+    "GET /api/questions/categories",
+    "POST /api/rag/search",
+    "POST /api/agent/analyze",
+    "GET /api/agent/status",
+    "POST /api/citations/validate",
+    "GET /api/citations/report",
+    "POST /api/chat",
+    "GET /api/history",
+    "DELETE /api/history/{id}"
+  ],
+  "protection_rule": "TUYỆT ĐỐI KHÔNG chỉnh sửa, ghi đè hoặc xóa thư mục UI_01 sau khi khởi tạo."
+}

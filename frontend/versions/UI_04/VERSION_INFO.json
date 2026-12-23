@@ -1,0 +1,16 @@
+{
+  "version": "UI_04",
+  "version_number": 4,
+  "parent_version": "UI_03",
+  "max_versions": 23,
+  "immutable": false,
+  "created_at": "2026-12-07T18:21:00+07:00",
+  "git_branch": "feature/frontend",
+  "target_remote": "world3d (https://github.com/dlhchu98-sketch/legal-ai-world-3d.git)",
+  "title": "UI_04 — Đọc trọn vẹn 100% nguyên văn 11 câu chuyện + Lời kết & Xóa Hân Đại học Thăng Long",
+  "changes_from_previous": [
+    "Xóa sạch mọi nhãn 'Hân (Sinh viên Thăng Long)' / 'Đại học Thăng Long', chuẩn hóa về 'Người dẫn chuyện' đúng theo kịch bản gốc.",
+    "Đưa trọn vẹn 100% nguyên văn từng câu, từng đoạn của cả 11 lĩnh vực pháp luật + toàn bộ Lời kết vào 5 chương Video 3D.",
+    "Nâng cấp cơ chế đọc thuyết minh theo từng câu nối tiếp (sentence-by-sentence SpeechSynthesis queue) và khóa chuyển cảnh (waitForSpeech): chỉ chuyển sang phân cảnh/chương tiếp theo SAU KHI đã đọc hết sạch 100% câu cuối cùng của phân cảnh hiện tại (kèm thời lượng đọc tự động theo số từ nếu tắt tiếng)."
+  ]
+}
