@@ -10,6 +10,7 @@ Kết hợp kiểm tra dựa trên luật (Rule-based verification) và kiểm t
 
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any, Sequence
 
@@ -24,6 +25,7 @@ from agent.schemas import (
     ValidationResult,
 )
 from agent.text_utils import (
+    _SOURCE_TAG_GROUP_RE,
     extract_article_refs,
     extract_citations_strings,
     extract_clause_refs,
@@ -34,6 +36,7 @@ from agent.text_utils import (
     extract_source_indices,
     normalize_vi,
     split_legal_sentences,
+    strip_markdown,
     tokenize_vi,
 )
 
@@ -81,7 +84,112 @@ def _is_refusal_answer(text: str) -> bool:
     return any(marker in norm for marker in _REFUSAL_MARKERS)
 
 
-def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
+_FRAMING_PHRASES = (
+    "duoi day la",
+    "sau day la",
+    "tren day la",
+    "dua tren cac tai lieu",
+    "dua vao cac tai lieu",
+    "can cu cac tai lieu",
+    "can cu vao cac tai lieu",
+    "can cu cac van ban",
+    "can cu vao cac van ban",
+    "theo cac tai lieu duoc cung cap",
+    "theo cac nguon duoc cung cap",
+    "tu cac nguon duoc cung cap",
+    "chi mang tinh tham khao",
+    "ve cau hoi",
+    "doi voi cau hoi",
+    "de tra loi cau hoi",
+    "tom lai",
+)
+
+_LEGAL_ASSERTION_MARKERS = (
+    "phat tien",
+    "bi phat",
+    "vo hieu",
+    "bi cam",
+    "tu giam",
+    "tich thu",
+    "phai tra",
+    "phai dong",
+    "duoc thuong",
+    "boi thuong",
+)
+
+_NUMERIC_UNIT_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:%|tuoi|thang|ngay|gio|phut|trieu|nghin|ty|dong|diem|km/h)\b"
+)
+_NUMERIC_UNIT_WITH_YEAR_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:%|tuoi|thang|ngay|gio|phut|nam|trieu|nghin|ty|dong|diem|km/h)\b"
+)
+_TABLE_SEPARATOR_RE = re.compile(r"^\|?[\s:-]+\|[\s|:-]*$")
+_HORIZONTAL_RULE_RE = re.compile(r"^[-*_]{3,}$")
+_ATX_HEADING_RE = re.compile(r"^#{1,6}\s+")
+_LEADING_BULLET_RE = re.compile(r"^[-*•]\s+")
+_LEADING_SECTION_NUM_RE = re.compile(r"^(?:\d+|[ivx]+)\.\s+", flags=re.IGNORECASE)
+_WRAPPED_BOLD_RE = re.compile(r"^(\*\*|__)(.+?)\1(?:\s*:)?$")
+_CLAUSE_SPLIT_RE = re.compile(
+    r"(?:;|(?<!\d),\s*(?!\d)|\s+(?:và|hoặc|cùng|đồng thời|kết hợp|đối chiếu với)\s+)",
+    flags=re.IGNORECASE,
+)
+_TITLE_NOISE_TAIL_RE = re.compile(
+    r"\s+(?:quy dinh|co hieu luc|ap dung|duoc|neu|cho biet|xac dinh|ban hanh|va\b|thi\b|la\b|co\b).*$"
+)
+
+
+@lru_cache(maxsize=1)
+def _get_catalog_titles_map() -> dict[str, str]:
+    """Ánh xạ so_hieu/doc_code/alias sang tên văn bản và tên file nguồn đã chuẩn hóa."""
+    mapping: dict[str, str] = {}
+    try:
+        from agent.corpus import load_legal_catalog_entries
+
+        catalog = load_legal_catalog_entries()
+    except Exception:
+        return mapping
+
+    for item in catalog:
+        parts = [
+            str(item.get("document_name") or ""),
+            str(item.get("ten_van_ban") or ""),
+            re.sub(r"[_.-]+", " ", str(item.get("source_file") or "")),
+        ]
+        combined = " ".join(p for p in parts if p).strip()
+        if not combined:
+            continue
+        keys = [
+            str(item.get("so_hieu") or ""),
+            str(item.get("document_number") or ""),
+            str(item.get("doc_code") or ""),
+            *(str(a) for a in (item.get("aliases") or [])),
+        ]
+        for key in keys:
+            key_norm = normalize_vi(key)
+            if not key_norm:
+                continue
+            existing = mapping.get(key_norm, "")
+            mapping[key_norm] = f"{existing} {combined}".strip() if existing else combined
+    return mapping
+
+
+def _is_generic_metadata(chunk: LegalDocumentChunk) -> bool:
+    return not chunk.document_number and normalize_vi(chunk.document_name) in (
+        "van ban phap luat",
+        "van ban phap luat chua ro ten",
+        "",
+    )
+
+
+def _chunk_doc_metadata_norm(chunk: LegalDocumentChunk) -> str:
+    meta = chunk.metadata or {}
+    catalog_map = _get_catalog_titles_map()
+    catalog_extra: list[str] = []
+    for key in (chunk.document_number, chunk.doc_code):
+        if key:
+            found = catalog_map.get(normalize_vi(key))
+            if found:
+                catalog_extra.append(found)
     return normalize_vi(
         " ".join(
             filter(
@@ -90,6 +198,28 @@ def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
                     chunk.doc_code,
                     chunk.document_name,
                     chunk.document_number,
+                    chunk.trich_dan,
+                    str(meta.get("van_ban") or ""),
+                    str(meta.get("ten_van_ban") or ""),
+                    *catalog_extra,
+                ],
+            )
+        )
+    )
+
+
+def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
+    meta = chunk.metadata or {}
+    return normalize_vi(
+        " ".join(
+            filter(
+                None,
+                [
+                    chunk.doc_code,
+                    chunk.document_name,
+                    chunk.document_number,
+                    chunk.trich_dan,
+                    str(meta.get("ten_van_ban") or ""),
                     chunk.article,
                     chunk.clause,
                     chunk.point,
@@ -101,16 +231,50 @@ def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
     )
 
 
-def _article_matches_chunk(article_ref: str, chunk: LegalDocumentChunk) -> bool:
+def _article_match_strength(article_ref: str, chunk: LegalDocumentChunk) -> int:
+    """2 = khớp metadata (article/trich_dan), 1 = chỉ nhắc trong nội dung, 0 = không khớp."""
     art_norm = normalize_vi(article_ref)
-    chunk_art = normalize_vi(chunk.article or "")
-    chunk_content = normalize_vi(chunk.content)
-    chunk_art_refs = {normalize_vi(a) for a in extract_article_refs(chunk.article or "")}
-    if art_norm in chunk_art_refs or art_norm in chunk_art:
-        return True
-    # Khớp biên giới số Điều (tránh "điều 6" khớp nhầm "điều 60")
     pattern = re.escape(art_norm) + r"(?!\d)"
-    return bool(re.search(pattern, chunk_art) or re.search(pattern, chunk_content))
+
+    chunk_art = normalize_vi(chunk.article or "")
+    chunk_trich = normalize_vi(chunk.trich_dan or "")
+    chunk_art_refs = {normalize_vi(a) for a in extract_article_refs(chunk.article or "")}
+    if (
+        art_norm in chunk_art_refs
+        or bool(re.search(pattern, chunk_art))
+        or bool(re.search(pattern, chunk_trich))
+    ):
+        return 2
+
+    chunk_content = normalize_vi(chunk.content)
+    if re.search(pattern, chunk_content):
+        return 1
+    return 0
+
+
+def _article_matches_chunk(article_ref: str, chunk: LegalDocumentChunk) -> bool:
+    return _article_match_strength(article_ref, chunk) > 0
+
+
+def _article_matches_chunk_strict(
+    article_ref: str,
+    chunk: LegalDocumentChunk,
+    all_chunks: Sequence[LegalDocumentChunk],
+) -> bool:
+    """Không gán nhầm Điều nhắc chéo trong nội dung khi có nguồn khác khớp chính xác metadata."""
+    strength = _article_match_strength(article_ref, chunk)
+    if strength == 2:
+        return True
+    if strength == 0:
+        return False
+    if chunk.article and len(all_chunks) > 1:
+        has_other_exact = any(
+            other is not chunk and _article_match_strength(article_ref, other) == 2
+            for other in all_chunks
+        )
+        if has_other_exact:
+            return False
+    return True
 
 
 def _phan_matches_claim(sentence: str, chunk: LegalDocumentChunk) -> bool:
@@ -127,6 +291,40 @@ def _phan_matches_claim(sentence: str, chunk: LegalDocumentChunk) -> bool:
     return True
 
 
+def _clean_doc_title_for_match(title: str) -> str:
+    cleaned = strip_markdown(title)
+    # Tách khỏi số hiệu, dấu phẩy/chấm phẩy hoặc đuôi mô tả mệnh đề không phải tên văn bản
+    norm = normalize_vi(cleaned)
+    norm = re.split(r"[,;]", norm, maxsplit=1)[0]
+    norm = re.sub(r"\b\d+/\d{4}/[a-z0-9-]+\b", " ", norm)
+    norm = _TITLE_NOISE_TAIL_RE.sub("", norm)
+    return re.sub(r"\s+", " ", norm).strip()
+
+
+def _single_doc_title_matches_chunk(title: str, chunk: LegalDocumentChunk) -> bool:
+    title_norm = _clean_doc_title_for_match(title) or normalize_vi(strip_markdown(title))
+    if not title_norm:
+        return True
+    haystack = _chunk_searchable_norm(chunk) if _is_generic_metadata(chunk) else _chunk_doc_metadata_norm(chunk)
+    if title_norm in haystack:
+        return True
+    title_tokens = [t for t in tokenize_vi(title_norm) if len(t) > 1]
+    if len(title_tokens) >= 2:
+        matched_count = sum(1 for t in title_tokens if re.search(r"\b" + re.escape(t) + r"\b", haystack))
+        if matched_count >= max(2, len(title_tokens) - (1 if len(title_tokens) >= 4 else 0)):
+            return True
+    return False
+
+
+def _single_doc_number_matches_chunk(doc_number: str, chunk: LegalDocumentChunk) -> bool:
+    num_norm = normalize_vi(doc_number)
+    chunk_num = normalize_vi(chunk.document_number or "")
+    if num_norm == chunk_num:
+        return True
+    haystack = _chunk_searchable_norm(chunk) if _is_generic_metadata(chunk) else _chunk_doc_metadata_norm(chunk)
+    return num_norm in haystack
+
+
 def _doc_matches_chunk(
     doc_codes: list[str],
     doc_numbers: list[str],
@@ -136,22 +334,112 @@ def _doc_matches_chunk(
     if doc_codes and chunk.doc_code not in doc_codes:
         return False
     if doc_numbers:
-        chunk_num = normalize_vi(chunk.document_number or "")
-        chunk_search = _chunk_searchable_norm(chunk)
-        if not any(normalize_vi(num) == chunk_num or normalize_vi(num) in chunk_search for num in doc_numbers):
+        if not any(_single_doc_number_matches_chunk(num, chunk) for num in doc_numbers):
             return False
     if doc_titles and not doc_codes and not doc_numbers:
-        chunk_name = normalize_vi(chunk.document_name)
-        chunk_search = _chunk_searchable_norm(chunk)
         for title in doc_titles:
-            title_norm = normalize_vi(title)
-            title_tokens = [t for t in tokenize_vi(title) if len(t) > 2]
-            if title_norm in chunk_name or title_norm in chunk_search:
-                continue
-            if len(title_tokens) >= 2 and sum(1 for t in title_tokens if t in chunk_name) >= max(2, len(title_tokens) - 1):
-                continue
-            return False
+            if not _single_doc_title_matches_chunk(title, chunk):
+                return False
     return True
+
+
+def _is_table_separator(raw_line: str) -> bool:
+    s = raw_line.strip()
+    return bool(s and "|" in s and _TABLE_SEPARATOR_RE.match(s))
+
+
+def _is_heading_or_reset_line(raw_line: str) -> bool:
+    s = raw_line.strip()
+    if not s:
+        return False
+    if _HORIZONTAL_RULE_RE.match(s) or _ATX_HEADING_RE.match(s):
+        return True
+    without_bullet = _LEADING_BULLET_RE.sub("", s).strip()
+    without_sec_num = _LEADING_SECTION_NUM_RE.sub("", without_bullet).strip()
+    plain = strip_markdown(without_sec_num)
+    if (
+        _WRAPPED_BOLD_RE.match(without_sec_num)
+        and not re.search(r"[.!?]$", plain)
+        and not extract_citations_strings(plain)
+        and not _NUMERIC_UNIT_WITH_YEAR_RE.search(normalize_vi(plain))
+    ):
+        return True
+    return False
+
+
+def _is_non_claim_line(raw_line: str) -> bool:
+    """Nhận diện tiêu đề Markdown, đường kẻ ngang, câu dẫn kết thúc ':' không phải claim."""
+    s = raw_line.strip()
+    if not s:
+        return True
+    if _HORIZONTAL_RULE_RE.match(s) or _is_table_separator(s) or _ATX_HEADING_RE.match(s):
+        return True
+    without_bullet = _LEADING_BULLET_RE.sub("", s).strip()
+    without_sec_num = _LEADING_SECTION_NUM_RE.sub("", without_bullet).strip()
+    plain = strip_markdown(without_sec_num)
+    if not plain:
+        return True
+    if (
+        _WRAPPED_BOLD_RE.match(without_sec_num)
+        and not re.search(r"[.!?]$", plain)
+        and not extract_citations_strings(plain)
+        and not _NUMERIC_UNIT_WITH_YEAR_RE.search(normalize_vi(plain))
+    ):
+        return True
+    if plain.endswith(":"):
+        return True
+    return False
+
+
+def _is_intro_or_disclaimer_sentence(sentence: str) -> bool:
+    """Loại bỏ câu mở đầu, chuyển tiếp hoặc lưu ý tham khảo thuần túy (không chứa khẳng định pháp lý)."""
+    plain = strip_markdown(sentence).strip()
+    if not plain:
+        return True
+    if extract_citations_strings(sentence):
+        return False
+    norm = normalize_vi(plain)
+    norm_no_years = re.sub(r"\b20\d{2}\b", " ", norm)
+    if _NUMERIC_UNIT_RE.search(norm_no_years):
+        return False
+    if any(marker in norm for marker in _LEGAL_ASSERTION_MARKERS):
+        return False
+    return any(phrase in norm for phrase in _FRAMING_PHRASES)
+
+
+def _extract_local_source_bindings(sentence: str) -> list[tuple[int, str]]:
+    """Tìm các cặp (source_index, clause_span) trong câu tổng hợp có nhiều thẻ [Nguồn k]."""
+    matches = list(_SOURCE_TAG_GROUP_RE.finditer(sentence))
+    if len(matches) < 2:
+        return []
+
+    bindings: list[tuple[int, str]] = []
+    prev_end = 0
+    for i, m in enumerate(matches):
+        nums = [int(n) for n in re.findall(r"\d+", m.group(0))]
+        between = sentence[prev_end : m.start()]
+        next_is_adjacent = (
+            i + 1 < len(matches) and sentence[m.end() : matches[i + 1].start()].strip() == ""
+        )
+        prev_end = m.end()
+
+        # Bỏ qua thẻ gộp [Nguồn 1, 3] hoặc cụm liền kề [Nguồn 1] [Nguồn 3]
+        if len(nums) != 1 or not between.strip() or next_is_adjacent:
+            continue
+
+        parts = _CLAUSE_SPLIT_RE.split(between.strip())
+        local_span = (parts[-1] if parts else between).strip(" ,;:-")
+        if not local_span:
+            continue
+        has_ref = bool(
+            extract_article_refs(local_span)
+            or extract_doc_codes(local_span)
+            or extract_doc_numbers(local_span)
+            or extract_doc_title_mentions(local_span)
+        )
+        if has_ref:
+            bindings.append((nums[0], local_span))
+    return bindings
 
 
 def _extract_numeric_claims(sentence: str) -> set[str]:
@@ -255,10 +543,15 @@ class CitationValidator:
 
         all_doc_codes = extract_doc_codes(gen_text)
         retrieved_codes = {ch.doc_code for ch in chunks if ch.doc_code}
+        retrieved_meta = [_chunk_doc_metadata_norm(ch) for ch in chunks]
         retrieved_searchable = [_chunk_searchable_norm(ch) for ch in chunks]
         for code in all_doc_codes:
             code_norm = f"[{code.lower()}]"
-            if code not in retrieved_codes and not any(code_norm in text for text in retrieved_searchable):
+            if code not in retrieved_codes and not any(
+                code_norm in text
+                for ch, text in zip(chunks, retrieved_searchable)
+                if _is_generic_metadata(ch)
+            ):
                 invalid_citations.append(f"[{code}] (không nằm trong các nguồn đã truy xuất)")
 
         all_doc_numbers = extract_doc_numbers(gen_text)
@@ -267,33 +560,94 @@ class CitationValidator:
             if not any(num_norm in text for text in retrieved_searchable):
                 invalid_citations.append(f"Số hiệu {num} (không có trong nguồn đã truy xuất)")
 
-        # 2. Đối chiếu từng câu khẳng định pháp lý (claim-by-claim), giữ ngữ cảnh trích dẫn trong cùng gạch đầu dòng / mục con
-        raw_lines = [line.strip() for line in gen_text.splitlines() if line.strip()]
-        bullet_blocks: list[str] = []
-        for raw_line in raw_lines:
-            is_new_bullet = bool(re.match(r"^[-*•]\s+", raw_line))
-            is_sub_item = bool(re.match(r"^(?:\d+\.|[a-zđ]\))\s+", raw_line, flags=re.IGNORECASE))
-            if is_sub_item and bullet_blocks and not is_new_bullet:
-                bullet_blocks[-1] = f"{bullet_blocks[-1]} {raw_line}"
-            else:
-                bullet_blocks.append(raw_line)
-
+        # 2. Đối chiếu từng câu khẳng định pháp lý (claim-by-claim), bỏ qua tiêu đề Markdown/câu dẫn
+        raw_lines = gen_text.splitlines()
         sentence_items: list[tuple[str, str]] = []
-        for block in bullet_blocks:
-            clean_block = re.sub(r"^[-*•]\s+", "", block).strip()
+        active_lead_refs = ""
+        bullet_blocks: list[tuple[str, str]] = []  # (block_text, lead_refs)
+
+        for idx_line, raw_line in enumerate(raw_lines):
+            stripped = raw_line.strip()
+            if not stripped:
+                continue
+
+            if _is_heading_or_reset_line(stripped):
+                active_lead_refs = ""
+                continue
+
+            # Bỏ qua dòng tiêu đề bảng Markdown đứng ngay trước dòng phân cách |---|
+            if "|" in stripped:
+                next_nonempty = next(
+                    (ln.strip() for ln in raw_lines[idx_line + 1 :] if ln.strip()),
+                    "",
+                )
+                if _is_table_separator(next_nonempty):
+                    continue
+            if _is_table_separator(stripped):
+                continue
+
+            if _is_non_claim_line(stripped):
+                lead_cits = extract_citations_strings(stripped)
+                if lead_cits and any(
+                    r.startswith("[Nguồn") or r.startswith("Điều") or "/" in r for r in lead_cits
+                ):
+                    active_lead_refs = " ".join(lead_cits)
+                continue
+
+            is_new_bullet = bool(_LEADING_BULLET_RE.match(stripped))
+            is_table_row = stripped.startswith("|") and stripped.endswith("|")
+            is_lettered_sub = bool(re.match(r"^[a-zđ]\)\s+", stripped, flags=re.IGNORECASE))
+
+            if (
+                is_lettered_sub
+                and bullet_blocks
+                and not is_new_bullet
+                and not extract_source_indices(stripped)
+            ):
+                prev_text, prev_lead = bullet_blocks[-1]
+                bullet_blocks[-1] = (f"{prev_text} {stripped}", prev_lead)
+            else:
+                lead_for_block = active_lead_refs if (is_new_bullet or is_table_row) else ""
+                bullet_blocks.append((stripped, lead_for_block))
+
+        for block_text, block_lead_refs in bullet_blocks:
+            clean_block = _LEADING_BULLET_RE.sub("", block_text).strip()
+            if clean_block.startswith("|") and clean_block.endswith("|"):
+                clean_block = " ".join(
+                    cell.strip() for cell in clean_block.strip("|").split("|") if cell.strip()
+                )
+            clean_block = re.sub(r"^\d+\.\s+", "", clean_block).strip()
             if not clean_block:
                 continue
-            norm_block = normalize_vi(clean_block)
-            if norm_block.endswith(":") and len(clean_block.split()) <= 12:
-                continue
+
             parts = split_legal_sentences(clean_block) or [clean_block]
-            # Nếu câu đầu trong cùng gạch đầu dòng có trích dẫn nguồn, các câu tiếp theo cùng dòng có thể kế thừa nguồn đó nếu không tự trích nguồn khác
-            lead_refs = extract_citations_strings(parts[0])
-            lead_prefix = ""
-            if lead_refs and any(r.startswith("[Nguồn") or r.startswith("Điều") for r in lead_refs):
-                lead_prefix = " ".join(lead_refs)
-            for p_idx, part in enumerate(parts):
-                inherited = lead_prefix if (p_idx > 0 and not extract_citations_strings(part)) else ""
+            # Chỉ kế thừa thẻ nguồn/tiêu đề trích dẫn (trước dấu ':') trong cùng gạch đầu dòng,
+            # tránh kéo các Điều luật nhắc chéo trong nội dung trích nguyên văn sang câu sau.
+            header_slice = parts[0].split(":", 1)[0] if ":" in parts[0] else ""
+            header_cits = extract_citations_strings(header_slice) if header_slice else []
+            block_cits = extract_citations_strings(clean_block)
+            sibling_refs = ""
+            if header_cits and any(
+                r.startswith("[Nguồn") or r.startswith("Điều") or "/" in r for r in header_cits
+            ):
+                sibling_refs = " ".join(header_cits)
+            else:
+                tag_only_cits = [
+                    r for r in block_cits if r.startswith("[Nguồn") or re.match(r"^\[[A-Z]{2}\d{2}\]$", r)
+                ]
+                if tag_only_cits:
+                    sibling_refs = " ".join(tag_only_cits)
+                elif block_cits and any(
+                    r.startswith("Điều") or "/" in r for r in block_cits
+                ):
+                    sibling_refs = " ".join(block_cits)
+            fallback_refs = sibling_refs or block_lead_refs
+
+            for part in parts:
+                if _is_intro_or_disclaimer_sentence(part):
+                    continue
+                part_cits = extract_citations_strings(part)
+                inherited = fallback_refs if not part_cits else ""
                 sentence_items.append((part, inherited))
 
         if not sentence_items:
@@ -389,7 +743,7 @@ class CitationValidator:
         chunks: list[LegalDocumentChunk],
         inherited_refs: str = "",
     ) -> ClaimVerification:
-        """Đối chiếu một câu khẳng định với các đoạn tài liệu đã truy xuất."""
+        """Đối chiếu một câu khẳng định với các đoạn tài liệu đã truy xuất (đơn hoặc đa văn bản)."""
         ref_source = f"{sentence} {inherited_refs}".strip() if inherited_refs else sentence
         cited_refs = extract_citations_strings(ref_source)
         src_indices = extract_source_indices(ref_source)
@@ -398,16 +752,39 @@ class CitationValidator:
         doc_numbers = extract_doc_numbers(ref_source)
         doc_titles = extract_doc_title_mentions(sentence)
 
-        # Câu tổng hợp liên văn bản ở cuối (nếu chỉ tổng kết tên các nguồn hợp lệ đã trích)
-        norm_sentence = normalize_vi(sentence)
-        if norm_sentence.startswith("tong hop lien van ban:") and (doc_codes or doc_titles):
-            all_codes_ok = all(any(ch.doc_code == c for ch in chunks) for c in doc_codes)
-            if all_codes_ok:
+        # Câu tổng hợp liên văn bản ở cuối (kiểm tra tất cả doc_codes, doc_numbers, src_indices)
+        norm_sentence = normalize_vi(strip_markdown(sentence))
+        if norm_sentence.startswith("tong hop lien van ban:") and (
+            doc_codes or doc_numbers or src_indices or doc_titles
+        ):
+            matched_ids: list[str] = []
+            codes_ok = all(any(ch.doc_code == c for ch in chunks) for c in doc_codes)
+            nums_ok = all(
+                any(_single_doc_number_matches_chunk(n, ch) for ch in chunks) for n in doc_numbers
+            )
+            indices_ok = all(1 <= idx <= len(chunks) for idx in src_indices)
+            if codes_ok and nums_ok and indices_ok:
+                for ch in chunks:
+                    if (
+                        (ch.doc_code and ch.doc_code in doc_codes)
+                        or any(_single_doc_number_matches_chunk(n, ch) for n in doc_numbers)
+                    ):
+                        if ch.chunk_id not in matched_ids:
+                            matched_ids.append(ch.chunk_id)
+                for idx in src_indices:
+                    cid = chunks[idx - 1].chunk_id
+                    if cid not in matched_ids:
+                        matched_ids.append(cid)
+                if not matched_ids and doc_titles:
+                    for ch in chunks:
+                        if any(_single_doc_title_matches_chunk(t, ch) for t in doc_titles):
+                            matched_ids.append(ch.chunk_id)
                 return ClaimVerification(
                     claim=sentence,
                     cited_refs=cited_refs,
                     supported=True,
-                    matched_chunk_id=chunks[0].chunk_id,
+                    matched_chunk_id=matched_ids[0] if matched_ids else chunks[0].chunk_id,
+                    matched_chunk_ids=matched_ids,
                     issue_type="NONE",
                     reason="Tổng hợp liên văn bản khớp các nguồn đã truy xuất.",
                 )
@@ -438,14 +815,193 @@ class CitationValidator:
         else:
             candidate_chunks = list(chunks)
 
-        # Lọc các chunk thỏa mãn đồng thời Điều luật, Văn bản (so_hieu) và Phần (phan)
+        # Kiểm tra cặp cục bộ (vd: "Điều 169 Bộ luật Lao động [Nguồn 1]") để chặn gán chéo nguồn
+        local_bindings = _extract_local_source_bindings(sentence)
+        for src_idx, span in local_bindings:
+            if src_idx < 1 or src_idx > len(chunks):
+                return ClaimVerification(
+                    claim=sentence,
+                    cited_refs=cited_refs,
+                    supported=False,
+                    issue_type="OUT_OF_RANGE_SOURCE",
+                    reason=f"Chỉ số [Nguồn {src_idx}] không tồn tại trong {len(chunks)} nguồn truy xuất.",
+                )
+            bound_chunk = chunks[src_idx - 1]
+            span_arts = extract_article_refs(span)
+            span_codes = extract_doc_codes(span)
+            span_nums = extract_doc_numbers(span)
+            span_titles = extract_doc_title_mentions(span)
+
+            arts_ok = all(
+                _article_matches_chunk_strict(art, bound_chunk, chunks) for art in span_arts
+            ) if span_arts else True
+            doc_ok = _doc_matches_chunk(span_codes, span_nums, span_titles, bound_chunk)
+            phan_ok = _phan_matches_claim(span, bound_chunk)
+            if not (arts_ok and doc_ok and phan_ok):
+                return ClaimVerification(
+                    claim=sentence,
+                    cited_refs=cited_refs,
+                    supported=False,
+                    matched_chunk_id=bound_chunk.chunk_id,
+                    matched_chunk_ids=[bound_chunk.chunk_id],
+                    issue_type="WRONG_ARTICLE_OR_LAW",
+                    reason=(
+                        f"Nguồn [Nguồn {src_idx}] ({bound_chunk.document_name} {bound_chunk.article or ''}) "
+                        f"không khớp với tham chiếu '{span[:60]}'."
+                    ),
+                )
+
+        # Xác định luồng kiểm tra đơn nguồn hay tổng hợp đa nguồn
+        is_multi_source = len(src_indices) >= 2 or (
+            not src_indices
+            and (
+                len(art_refs) >= 2
+                or len(doc_codes) >= 2
+                or len(doc_numbers) >= 2
+                or len(doc_titles) >= 2
+            )
+        )
+
         matched_chunks: list[LegalDocumentChunk] = []
-        for ch in candidate_chunks:
-            articles_ok = all(_article_matches_chunk(art, ch) for art in art_refs) if art_refs else True
-            doc_ok = _doc_matches_chunk(doc_codes, doc_numbers, doc_titles, ch)
-            phan_ok = _phan_matches_claim(sentence, ch)
-            if articles_ok and doc_ok and phan_ok:
-                matched_chunks.append(ch)
+        if is_multi_source:
+            # Mọi Điều luật, mã, số hiệu và tên văn bản trích dẫn phải được ít nhất 1 nguồn ứng viên hỗ trợ
+            uncovered_arts = [
+                art
+                for art in art_refs
+                if not any(_article_matches_chunk_strict(art, ch, chunks) for ch in candidate_chunks)
+            ]
+            uncovered_codes = [
+                code for code in doc_codes if not any(ch.doc_code == code for ch in candidate_chunks)
+            ]
+            uncovered_nums = [
+                num
+                for num in doc_numbers
+                if not any(_single_doc_number_matches_chunk(num, ch) for ch in candidate_chunks)
+            ]
+            uncovered_titles = [
+                title
+                for title in doc_titles
+                if not any(_single_doc_title_matches_chunk(title, ch) for ch in candidate_chunks)
+            ]
+
+            if uncovered_arts or uncovered_codes or uncovered_nums or uncovered_titles:
+                any_exists_elsewhere = (
+                    any(_article_matches_chunk(art, ch) for art in uncovered_arts for ch in chunks)
+                    or any(ch.doc_code in uncovered_codes for ch in chunks)
+                    or any(
+                        _single_doc_number_matches_chunk(num, ch) for num in uncovered_nums for ch in chunks
+                    )
+                    or any(
+                        _single_doc_title_matches_chunk(t, ch) for t in uncovered_titles for ch in chunks
+                    )
+                )
+                missing_desc = ", ".join(
+                    uncovered_arts + uncovered_codes + uncovered_nums + uncovered_titles
+                )
+                if any_exists_elsewhere:
+                    return ClaimVerification(
+                        claim=sentence,
+                        cited_refs=cited_refs,
+                        supported=False,
+                        issue_type="WRONG_ARTICLE_OR_LAW",
+                        reason=f"Một số tham chiếu ({missing_desc}) không khớp với các nguồn đã gắn trong câu.",
+                    )
+                return ClaimVerification(
+                    claim=sentence,
+                    cited_refs=cited_refs,
+                    supported=False,
+                    issue_type="FABRICATED_CITATION",
+                    reason=f"Trích dẫn ({missing_desc}) không tồn tại trong kết quả truy xuất.",
+                )
+
+            has_explicit_named_refs = bool(art_refs or doc_codes or doc_numbers or doc_titles)
+            claim_tokens_rank = set(tokenize_vi(sentence))
+            scored_matches: list[tuple[tuple[int, int, float], LegalDocumentChunk]] = []
+            for ch in candidate_chunks:
+                if not _phan_matches_claim(sentence, ch):
+                    continue
+                exact_art_hits = sum(1 for art in art_refs if _article_match_strength(art, ch) == 2)
+                body_art_hits = sum(
+                    1 for art in art_refs if _article_matches_chunk_strict(art, ch, chunks)
+                )
+                doc_meta_hits = (
+                    (1 if ch.doc_code and ch.doc_code in doc_codes else 0)
+                    + sum(1 for num in doc_numbers if _single_doc_number_matches_chunk(num, ch))
+                    + sum(1 for t in doc_titles if _single_doc_title_matches_chunk(t, ch))
+                )
+                if has_explicit_named_refs and exact_art_hits == 0 and body_art_hits == 0 and doc_meta_hits == 0:
+                    continue
+                ch_tokens = set(tokenize_vi(_chunk_searchable_norm(ch)))
+                overlap_ratio = len(claim_tokens_rank & ch_tokens) / max(len(claim_tokens_rank), 1)
+                scored_matches.append(((exact_art_hits, doc_meta_hits + body_art_hits, overlap_ratio), ch))
+
+            scored_matches.sort(key=lambda pair: pair[0], reverse=True)
+            matched_chunks = [ch for _, ch in scored_matches]
+        else:
+            # Nếu câu có cấu trúc "Theo Điều X, Văn bản Y [Nguồn k]: <nội dung trích dẫn nguyên văn>",
+            # ưu tiên đối chiếu chặt phần đầu trích dẫn trước dấu ':' để không báo lỗi sai do
+            # Điều luật nhắc chéo hợp lệ nằm bên trong nguyên văn của [Nguồn k].
+            single_src_header_arts: list[str] | None = None
+            single_src_header_codes: list[str] | None = None
+            single_src_header_nums: list[str] | None = None
+            single_src_header_titles: list[str] | None = None
+            if len(src_indices) == 1 and ":" in sentence:
+                lead_header, quoted_body = sentence.split(":", 1)
+                h_src = extract_source_indices(lead_header)
+                h_arts = extract_article_refs(lead_header)
+                h_codes = extract_doc_codes(lead_header)
+                h_nums = extract_doc_numbers(lead_header)
+                h_titles = extract_doc_title_mentions(lead_header)
+                if h_src == src_indices and (h_arts or h_codes or h_nums or h_titles):
+                    bound_ch = candidate_chunks[0]
+                    quoted_body_norm = normalize_vi(quoted_body)
+                    body_arts_in_chunk = all(
+                        _article_matches_chunk_strict(art, bound_ch, chunks)
+                        or (
+                            re.search(re.escape(normalize_vi(art)) + r"(?!\d)", quoted_body_norm)
+                            and _article_match_strength(art, bound_ch) >= 1
+                        )
+                        for art in extract_article_refs(quoted_body)
+                    )
+                    if body_arts_in_chunk:
+                        single_src_header_arts = h_arts
+                        single_src_header_codes = h_codes
+                        single_src_header_nums = h_nums
+                        single_src_header_titles = h_titles
+            elif len(src_indices) == 1 and inherited_refs and not extract_source_indices(sentence):
+                # Câu tiếp nối trong cùng gạch đầu dòng trích nguyên văn từ 1 nguồn [Nguồn k]:
+                # đối chiếu chặt thẻ kế thừa từ header, còn số hiệu/tên văn bản nhắc trong thân câu
+                # hợp lệ nếu thực sự xuất hiện trong nội dung của chính [Nguồn k].
+                bound_ch = candidate_chunks[0]
+                bound_search = _chunk_searchable_norm(bound_ch)
+                own_nums = extract_doc_numbers(sentence)
+                own_titles = extract_doc_title_mentions(sentence)
+                nums_in_body = all(normalize_vi(n) in bound_search for n in own_nums)
+                titles_in_body = all(
+                    (_clean_doc_title_for_match(t) or normalize_vi(t)) in bound_search
+                    for t in own_titles
+                )
+                if nums_in_body and titles_in_body:
+                    single_src_header_arts = extract_article_refs(inherited_refs)
+                    single_src_header_codes = extract_doc_codes(inherited_refs)
+                    single_src_header_nums = extract_doc_numbers(inherited_refs)
+                    single_src_header_titles = extract_doc_title_mentions(inherited_refs)
+
+            check_arts = single_src_header_arts if single_src_header_arts is not None else art_refs
+            check_codes = single_src_header_codes if single_src_header_codes is not None else doc_codes
+            check_nums = single_src_header_nums if single_src_header_nums is not None else doc_numbers
+            check_titles = single_src_header_titles if single_src_header_titles is not None else doc_titles
+
+            for ch in candidate_chunks:
+                articles_ok = (
+                    all(_article_matches_chunk_strict(art, ch, chunks) for art in check_arts)
+                    if check_arts
+                    else True
+                )
+                doc_ok = _doc_matches_chunk(check_codes, check_nums, check_titles, ch)
+                phan_ok = _phan_matches_claim(sentence, ch)
+                if articles_ok and doc_ok and phan_ok:
+                    matched_chunks.append(ch)
 
         if not matched_chunks:
             # Phân biệt bịa đặt vs gán nhầm văn bản
@@ -455,7 +1011,23 @@ class CitationValidator:
             any_doc_exists = any(
                 _doc_matches_chunk(doc_codes, doc_numbers, doc_titles, ch) for ch in chunks
             )
-            if any_art_exists and not any_doc_exists or (any_art_exists and any_doc_exists):
+            if any_art_exists or any_doc_exists:
+                if any_art_exists and (doc_codes or doc_numbers or doc_titles or src_indices):
+                    return ClaimVerification(
+                        claim=sentence,
+                        cited_refs=cited_refs,
+                        supported=False,
+                        issue_type="WRONG_ARTICLE_OR_LAW",
+                        reason="Điều luật và tên/số hiệu văn bản trong trích dẫn không khớp nhau trong nguồn.",
+                    )
+                if any_doc_exists and not any_art_exists and art_refs:
+                    return ClaimVerification(
+                        claim=sentence,
+                        cited_refs=cited_refs,
+                        supported=False,
+                        issue_type="FABRICATED_CITATION",
+                        reason="Trích dẫn Điều luật không có trong kết quả truy xuất.",
+                    )
                 return ClaimVerification(
                     claim=sentence,
                     cited_refs=cited_refs,
@@ -471,9 +1043,55 @@ class CitationValidator:
                 reason="Trích dẫn Điều luật hoặc văn bản không có trong kết quả truy xuất.",
             )
 
-        # Kiểm tra đối chiếu nội dung & con số pháp lý (nếu nguồn có trích dẫn)
+        # Kiểm tra đối chiếu nội dung & con số pháp lý
         claim_tokens = set(tokenize_vi(sentence))
         claim_nums = _extract_numeric_claims(sentence)
+        matched_ids = [ch.chunk_id for ch in matched_chunks]
+
+        if is_multi_source and len(matched_chunks) >= 2:
+            union_text_norm = " ".join(_chunk_searchable_norm(ch) for ch in matched_chunks)
+            union_tokens = set(tokenize_vi(union_text_norm))
+            overlap_ratio = len(claim_tokens & union_tokens) / max(len(claim_tokens), 1)
+
+            missing_nums: list[str] = []
+            for num in claim_nums:
+                num_bare = num.split()[0].replace(",", ".")
+                if num not in union_text_norm and num_bare not in union_text_norm.replace(",", "."):
+                    missing_nums.append(num)
+
+            if missing_nums and overlap_ratio < 0.7:
+                return ClaimVerification(
+                    claim=sentence,
+                    cited_refs=cited_refs,
+                    supported=False,
+                    matched_chunk_id=matched_chunks[0].chunk_id,
+                    matched_chunk_ids=matched_ids,
+                    issue_type="MISATTRIBUTED_QUOTE",
+                    reason=(
+                        f"Thông số '{', '.join(missing_nums)}' không xuất hiện trong các nguồn đã trích dẫn."
+                    ),
+                )
+
+            if overlap_ratio < 0.12 and len(claim_tokens) >= 6:
+                return ClaimVerification(
+                    claim=sentence,
+                    cited_refs=cited_refs,
+                    supported=False,
+                    matched_chunk_id=matched_chunks[0].chunk_id,
+                    matched_chunk_ids=matched_ids,
+                    issue_type="UNSUPPORTED_CLAIM",
+                    reason="Nội dung khẳng định không khớp ngữ nghĩa với các đoạn văn bản được trích dẫn.",
+                )
+
+            return ClaimVerification(
+                claim=sentence,
+                cited_refs=cited_refs,
+                supported=True,
+                matched_chunk_id=matched_chunks[0].chunk_id,
+                matched_chunk_ids=matched_ids,
+                issue_type="NONE",
+                reason="Khớp tổng hợp nhiều nguồn trích dẫn.",
+            )
 
         best_chunk = matched_chunks[0]
         best_overlap = 0.0
@@ -486,7 +1104,7 @@ class CitationValidator:
             overlap_ratio = overlap_count / max(len(claim_tokens), 1)
 
             # Kiểm tra mọi số liệu pháp lý quan trọng (vd 85%, 45 ngày) nếu xuất hiện trong câu trả lời
-            missing_nums: list[str] = []
+            missing_nums = []
             for num in claim_nums:
                 num_bare = num.split()[0].replace(",", ".")
                 if num not in ch_text_norm and num_bare not in ch_text_norm.replace(",", "."):
@@ -508,6 +1126,7 @@ class CitationValidator:
                 cited_refs=cited_refs,
                 supported=False,
                 matched_chunk_id=best_chunk.chunk_id,
+                matched_chunk_ids=[best_chunk.chunk_id],
                 issue_type="MISATTRIBUTED_QUOTE",
                 reason=num_mismatch_reason,
             )
@@ -518,6 +1137,7 @@ class CitationValidator:
                 cited_refs=cited_refs,
                 supported=False,
                 matched_chunk_id=best_chunk.chunk_id,
+                matched_chunk_ids=[best_chunk.chunk_id],
                 issue_type="UNSUPPORTED_CLAIM",
                 reason="Nội dung khẳng định không khớp ngữ nghĩa với đoạn văn bản được trích dẫn.",
             )
@@ -527,6 +1147,7 @@ class CitationValidator:
             cited_refs=cited_refs,
             supported=True,
             matched_chunk_id=best_chunk.chunk_id,
+            matched_chunk_ids=[best_chunk.chunk_id],
             issue_type="NONE",
             reason="Khớp nguồn trích dẫn.",
         )
@@ -614,6 +1235,8 @@ class CitationValidator:
         point_refs = extract_point_refs(generation)
 
         selected_chunks: list[tuple[int, LegalDocumentChunk]] = []
+        chunk_idx_by_id = {ch.chunk_id: idx for idx, ch in enumerate(chunks, start=1)}
+
         if src_indices:
             for idx in src_indices:
                 if 1 <= idx <= len(chunks):
@@ -621,15 +1244,34 @@ class CitationValidator:
                     if all(existing_idx != idx for existing_idx, _ in selected_chunks):
                         selected_chunks.append((idx, ch))
 
+        # Bổ sung các chunk đã được xác minh qua claim_verifications (hỗ trợ trích dẫn không có [Nguồn X])
+        for v in validation_result.claim_verifications:
+            if not v.supported:
+                continue
+            verified_ids = list(v.matched_chunk_ids or [])
+            if v.matched_chunk_id and v.matched_chunk_id not in verified_ids:
+                verified_ids.insert(0, v.matched_chunk_id)
+            for cid in verified_ids:
+                idx = chunk_idx_by_id.get(cid)
+                if idx is not None and all(existing_idx != idx for existing_idx, _ in selected_chunks):
+                    selected_chunks.append((idx, chunks[idx - 1]))
+
         if not selected_chunks and art_refs:
             for idx, ch in enumerate(chunks, start=1):
-                if any(_article_matches_chunk(art, ch) for art in art_refs):
+                if any(_article_match_strength(art, ch) == 2 for art in art_refs):
                     selected_chunks.append((idx, ch))
+            if not selected_chunks:
+                for idx, ch in enumerate(chunks, start=1):
+                    if any(_article_matches_chunk(art, ch) for art in art_refs):
+                        selected_chunks.append((idx, ch))
 
         items: list[CitationItem] = []
         for idx, ch in selected_chunks:
             bad_for_chunk = any(
-                (not v.supported and v.matched_chunk_id == ch.chunk_id)
+                (
+                    not v.supported
+                    and (v.matched_chunk_id == ch.chunk_id or ch.chunk_id in v.matched_chunk_ids)
+                )
                 for v in validation_result.claim_verifications
             )
             item_status: CitationStatus = (
