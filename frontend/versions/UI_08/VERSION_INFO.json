@@ -1,0 +1,15 @@
+{
+  "version": "UI_08",
+  "base_version": "UI_07",
+  "branch": "feature/han-cloud-deployment",
+  "base_commit": "bf78c88",
+  "created_at": "2026-12-23T19:39:00+07:00",
+  "changes": [
+    "Unified API base resolution (?api=, window.LEGAL_API_BASE, LegalApp.getApiBase(), localStorage)",
+    "4 Qdrant/Supabase domain cards (2x2: giao_duc 25, giao_thong 14, dan_su 13, lao_dong 13) with real document browser",
+    "Display ngay_ban_hanh metadata from Qdrant v2 / Supabase pgvector",
+    "Honest loading/OFFLINE state instead of silent DEMO fallback",
+    "Ready for Vercel HTTPS Backend URL without hardcoded localhost"
+  ],
+  "cloud_backend_url": "https://legal-law-assistant-api.vercel.app"
+}

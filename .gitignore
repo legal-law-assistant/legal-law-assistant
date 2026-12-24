@@ -227,3 +227,5 @@ data/interim/
 data/clean/
 data/processed/
 data/qdrant/
+.vercel
+.env*
