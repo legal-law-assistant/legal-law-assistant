@@ -7,6 +7,7 @@ from langchain_core.documents import Document
 from agent.citation_validator import CitationValidator
 from agent.llm import BaseLLMClient
 from agent.schemas import LegalDocumentChunk
+from agent.text_utils import extract_article_refs
 
 
 class _RejectingSemanticLLM(BaseLLMClient):
@@ -181,6 +182,165 @@ def test_validate_detects_uncited_claim_and_partial_validity():
     assert result.status == "PARTIALLY_VALID"
     assert len(result.supported_claims) == 1
     assert len(result.unsupported_claims) == 1
+
+
+def _q5_chunks() -> list[LegalDocumentChunk]:
+    return [
+        LegalDocumentChunk(
+            chunk_id="73_2025_qh15_d23_c1",
+            document_name="Luật 73/2025/QH15",
+            document_number="73/2025/QH15",
+            domain="giao_duc",
+            article="Điều 23",
+            trich_dan="Điều 23 khoản 1-4, Luật 73/2025/QH15",
+            metadata={
+                "van_ban": "Luật 73/2025/QH15",
+                "ten_van_ban": "LUẬT NHÀ GIÁO",
+                "so_hieu": "73/2025/QH15",
+            },
+            content=(
+                "1. Tiền lương và phụ cấp đối với nhà giáo ở cơ sở giáo dục công lập: "
+                "a) Lương của nhà giáo được xếp cao nhất trong hệ thống thang bậc lương hành chính sự nghiệp; "
+                "b) Phụ cấp ưu đãi nghề và phụ cấp khác theo tính chất công việc, theo vùng."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="248_2025_qh15_d2_c2",
+            doc_code="GD07",
+            document_name="Nghị quyết 248/2025/QH15",
+            document_number="248/2025/QH15",
+            domain="giao_duc",
+            article="Điều 2",
+            clause="Khoản 2",
+            trich_dan="Điều 2 khoản 2, Nghị quyết 248/2025/QH15",
+            metadata={
+                "van_ban": "Nghị quyết 248/2025/QH15",
+                "ten_van_ban": "CƠ CHẾ, CHÍNH SÁCH ĐẶC THÙ PHÁT TRIỂN GIÁO DỤC",
+                "so_hieu": "248/2025/QH15",
+            },
+            content=(
+                "2. Phụ cấp ưu đãi nghề đối với cơ sở giáo dục mầm non, giáo dục phổ thông công lập "
+                "với mức tối thiểu 70% đối với giáo viên, tối thiểu 30% đối với nhân viên và 100% đối với "
+                "giáo viên công tác tại khu vực biên giới, hải đảo, vùng đồng bào dân tộc thiểu số và miền núi."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="43_2019_qh14_d66a_c3",
+            doc_code="GD01",
+            document_name="Luật 43/2019/QH14",
+            document_number="43/2019/QH14",
+            domain="giao_duc",
+            article="Điều 66a",
+            trich_dan="Điều 66a khoản 2-3, Luật 43/2019/QH14",
+            metadata={
+                "van_ban": "Luật 43/2019/QH14",
+                "ten_van_ban": "LUẬT GIÁO DỤC",
+                "so_hieu": "43/2019/QH14",
+            },
+            content=(
+                "2. d) Cán bộ quản lý cơ sở giáo dục công lập được hưởng chế độ phụ cấp ưu đãi nghề "
+                "và các chế độ khác theo quy định của Chính phủ."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="43_2019_qh14_d66b_c1",
+            doc_code="GD01",
+            document_name="Luật 43/2019/QH14",
+            document_number="43/2019/QH14",
+            domain="giao_duc",
+            article="Điều 66b",
+            trich_dan="Điều 66b khoản 1-4, Luật 43/2019/QH14",
+            metadata={
+                "van_ban": "Luật 43/2019/QH14",
+                "ten_van_ban": "LUẬT GIÁO DỤC",
+                "so_hieu": "43/2019/QH14",
+            },
+            content=(
+                "1. Nhân sự hỗ trợ giáo dục trong cơ sở giáo dục công lập được hưởng phụ cấp ưu đãi nghề "
+                "và các chế độ khác theo quy định của Chính phủ."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="19_2023_qh15_d4",
+            document_name="Luật Bảo vệ quyền lợi người tiêu dùng 19/2023/QH15",
+            document_number="19/2023/QH15",
+            domain="dan_su",
+            article="Điều 4",
+            content="Nguyên tắc bảo vệ quyền lợi người tiêu dùng trong giao dịch.",
+        ),
+    ]
+
+
+def test_extract_and_validate_alphanumeric_articles_66a_66b():
+    assert extract_article_refs("Điều 66a, 66b Luật Giáo dục 43/2019/QH14") == [
+        "Điều 66a",
+        "Điều 66b",
+    ]
+    assert extract_article_refs("Điều 66A") == ["Điều 66a"]
+
+    validator = CitationValidator()
+    chunks = _q5_chunks()[:4]
+    # Tráo Điều 66a (cán bộ quản lý) sang [Nguồn 4] (Điều 66b - nhân sự hỗ trợ giáo dục)
+    swapped = (
+        "- Theo Điều 66a Luật Giáo dục 43/2019/QH14 [Nguồn 4], "
+        "cán bộ quản lý cơ sở giáo dục công lập được hưởng phụ cấp ưu đãi nghề."
+    )
+    res_bad = validator.validate(swapped, chunks)
+    assert res_bad.is_valid is False
+    assert any(v.issue_type == "WRONG_ARTICLE_OR_LAW" for v in res_bad.claim_verifications)
+
+
+def test_q5_validator_preserves_strict_rules_and_excludes_out_of_domain_citations():
+    validator = CitationValidator()
+    chunks = _q5_chunks()
+
+    # 1. Không ép VALID khi có claim thiếu nguồn về định mức tiết dạy và chức danh nghề nghiệp
+    gen_with_uncited = (
+        "- Theo Điều 23 Luật Nhà giáo 73/2025/QH15 [Nguồn 1], lương nhà giáo được xếp cao nhất "
+        "trong hệ thống thang bậc lương hành chính sự nghiệp.\n"
+        "- Giáo viên trung học cơ sở có định mức tiết dạy là 19 tiết mỗi tuần.\n"
+        "- Giáo viên phải đáp ứng tiêu chuẩn chức danh nghề nghiệp hạng II để hưởng hệ số lương cao hơn."
+    )
+    res_partial = validator.validate(gen_with_uncited, chunks[:4], question="Chế độ giáo viên trường phổ thông?")
+    assert res_partial.is_valid is False
+    assert res_partial.status == "PARTIALLY_VALID"
+    assert len(res_partial.unsupported_claims) == 2
+
+    # 2. Gán nhầm mức 30% của Nghị quyết 248/2025/QH15 cho Điều 66b Luật Giáo dục phải bị bắt lỗi
+    wrong_pct = (
+        "- Theo Điều 66b Luật Giáo dục 43/2019/QH14 [Nguồn 4], "
+        "nhân sự hỗ trợ giáo dục được hưởng phụ cấp ưu đãi nghề tối thiểu 30%."
+    )
+    res_wrong_pct = validator.validate(wrong_pct, chunks[:4])
+    assert res_wrong_pct.is_valid is False
+    assert any(v.issue_type == "MISATTRIBUTED_QUOTE" for v in res_wrong_pct.claim_verifications)
+
+    # 3. Câu trả lời tách rõ 3 đối tượng, đúng nguồn -> VALID
+    good_q5 = (
+        "- Đối với nhà giáo/giáo viên: theo Điều 23 Luật Nhà giáo 73/2025/QH15 [Nguồn 1], lương nhà giáo được xếp "
+        "cao nhất trong hệ thống thang bậc lương hành chính sự nghiệp và hưởng phụ cấp ưu đãi nghề.\n"
+        "- Đối với giáo viên và nhân viên tại cơ sở giáo dục phổ thông công lập: theo Khoản 2 Điều 2 "
+        "Nghị quyết 248/2025/QH15 [Nguồn 2], mức phụ cấp ưu đãi nghề tối thiểu 70% đối với giáo viên, "
+        "tối thiểu 30% đối với nhân viên và 100% đối với giáo viên vùng biên giới, hải đảo, miền núi.\n"
+        "- Đối với cán bộ quản lý cơ sở giáo dục công lập: theo Điều 66a Luật Giáo dục 43/2019/QH14 [Nguồn 3], "
+        "cán bộ quản lý được hưởng chế độ phụ cấp ưu đãi nghề theo quy định của Chính phủ.\n"
+        "- Đối với nhân sự hỗ trợ giáo dục công lập: theo Điều 66b Luật Giáo dục 43/2019/QH14 [Nguồn 4], "
+        "nhân sự hỗ trợ giáo dục được hưởng phụ cấp ưu đãi nghề theo quy định của Chính phủ."
+    )
+    res_good = validator.validate(good_q5, chunks, question="Chế độ giáo viên trường phổ thông?")
+    assert res_good.is_valid is True
+    assert res_good.status == "VALID"
+
+    # 4. build_structured_citations với allowed_domains=["giao_duc"] không bao giờ đưa 19/2023/QH15 vào citations
+    citations = validator.build_structured_citations(
+        good_q5 + " [Nguồn 5]",
+        chunks,
+        res_good,
+        allowed_domains=["giao_duc"],
+    )
+    doc_nums = {c.document_number for c in citations}
+    assert "19/2023/QH15" not in doc_nums
+    assert {"73/2025/QH15", "248/2025/QH15", "43/2019/QH14"} == doc_nums
 
 
 def test_validate_detects_missing_2026_amendment():
@@ -450,3 +610,162 @@ def test_validate_does_not_merge_numbered_items_across_sources():
     assert result.status == "PARTIALLY_VALID"
     assert len(result.supported_claims) == 1
     assert len(result.unsupported_claims) == 1
+
+
+def _q5_chunks() -> list[LegalDocumentChunk]:
+    return [
+        LegalDocumentChunk(
+            chunk_id="73_2025_qh15_d23_c1",
+            document_name="Luật 73/2025/QH15",
+            document_number="73/2025/QH15",
+            domain="giao_duc",
+            article="Điều 23",
+            trich_dan="Điều 23 khoản 1-4, Luật 73/2025/QH15",
+            metadata={
+                "van_ban": "Luật 73/2025/QH15",
+                "ten_van_ban": "LUẬT NHÀ GIÁO",
+                "so_hieu": "73/2025/QH15",
+            },
+            content=(
+                "1. Tiền lương và phụ cấp đối với nhà giáo ở cơ sở giáo dục công lập: "
+                "a) Lương của nhà giáo được xếp cao nhất trong hệ thống thang bậc lương hành chính sự nghiệp; "
+                "b) Phụ cấp ưu đãi nghề và phụ cấp khác theo tính chất công việc, theo vùng."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="248_2025_qh15_d2_c2",
+            doc_code="GD07",
+            document_name="Nghị quyết 248/2025/QH15",
+            document_number="248/2025/QH15",
+            domain="giao_duc",
+            article="Điều 2",
+            clause="Khoản 2",
+            trich_dan="Điều 2 khoản 2, Nghị quyết 248/2025/QH15",
+            metadata={
+                "van_ban": "Nghị quyết 248/2025/QH15",
+                "ten_van_ban": "CƠ CHẾ, CHÍNH SÁCH ĐẶC THÙ PHÁT TRIỂN GIÁO DỤC",
+                "so_hieu": "248/2025/QH15",
+            },
+            content=(
+                "2. Phụ cấp ưu đãi nghề đối với cơ sở giáo dục mầm non, giáo dục phổ thông công lập "
+                "với mức tối thiểu 70% đối với giáo viên, tối thiểu 30% đối với nhân viên và 100% đối với "
+                "giáo viên công tác tại khu vực biên giới, hải đảo, vùng đồng bào dân tộc thiểu số và miền núi."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="43_2019_qh14_d66a_c3",
+            doc_code="GD01",
+            document_name="Luật 43/2019/QH14",
+            document_number="43/2019/QH14",
+            domain="giao_duc",
+            article="Điều 66a",
+            trich_dan="Điều 66a khoản 2-3, Luật 43/2019/QH14",
+            metadata={
+                "van_ban": "Luật 43/2019/QH14",
+                "ten_van_ban": "LUẬT GIÁO DỤC",
+                "so_hieu": "43/2019/QH14",
+            },
+            content=(
+                "2. d) Cán bộ quản lý cơ sở giáo dục công lập được hưởng chế độ phụ cấp ưu đãi nghề "
+                "và các chế độ khác theo quy định của Chính phủ."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="43_2019_qh14_d66b_c1",
+            doc_code="GD01",
+            document_name="Luật 43/2019/QH14",
+            document_number="43/2019/QH14",
+            domain="giao_duc",
+            article="Điều 66b",
+            trich_dan="Điều 66b khoản 1-4, Luật 43/2019/QH14",
+            metadata={
+                "van_ban": "Luật 43/2019/QH14",
+                "ten_van_ban": "LUẬT GIÁO DỤC",
+                "so_hieu": "43/2019/QH14",
+            },
+            content=(
+                "1. Nhân sự hỗ trợ giáo dục trong cơ sở giáo dục công lập được hưởng phụ cấp ưu đãi nghề "
+                "và các chế độ khác theo quy định của Chính phủ."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="19_2023_qh15_d4",
+            document_name="Luật Bảo vệ quyền lợi người tiêu dùng 19/2023/QH15",
+            document_number="19/2023/QH15",
+            domain="dan_su",
+            article="Điều 4",
+            content="Nguyên tắc bảo vệ quyền lợi người tiêu dùng trong giao dịch.",
+        ),
+    ]
+
+
+def test_extract_and_validate_alphanumeric_articles_66a_66b():
+    assert extract_article_refs("Điều 66a, 66b Luật Giáo dục 43/2019/QH14") == [
+        "Điều 66a",
+        "Điều 66b",
+    ]
+    assert extract_article_refs("Điều 66A") == ["Điều 66a"]
+
+    validator = CitationValidator()
+    chunks = _q5_chunks()[:4]
+    # Tráo Điều 66a (cán bộ quản lý) sang [Nguồn 4] (Điều 66b - nhân sự hỗ trợ giáo dục)
+    swapped = (
+        "- Theo Điều 66a Luật Giáo dục 43/2019/QH14 [Nguồn 4], "
+        "cán bộ quản lý cơ sở giáo dục công lập được hưởng phụ cấp ưu đãi nghề."
+    )
+    res_bad = validator.validate(swapped, chunks)
+    assert res_bad.is_valid is False
+    assert any(v.issue_type == "WRONG_ARTICLE_OR_LAW" for v in res_bad.claim_verifications)
+
+
+def test_q5_validator_preserves_strict_rules_and_excludes_out_of_domain_citations():
+    validator = CitationValidator()
+    chunks = _q5_chunks()
+
+    # 1. Không ép VALID khi có claim thiếu nguồn về định mức tiết dạy và chức danh nghề nghiệp
+    gen_with_uncited = (
+        "- Theo Điều 23 Luật Nhà giáo 73/2025/QH15 [Nguồn 1], lương nhà giáo được xếp cao nhất "
+        "trong hệ thống thang bậc lương hành chính sự nghiệp.\n"
+        "- Giáo viên trung học cơ sở có định mức tiết dạy là 19 tiết mỗi tuần.\n"
+        "- Giáo viên phải đáp ứng tiêu chuẩn chức danh nghề nghiệp hạng II để hưởng hệ số lương cao hơn."
+    )
+    res_partial = validator.validate(gen_with_uncited, chunks[:4], question="Chế độ giáo viên trường phổ thông?")
+    assert res_partial.is_valid is False
+    assert res_partial.status == "PARTIALLY_VALID"
+    assert len(res_partial.unsupported_claims) == 2
+
+    # 2. Gán nhầm mức 30% của Nghị quyết 248/2025/QH15 cho Điều 66b Luật Giáo dục phải bị bắt lỗi
+    wrong_pct = (
+        "- Theo Điều 66b Luật Giáo dục 43/2019/QH14 [Nguồn 4], "
+        "nhân sự hỗ trợ giáo dục được hưởng phụ cấp ưu đãi nghề tối thiểu 30%."
+    )
+    res_wrong_pct = validator.validate(wrong_pct, chunks[:4])
+    assert res_wrong_pct.is_valid is False
+    assert any(v.issue_type == "MISATTRIBUTED_QUOTE" for v in res_wrong_pct.claim_verifications)
+
+    # 3. Câu trả lời tách rõ 3 đối tượng, đúng nguồn -> VALID
+    good_q5 = (
+        "- Đối với nhà giáo/giáo viên: theo Điều 23 Luật Nhà giáo 73/2025/QH15 [Nguồn 1], lương nhà giáo được xếp "
+        "cao nhất trong hệ thống thang bậc lương hành chính sự nghiệp và hưởng phụ cấp ưu đãi nghề.\n"
+        "- Đối với giáo viên và nhân viên tại cơ sở giáo dục phổ thông công lập: theo Khoản 2 Điều 2 "
+        "Nghị quyết 248/2025/QH15 [Nguồn 2], mức phụ cấp ưu đãi nghề tối thiểu 70% đối với giáo viên, "
+        "tối thiểu 30% đối với nhân viên và 100% đối với giáo viên vùng biên giới, hải đảo, miền núi.\n"
+        "- Đối với cán bộ quản lý cơ sở giáo dục công lập: theo Điều 66a Luật Giáo dục 43/2019/QH14 [Nguồn 3], "
+        "cán bộ quản lý được hưởng chế độ phụ cấp ưu đãi nghề theo quy định của Chính phủ.\n"
+        "- Đối với nhân sự hỗ trợ giáo dục công lập: theo Điều 66b Luật Giáo dục 43/2019/QH14 [Nguồn 4], "
+        "nhân sự hỗ trợ giáo dục được hưởng phụ cấp ưu đãi nghề theo quy định của Chính phủ."
+    )
+    res_good = validator.validate(good_q5, chunks, question="Chế độ giáo viên trường phổ thông?")
+    assert res_good.is_valid is True
+    assert res_good.status == "VALID"
+
+    # 4. build_structured_citations với allowed_domains=["giao_duc"] không bao giờ đưa 19/2023/QH15 vào citations
+    citations = validator.build_structured_citations(
+        good_q5 + " [Nguồn 5]",
+        chunks,
+        res_good,
+        allowed_domains=["giao_duc"],
+    )
+    doc_nums = {c.document_number for c in citations}
+    assert "19/2023/QH15" not in doc_nums
+    assert {"73/2025/QH15", "248/2025/QH15", "43/2019/QH14"} == doc_nums

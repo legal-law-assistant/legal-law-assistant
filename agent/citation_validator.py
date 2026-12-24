@@ -231,10 +231,32 @@ def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
     )
 
 
+_CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong"})
+
+
+def _resolve_chunk_domain_for_citation(chunk: LegalDocumentChunk) -> str:
+    """Xác định lĩnh vực thực tế của chunk từ metadata hoặc danh mục 65 văn bản."""
+    if chunk.domain in _CONCRETE_DOMAINS:
+        return chunk.domain
+    try:
+        from agent.corpus import load_legal_catalog
+
+        catalog = load_legal_catalog()
+    except Exception:
+        return chunk.domain or "tong_hop"
+    for key in (chunk.document_number, chunk.doc_code):
+        if not key:
+            continue
+        entry = catalog.get(key)
+        if entry and entry.get("domain") in _CONCRETE_DOMAINS:
+            return str(entry["domain"])
+    return chunk.domain or "tong_hop"
+
+
 def _article_match_strength(article_ref: str, chunk: LegalDocumentChunk) -> int:
     """2 = khớp metadata (article/trich_dan), 1 = chỉ nhắc trong nội dung, 0 = không khớp."""
     art_norm = normalize_vi(article_ref)
-    pattern = re.escape(art_norm) + r"(?!\d)"
+    pattern = re.escape(art_norm) + r"(?![0-9a-z])"
 
     chunk_art = normalize_vi(chunk.article or "")
     chunk_trich = normalize_vi(chunk.trich_dan or "")
@@ -958,7 +980,7 @@ class CitationValidator:
                     body_arts_in_chunk = all(
                         _article_matches_chunk_strict(art, bound_ch, chunks)
                         or (
-                            re.search(re.escape(normalize_vi(art)) + r"(?!\d)", quoted_body_norm)
+                            re.search(re.escape(normalize_vi(art)) + r"(?![0-9a-z])", quoted_body_norm)
                             and _article_match_strength(art, bound_ch) >= 1
                         )
                         for art in extract_article_refs(quoted_body)
@@ -1059,7 +1081,7 @@ class CitationValidator:
                 if num not in union_text_norm and num_bare not in union_text_norm.replace(",", "."):
                     missing_nums.append(num)
 
-            if missing_nums and overlap_ratio < 0.7:
+            if missing_nums and (any("%" in n for n in missing_nums) or overlap_ratio < 0.7):
                 return ClaimVerification(
                     claim=sentence,
                     cited_refs=cited_refs,
@@ -1110,7 +1132,7 @@ class CitationValidator:
                 if num not in ch_text_norm and num_bare not in ch_text_norm.replace(",", "."):
                     missing_nums.append(num)
 
-            if missing_nums and overlap_ratio < 0.7:
+            if missing_nums and (any("%" in n for n in missing_nums) or overlap_ratio < 0.7):
                 num_mismatch_reason = (
                     f"Thông số '{', '.join(missing_nums)}' không xuất hiện trong {ch.article or ch.document_name}."
                 )
@@ -1223,11 +1245,22 @@ class CitationValidator:
         generation: str,
         documents: Sequence[LegalDocumentChunk | Document],
         validation_result: ValidationResult,
+        allowed_domains: Sequence[str] | None = None,
     ) -> list[CitationItem]:
         """Tạo danh sách CitationItem chuẩn hóa tương thích backend/schemas.py."""
         chunks = _coerce_chunks(documents)
         if not chunks:
             return []
+
+        effective_domains: set[str] = set()
+        if allowed_domains and "tong_hop" not in allowed_domains:
+            effective_domains = {d for d in allowed_domains if d in _CONCRETE_DOMAINS}
+
+        def _is_domain_allowed(ch: LegalDocumentChunk) -> bool:
+            if not effective_domains:
+                return True
+            resolved = _resolve_chunk_domain_for_citation(ch)
+            return resolved not in _CONCRETE_DOMAINS or resolved in effective_domains
 
         src_indices = extract_source_indices(generation)
         art_refs = extract_article_refs(generation)
@@ -1241,7 +1274,7 @@ class CitationValidator:
             for idx in src_indices:
                 if 1 <= idx <= len(chunks):
                     ch = chunks[idx - 1]
-                    if all(existing_idx != idx for existing_idx, _ in selected_chunks):
+                    if _is_domain_allowed(ch) and all(existing_idx != idx for existing_idx, _ in selected_chunks):
                         selected_chunks.append((idx, ch))
 
         # Bổ sung các chunk đã được xác minh qua claim_verifications (hỗ trợ trích dẫn không có [Nguồn X])
@@ -1253,16 +1286,20 @@ class CitationValidator:
                 verified_ids.insert(0, v.matched_chunk_id)
             for cid in verified_ids:
                 idx = chunk_idx_by_id.get(cid)
-                if idx is not None and all(existing_idx != idx for existing_idx, _ in selected_chunks):
+                if (
+                    idx is not None
+                    and _is_domain_allowed(chunks[idx - 1])
+                    and all(existing_idx != idx for existing_idx, _ in selected_chunks)
+                ):
                     selected_chunks.append((idx, chunks[idx - 1]))
 
         if not selected_chunks and art_refs:
             for idx, ch in enumerate(chunks, start=1):
-                if any(_article_match_strength(art, ch) == 2 for art in art_refs):
+                if _is_domain_allowed(ch) and any(_article_match_strength(art, ch) == 2 for art in art_refs):
                     selected_chunks.append((idx, ch))
             if not selected_chunks:
                 for idx, ch in enumerate(chunks, start=1):
-                    if any(_article_matches_chunk(art, ch) for art in art_refs):
+                    if _is_domain_allowed(ch) and any(_article_matches_chunk(art, ch) for art in art_refs):
                         selected_chunks.append((idx, ch))
 
         items: list[CitationItem] = []
