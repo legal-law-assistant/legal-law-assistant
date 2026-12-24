@@ -21,6 +21,8 @@ from agent.text_utils import (
     tokenize_vi,
 )
 
+_CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong"})
+
 
 class BaseRetriever(ABC):
     """Giao diện chuẩn để Agent tích hợp với bất kỳ hệ thống RAG nào."""
@@ -308,6 +310,13 @@ class QdrantRAGRetriever(BaseRetriever):
             if linh_vuc and linh_vuc != "tong_hop":
                 conditions.append(FieldCondition(key="linh_vuc", match=MatchValue(value=linh_vuc)))
             so_hieu_list = list(filters.get("so_hieu") or [])
+            if not so_hieu_list and filters.get("doc_codes"):
+                catalog = load_legal_catalog(self.config.catalog_path)
+                for code in filters["doc_codes"]:
+                    entry = catalog.get(code)
+                    target_sh = (entry or {}).get("so_hieu") or (entry or {}).get("document_number")
+                    if target_sh and target_sh not in so_hieu_list:
+                        so_hieu_list.append(target_sh)
             if so_hieu_list:
                 conditions.append(FieldCondition(key="so_hieu", match=MatchAny(any=so_hieu_list)))
 
@@ -353,6 +362,98 @@ class MultiDocumentRetriever:
         self.per_issue_k = per_issue_k
         self.enable_amendment_expansion = enable_amendment_expansion
 
+    def _resolve_chunk_domain(self, chunk: LegalDocumentChunk) -> str:
+        """Xác định lĩnh vực thực tế của chunk (ưu tiên domain cụ thể, sau đó tra danh mục 65 văn bản)."""
+        if chunk.domain in _CONCRETE_DOMAINS:
+            return chunk.domain
+        for key in (chunk.document_number, chunk.doc_code):
+            if not key:
+                continue
+            entry = self.catalog.get(key)
+            if entry and entry.get("domain") in _CONCRETE_DOMAINS:
+                return str(entry["domain"])
+        return chunk.domain or "tong_hop"
+
+    def _resolve_effective_domains(
+        self,
+        question: str,
+        issues: list[LegalIssue],
+        allowed_domains: list[str] | None,
+    ) -> set[str]:
+        effective: set[str] = set()
+        if allowed_domains is not None:
+            if "tong_hop" not in allowed_domains:
+                effective.update(d for d in allowed_domains if d in _CONCRETE_DOMAINS)
+        else:
+            issue_domains = [iss.domain for iss in issues if iss.domain]
+            if issue_domains and "tong_hop" not in issue_domains:
+                effective.update(d for d in issue_domains if d in _CONCRETE_DOMAINS)
+
+        # Nếu câu hỏi nêu đích danh số hiệu/mã văn bản trong catalog thì cho phép thêm lĩnh vực đó
+        if effective:
+            for ref in (*extract_doc_numbers(question), *extract_doc_codes(question)):
+                entry = self.catalog.get(ref)
+                if entry and entry.get("domain") in _CONCRETE_DOMAINS:
+                    effective.add(str(entry["domain"]))
+        return effective
+
+    def _filter_domain_and_relevance(
+        self,
+        chunks: list[LegalDocumentChunk],
+        allowed_domains: list[str] | None,
+        question: str,
+        issues: list[LegalIssue],
+    ) -> list[LegalDocumentChunk]:
+        """Lọc bỏ nguồn ngoài lĩnh vực và nguồn nhiễu lạc đề trước khi tổng hợp/đưa vào citations."""
+        if not chunks:
+            return []
+
+        effective_domains = self._resolve_effective_domains(question, issues, allowed_domains)
+        if effective_domains:
+            domain_kept = [
+                ch
+                for ch in chunks
+                if (resolved := self._resolve_chunk_domain(ch)) not in _CONCRETE_DOMAINS
+                or resolved in effective_domains
+            ]
+        else:
+            domain_kept = list(chunks)
+
+        if not domain_kept:
+            return []
+
+        query_text = " ".join([question, *(iss.sub_query for iss in issues)])
+        q_tokens = set(tokenize_vi(query_text))
+        explicit_refs = {
+            normalize_vi(r)
+            for r in (
+                *extract_doc_numbers(query_text),
+                *extract_doc_codes(query_text),
+                *extract_article_refs(query_text),
+            )
+        }
+
+        def _is_relevant_candidate(ch: LegalDocumentChunk) -> tuple[bool, bool]:
+            ch_text = " ".join(
+                filter(None, [ch.doc_code, ch.document_name, ch.document_number, ch.article, ch.topic, ch.content])
+            )
+            ch_tokens = set(tokenize_vi(ch_text))
+            has_overlap = bool(q_tokens & ch_tokens) if q_tokens else True
+            has_explicit = bool(
+                explicit_refs
+                and any(
+                    r in normalize_vi(f"{ch.doc_code} {ch.document_number or ''} {ch.article or ''}")
+                    for r in explicit_refs
+                )
+            )
+            is_low_noise = (not has_overlap) and (not has_explicit) and (ch.score > 0.0 and ch.score < 0.35)
+            return (has_overlap or has_explicit), (not is_low_noise)
+
+        flags = [_is_relevant_candidate(ch) for ch in domain_kept]
+        if any(strong for strong, _ in flags):
+            return [ch for ch, (_, keep) in zip(domain_kept, flags) if keep]
+        return domain_kept
+
     def retrieve_for_issues(
         self,
         question: str,
@@ -360,12 +461,18 @@ class MultiDocumentRetriever:
         extra_queries: list[str] | None = None,
         existing_docs: list[LegalDocumentChunk] | None = None,
         top_k: int | None = None,
+        allowed_domains: list[str] | None = None,
     ) -> tuple[list[LegalDocumentChunk], dict[str, list[str]]]:
         """Truy xuất và hợp nhất tài liệu từ nhiều văn bản cho danh sách vấn đề."""
         target_k = top_k or self.top_k
         rrf_scores: dict[str, float] = {}
         best_chunks: dict[str, LegalDocumentChunk] = {}
         evidence_by_issue: dict[str, list[str]] = {}
+
+        effective_domains = self._resolve_effective_domains(question, issues, allowed_domains)
+        domain_filter: dict[str, Any] | None = (
+            {"domain": next(iter(effective_domains))} if len(effective_domains) == 1 else None
+        )
 
         def _ingest(issue_key: str, results: list[LegalDocumentChunk], weight: float = 1.0) -> None:
             ids: list[str] = evidence_by_issue.setdefault(issue_key, [])
@@ -383,27 +490,41 @@ class MultiDocumentRetriever:
         if existing_docs:
             _ingest("previous", existing_docs, weight=0.6)
 
-        # 1. Truy xuất câu hỏi tổng thể
-        overall_hits = self.base_retriever.retrieve(question, top_k=max(target_k, 4))
+        # 1. Truy xuất câu hỏi tổng thể (ưu tiên lọc đúng lĩnh vực nếu xác định rõ)
+        overall_hits = self.base_retriever.retrieve(
+            question,
+            top_k=max(target_k, 4),
+            filters=domain_filter,
+        )
         _ingest("overall", overall_hits, weight=1.1)
 
         # 2. Truy xuất theo từng vấn đề con đã phân rã
         for issue in issues:
-            filters: dict[str, Any] | None = None
+            filters: dict[str, Any] | None = dict(domain_filter) if domain_filter else None
             if issue.target_doc_codes:
-                filters = {"doc_codes": issue.target_doc_codes}
+                filters = {**(filters or {}), "doc_codes": issue.target_doc_codes}
             issue_hits = self.base_retriever.retrieve(
                 issue.sub_query,
                 top_k=self.per_issue_k,
                 filters=filters,
             )
+            if not issue_hits and issue.target_doc_codes and domain_filter is not None:
+                issue_hits = self.base_retriever.retrieve(
+                    issue.sub_query,
+                    top_k=self.per_issue_k,
+                    filters=domain_filter,
+                )
             if not issue_hits and filters is not None:
                 issue_hits = self.base_retriever.retrieve(issue.sub_query, top_k=self.per_issue_k)
             _ingest(issue.issue_id, issue_hits, weight=1.2)
 
         # 3. Truy xuất bổ sung từ phản hồi của Citation Validator (khi self-correction)
         for idx, query in enumerate(extra_queries or []):
-            extra_hits = self.base_retriever.retrieve(query, top_k=self.per_issue_k)
+            extra_hits = self.base_retriever.retrieve(
+                query,
+                top_k=self.per_issue_k,
+                filters=domain_filter,
+            )
             _ingest(f"correction_{idx}", extra_hits, weight=1.35)
 
         # 4. Mở rộng văn bản sửa đổi / liên quan theo so_hieu hoặc doc_code
@@ -432,9 +553,17 @@ class MultiDocumentRetriever:
                 )
                 _ingest("amendment_expansion", amend_hits, weight=1.05)
 
-        # 5. Sắp xếp RRF kèm cân bằng đa dạng doc_code (multi-document diversity)
+        # 5. Lọc nghiêm ngặt theo lĩnh vực và độ liên quan trước khi xếp hạng RRF
+        filtered_chunks = self._filter_domain_and_relevance(
+            list(best_chunks.values()),
+            allowed_domains=allowed_domains,
+            question=question,
+            issues=issues,
+        )
+
+        # 6. Sắp xếp RRF kèm cân bằng đa dạng doc_code (multi-document diversity)
         ranked = sorted(
-            best_chunks.values(),
+            filtered_chunks,
             key=lambda ch: (rrf_scores.get(ch.chunk_id, 0.0), ch.score),
             reverse=True,
         )

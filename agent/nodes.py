@@ -75,6 +75,12 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "sinh vien",
         "nha giao",
         "giao vien",
+        "truong pho thong",
+        "pho thong",
+        "che do giao vien",
+        "phu cap uu dai nghe",
+        "nhan su ho tro giao duc",
+        "can bo quan ly co so giao duc",
         "hoc phi",
         "mien hoc phi",
         "khuyet tat",
@@ -91,6 +97,8 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "13/2026",
         "238/2025",
         "248/2025",
+        "73/2025",
+        "43/2019",
     ),
     "lao_dong": (
         "lao dong",
@@ -234,6 +242,28 @@ def _heuristic_decompose(question: str, domains: list[str]) -> list[LegalIssue]:
     if explicit_numbers and all(not iss.target_doc_codes for iss in issues):
         issues[0].sub_query = f"{question.strip()} {' '.join(explicit_numbers)}"
 
+    # Mở rộng truy vấn chuyên sâu khi hỏi về chế độ, tiền lương, phụ cấp giáo viên/nhà giáo
+    teacher_regime_keywords = (
+        "che do giao vien",
+        "che do nha giao",
+        "luong giao vien",
+        "phu cap giao vien",
+        "dai ngo giao vien",
+        "chinh sach giao vien",
+    )
+    if "giao_duc" in domains and any(kw in q_norm for kw in teacher_regime_keywords):
+        issues.append(
+            LegalIssue(
+                issue_id=f"issue_{len(issues) + 1}",
+                description="Tiền lương, phụ cấp ưu đãi nghề đối với nhà giáo, nhân sự hỗ trợ giáo dục và cán bộ quản lý",
+                domain="giao_duc",
+                sub_query=(
+                    "tiền lương phụ cấp ưu đãi nghề nhà giáo giáo viên nhân sự hỗ trợ "
+                    "cán bộ quản lý cơ sở giáo dục"
+                ),
+            )
+        )
+
     return issues
 
 
@@ -335,6 +365,8 @@ class AgentNodes:
         system_prompt = (
             "Bạn là chuyên gia phân tích câu hỏi pháp luật Việt Nam.\n"
             "Hãy phân rã câu hỏi thành tối đa 3 vấn đề pháp lý con để tìm kiếm đa văn bản.\n"
+            "CHỈ bám sát lĩnh vực và nội dung có trong câu hỏi; KHÔNG tạo truy vấn suy đoán "
+            "sang lĩnh vực khác (như bảo vệ người tiêu dùng, hình sự, thuế) hoặc chủ đề ngoài câu hỏi.\n"
             'Trả về JSON dạng: {"issues": [{"description": str, "sub_query": str, "target_articles": [str]}]}.'
         )
         user_prompt = f"Lĩnh vực dự kiến: {domains}\nCâu hỏi: {question}"
@@ -386,6 +418,7 @@ class AgentNodes:
             extra_queries=extra_queries,
             existing_docs=existing_docs,
             top_k=self.config.top_k + (2 if state.get("needs_re_retrieval") else 0),
+            allowed_domains=state.get("domains"),
         )
 
         trace = list(state.get("trace") or [])
@@ -406,7 +439,19 @@ class AgentNodes:
         question = state["question"]
         documents = state.get("documents") or []
         issues = state.get("legal_issues") or []
+        allowed_domains = state.get("domains") or []
         retry_count = int(state.get("retry_count", 0))
+
+        # Lớp phòng thủ bổ sung: loại nguồn ngoài lĩnh vực trước khi đưa vào ngữ cảnh LLM
+        if documents and allowed_domains and "tong_hop" not in allowed_domains:
+            scoped_docs = self.multi_retriever._filter_domain_and_relevance(
+                documents,
+                allowed_domains=allowed_domains,
+                question=question,
+                issues=issues,
+            )
+            if scoped_docs:
+                documents = scoped_docs
 
         if not documents:
             generation = (
@@ -456,37 +501,44 @@ class AgentNodes:
                 f"- Trích dẫn lỗi cần loại bỏ/sửa: {prev_val.get('invalid_citations', [])}\n"
                 f"- Khẳng định thiếu căn cứ cần bỏ hoặc bổ sung nguồn: {prev_val.get('unsupported_claims', [])}\n"
                 "- Yêu cầu bắt buộc khi viết lại: Gắn đúng [Nguồn i] cho MỌI ý pháp lý, "
-                "sửa lại mọi cặp [Nguồn i] bị gán chéo giữa các văn bản và loại bỏ hoàn toàn khẳng định không có trong nguồn.\n"
+                "sửa lại mọi cặp [Nguồn i] bị gán chéo giữa các văn bản, BỎ hoàn toàn nguồn ngoài lĩnh vực/lạc đề "
+                "và loại bỏ khẳng định không có trong nguồn (không tự thêm nội dung ngoài evidence).\n"
             )
 
         system_prompt = (
             "Bạn là trợ lý tra cứu pháp luật Việt Nam.\n"
             "Nhiệm vụ: tổng hợp quy định từ nhiều văn bản được cung cấp để trả lời chính xác, dễ hiểu.\n"
             "QUY TẮC NGHIÊM NGẶT:\n"
-            "1. CHỈ sử dụng thông tin có trong các [Nguồn 1]..[Nguồn N] được cung cấp; "
-            "KHÔNG suy diễn hay bịa đặt Điều/Khoản, con số, thời hạn, mức phạt hoặc tên văn bản ngoài nguồn.\n"
-            "2. Trình bày câu trả lời gọn gàng theo từng gạch đầu dòng (`- ...`); MỖI ý pháp lý "
+            "1. CHỈ sử dụng các [Nguồn 1]..[Nguồn N] liên quan trực tiếp đến câu hỏi và cùng lĩnh vực pháp luật; "
+            "BỎ QUA hoàn toàn nguồn ngoài lĩnh vực hoặc lạc đề dù có xuất hiện trong ngữ cảnh.\n"
+            "2. TUYỆT ĐỐI KHÔNG tự bổ sung kiến thức bên ngoài hay tạo khẳng định về nội dung không có trong nguồn "
+            "(ví dụ: không tự nêu định mức tiết dạy, chức danh nghề nghiệp, mức phạt, thời hạn hoặc tên văn bản ngoài nguồn).\n"
+            "3. Phân biệt rõ từng nhóm đối tượng áp dụng theo đúng từng văn bản và Điều/Khoản — đặc biệt "
+            "phân biệt **nhà giáo/giáo viên**, **nhân viên/nhân sự hỗ trợ giáo dục** và **cán bộ quản lý cơ sở giáo dục**; "
+            "KHÔNG gộp hoặc gán nhầm mức phụ cấp/chế độ của đối tượng này sang đối tượng khác.\n"
+            "4. Trình bày câu trả lời gọn gàng theo từng gạch đầu dòng (`- ...`); MỖI ý pháp lý "
             "(mỗi gạch đầu dòng / câu khẳng định có quy định, mốc tuổi, số liệu, điều kiện) "
             "PHẢI gắn rõ Điều/Khoản, tên hoặc số hiệu văn bản và thẻ [Nguồn i] ngay tại ý đó "
             "(không bỏ trống [Nguồn i] ở các ý con).\n"
-            "3. Gắn ĐÚNG [Nguồn i] tương ứng với tiêu đề của nguồn chứa Điều/Khoản đó — "
+            "5. Gắn ĐÚNG [Nguồn i] tương ứng với tiêu đề của nguồn chứa Điều/Khoản đó — "
             "KHÔNG gán [Nguồn i] của văn bản này cho Điều luật thuộc [Nguồn j] khác, "
             "kể cả khi [Nguồn i] có nhắc chéo đến Điều luật kia.\n"
-            "4. Khi một ý tổng hợp từ nhiều văn bản, tách riêng từng thẻ nguồn `[Nguồn i] [Nguồn j]` "
+            "6. Khi một ý tổng hợp từ nhiều văn bản, tách riêng từng thẻ nguồn `[Nguồn i] [Nguồn j]` "
             "(không gộp kiểu `[Nguồn 1, 3]`) và ghép sát mỗi văn bản với đúng `[Nguồn i]` của nó "
             "(ví dụ: theo Khoản 2 Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 3] và Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1]).\n"
-            "5. Hạn chế câu dẫn dài dòng không có trích dẫn; nếu dùng tiêu đề mục, viết ngắn gọn kết thúc bằng dấu `:` "
+            "7. Hạn chế câu dẫn dài dòng không có trích dẫn; nếu dùng tiêu đề mục, viết ngắn gọn kết thúc bằng dấu `:` "
             "và không đưa khẳng định pháp lý chưa trích dẫn vào câu mở đầu hay kết luận.\n"
-            '6. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "Không đủ thông tin trong tài liệu để trả lời."\n'
-            "7. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật."
+            '8. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "Không đủ thông tin trong tài liệu để trả lời."\n'
+            "9. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật."
         )
         user_prompt = (
             f"Câu hỏi: {question}\n\n"
             f"Các khía cạnh cần kiểm tra:\n{issues_summary}\n\n"
             f"Các tài liệu pháp luật liên quan:\n{context_text}"
             f"{correction_note}\n\n"
-            "Hãy trả lời câu hỏi dựa trên các tài liệu trên. Đảm bảo mỗi ý pháp lý đều gắn đúng Điều/Khoản, "
-            "văn bản và thẻ [Nguồn i] khớp chính xác với tiêu đề nguồn tương ứng."
+            "Hãy trả lời câu hỏi CHỈ dựa trên các tài liệu liên quan trực tiếp ở trên. "
+            "Đảm bảo phân biệt đúng đối tượng áp dụng, không tạo claim ngoài nguồn, và mỗi ý pháp lý "
+            "đều gắn đúng Điều/Khoản, văn bản và thẻ [Nguồn i] khớp chính xác với tiêu đề nguồn tương ứng."
         )
 
         generation = self.llm.generate(system_prompt, user_prompt).strip()
@@ -519,6 +571,7 @@ class AgentNodes:
             generation=generation,
             documents=documents,
             validation_result=val_result,
+            allowed_domains=state.get("domains"),
         )
 
         history = list(state.get("validation_history") or [])
