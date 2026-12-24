@@ -60,7 +60,11 @@ _SINGLE_ARTICLE_RE = re.compile(r"Điều\s+(\d+)", flags=re.IGNORECASE)
 _CLAUSE_RE = re.compile(r"Khoản\s+(\d+)", flags=re.IGNORECASE)
 _POINT_RE = re.compile(r"Điểm\s+([a-zđ])", flags=re.IGNORECASE)
 _SOURCE_TAG_RE = re.compile(r"\[Nguồn\s+(\d+)\]", flags=re.IGNORECASE)
-_NUMERIC_BRACKET_RE = re.compile(r"\[(\d+)\]")
+_SOURCE_TAG_GROUP_RE = re.compile(
+    r"\[\s*Nguồn\s+\d+(?:\s*(?:,|;|và|&|/)\s*(?:Nguồn\s+)?\d+)*\s*\]",
+    flags=re.IGNORECASE,
+)
+_NUMERIC_BRACKET_RE = re.compile(r"\[(\d{1,2})\]")
 _DOC_CODE_RE = re.compile(r"\[((?:DS|GT|GD|LD)0\d)\]")
 _DOC_NUMBER_RE = re.compile(
     r"\b\d+/\d{4}/(?:QH\d+|NĐ-CP|ND-CP|TT-BGDĐT|TT-BGDDT|NQ-HĐTP|NQ-HDTP|VBHN-[A-ZĐ-]+)\b",
@@ -157,13 +161,26 @@ def extract_doc_numbers(text: str) -> list[str]:
     return numbers
 
 
+def strip_markdown(text: str) -> str:
+    """Loại bỏ ký hiệu định dạng Markdown cơ bản, giữ nguyên thẻ [Nguồn X] và [DS01]."""
+    cleaned = re.sub(r"(?m)^\s*#{1,6}\s+", "", text)
+    cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", cleaned)
+    cleaned = re.sub(r"__(.+?)__", r"\1", cleaned)
+    cleaned = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"\1", cleaned)
+    cleaned = re.sub(r"(?<![\w])_(?!\s)(.+?)(?<!\s)_(?![\w])", r"\1", cleaned)
+    cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
+    cleaned = cleaned.replace("**", "").replace("__", "")
+    return cleaned.strip()
+
+
 def extract_source_indices(text: str) -> list[int]:
-    """Trích xuất chỉ số [Nguồn X] hoặc [X]."""
+    """Trích xuất chỉ số [Nguồn X], [Nguồn 1, 3], [Nguồn 1 và 3] hoặc [X] (1-2 chữ số)."""
     indices: list[int] = []
-    for match in _SOURCE_TAG_RE.finditer(text):
-        idx = int(match.group(1))
-        if idx not in indices:
-            indices.append(idx)
+    for match in _SOURCE_TAG_GROUP_RE.finditer(text):
+        for num in re.findall(r"\d+", match.group(0)):
+            idx = int(num)
+            if idx not in indices:
+                indices.append(idx)
     for match in _NUMERIC_BRACKET_RE.finditer(text):
         idx = int(match.group(1))
         if idx not in indices:
@@ -174,8 +191,12 @@ def extract_source_indices(text: str) -> list[int]:
 def extract_citations_strings(text: str) -> list[str]:
     """Trích xuất toàn bộ chuỗi trích dẫn pháp luật xuất hiện trong câu trả lời."""
     found: list[str] = []
+    for match in _SOURCE_TAG_GROUP_RE.finditer(text):
+        for num in re.findall(r"\d+", match.group(0)):
+            label = f"[Nguồn {int(num)}]"
+            if label not in found:
+                found.append(label)
     patterns = [
-        _SOURCE_TAG_RE,
         _DOC_CODE_RE,
         _ARTICLE_RE,
         _DOC_NUMBER_RE,
@@ -213,6 +234,17 @@ def extract_doc_title_mentions(text: str) -> list[str]:
     titles: list[str] = []
     for match in _DOC_TITLE_RE.finditer(text):
         title = match.group(0).strip(" ,.;:")
-        if len(title) >= 8 and title not in titles:
-            titles.append(title)
+        if len(title) < 8 or title in titles:
+            continue
+        tail = re.sub(
+            r"^(?:bộ luật|luật|nghị định|nghị quyết|thông tư|quy chế|vbhn)\s+",
+            "",
+            title,
+            flags=re.IGNORECASE,
+        )
+        tail_norm = normalize_vi(tail)
+        # Bỏ qua tham chiếu đại từ như "Luật này", "Nghị định này", "Quy chế đó"
+        if re.match(r"^(?:nay|do|tren|day|nao|gi|sau|duoi|khac|moi|cu|nay,)\b", tail_norm):
+            continue
+        titles.append(title)
     return titles

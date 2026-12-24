@@ -227,3 +227,24 @@ data/interim/
 data/clean/
 data/processed/
 data/qdrant/
+.vercel
+.env*
+
+# Frontend build artifacts
+**/node_modules/
+**/.next/
+*.tsbuildinfo
+
+# Local backups
+backups/
+*.backup
+
+# Local databases and vector storage
+data/*.db
+data/*.db-*
+data/legal_document_versions/
+data/qdrant_storage/
+data/qdrant/
+
+# Environment examples must remain shareable
+!.env.example

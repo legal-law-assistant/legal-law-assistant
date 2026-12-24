@@ -111,6 +111,8 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "thai san",
         "luong huu",
         "huu tri",
+        "nghi huu",
+        "tuoi nghi huu",
         "ban dem",
         "nghi giua gio",
         "quay roi tinh duc",
@@ -420,6 +422,15 @@ class AgentNodes:
             meta_parts = [f"Từ: {doc.document_name}"]
             if doc.document_number:
                 meta_parts.append(doc.document_number)
+            raw_title = str((doc.metadata or {}).get("ten_van_ban") or "").strip()
+            if raw_title:
+                norm_title = normalize_vi(raw_title)
+                norm_name = normalize_vi(doc.document_name)
+                if norm_title and norm_title not in norm_name:
+                    short_title = re.sub(r"\s+", " ", raw_title)
+                    if len(short_title) > 80:
+                        short_title = short_title[:80].rsplit(" ", 1)[0].rstrip(",;:")
+                    meta_parts.append(f"Tên: {short_title}")
             if doc.doc_code:
                 meta_parts.append(f"[{doc.doc_code}]")
             if doc.article:
@@ -444,25 +455,38 @@ class AgentNodes:
                 f"- Lý do chưa đạt: {prev_val.get('reason', '')}\n"
                 f"- Trích dẫn lỗi cần loại bỏ/sửa: {prev_val.get('invalid_citations', [])}\n"
                 f"- Khẳng định thiếu căn cứ cần bỏ hoặc bổ sung nguồn: {prev_val.get('unsupported_claims', [])}\n"
+                "- Yêu cầu bắt buộc khi viết lại: Gắn đúng [Nguồn i] cho MỌI ý pháp lý, "
+                "sửa lại mọi cặp [Nguồn i] bị gán chéo giữa các văn bản và loại bỏ hoàn toàn khẳng định không có trong nguồn.\n"
             )
 
         system_prompt = (
             "Bạn là trợ lý tra cứu pháp luật Việt Nam.\n"
             "Nhiệm vụ: tổng hợp quy định từ nhiều văn bản được cung cấp để trả lời chính xác, dễ hiểu.\n"
             "QUY TẮC NGHIÊM NGẶT:\n"
-            "1. CHỈ sử dụng thông tin có trong các [Nguồn X] được cung cấp.\n"
-            "2. KHÔNG bịa đặt Điều/Khoản, mức phạt, thời hạn hay tên văn bản ngoài nguồn.\n"
-            "3. Mỗi khẳng định pháp lý PHẢI gắn kèm Điều/Khoản, tên văn bản và [Nguồn X].\n"
-            "4. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "
-            '"Không đủ thông tin trong tài liệu để trả lời."\n'
-            "5. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật."
+            "1. CHỈ sử dụng thông tin có trong các [Nguồn 1]..[Nguồn N] được cung cấp; "
+            "KHÔNG suy diễn hay bịa đặt Điều/Khoản, con số, thời hạn, mức phạt hoặc tên văn bản ngoài nguồn.\n"
+            "2. Trình bày câu trả lời gọn gàng theo từng gạch đầu dòng (`- ...`); MỖI ý pháp lý "
+            "(mỗi gạch đầu dòng / câu khẳng định có quy định, mốc tuổi, số liệu, điều kiện) "
+            "PHẢI gắn rõ Điều/Khoản, tên hoặc số hiệu văn bản và thẻ [Nguồn i] ngay tại ý đó "
+            "(không bỏ trống [Nguồn i] ở các ý con).\n"
+            "3. Gắn ĐÚNG [Nguồn i] tương ứng với tiêu đề của nguồn chứa Điều/Khoản đó — "
+            "KHÔNG gán [Nguồn i] của văn bản này cho Điều luật thuộc [Nguồn j] khác, "
+            "kể cả khi [Nguồn i] có nhắc chéo đến Điều luật kia.\n"
+            "4. Khi một ý tổng hợp từ nhiều văn bản, tách riêng từng thẻ nguồn `[Nguồn i] [Nguồn j]` "
+            "(không gộp kiểu `[Nguồn 1, 3]`) và ghép sát mỗi văn bản với đúng `[Nguồn i]` của nó "
+            "(ví dụ: theo Khoản 2 Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 3] và Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1]).\n"
+            "5. Hạn chế câu dẫn dài dòng không có trích dẫn; nếu dùng tiêu đề mục, viết ngắn gọn kết thúc bằng dấu `:` "
+            "và không đưa khẳng định pháp lý chưa trích dẫn vào câu mở đầu hay kết luận.\n"
+            '6. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "Không đủ thông tin trong tài liệu để trả lời."\n'
+            "7. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật."
         )
         user_prompt = (
             f"Câu hỏi: {question}\n\n"
             f"Các khía cạnh cần kiểm tra:\n{issues_summary}\n\n"
             f"Các tài liệu pháp luật liên quan:\n{context_text}"
             f"{correction_note}\n\n"
-            "Hãy trả lời câu hỏi dựa trên các tài liệu trên, kèm theo trích dẫn nguồn cụ thể."
+            "Hãy trả lời câu hỏi dựa trên các tài liệu trên. Đảm bảo mỗi ý pháp lý đều gắn đúng Điều/Khoản, "
+            "văn bản và thẻ [Nguồn i] khớp chính xác với tiêu đề nguồn tương ứng."
         )
 
         generation = self.llm.generate(system_prompt, user_prompt).strip()

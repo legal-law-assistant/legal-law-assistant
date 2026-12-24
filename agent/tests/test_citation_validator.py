@@ -281,3 +281,172 @@ def test_validate_distinguishes_phan_zero_vs_attached_phan_one():
     res_good = validator.validate(good_gen, [chunk_main, chunk_attached])
     assert res_good.is_valid is True
     assert res_good.citations[0].phan == 1 if hasattr(res_good, "citations") else True
+
+
+def _retirement_chunks() -> list[LegalDocumentChunk]:
+    return [
+        LegalDocumentChunk(
+            chunk_id="135_2020_nd_cp_d4_c1",
+            doc_code="",
+            document_name="Nghị định 135/2020/NĐ-CP",
+            document_number="135/2020/NĐ-CP",
+            domain="lao_dong",
+            article="Điều 4",
+            phan=0,
+            trich_dan="Điều 4 khoản 1-2, Nghị định 135/2020/NĐ-CP",
+            metadata={
+                "van_ban": "Nghị định 135/2020/NĐ-CP",
+                "ten_van_ban": "QUY ĐỊNH VỀ TUỔI NGHỈ HƯU",
+                "so_hieu": "135/2020/NĐ-CP",
+            },
+            content=(
+                "Tuổi nghỉ hưu của người lao động trong điều kiện lao động bình thường theo khoản 2 Điều 169 "
+                "của Bộ luật Lao động được quy định cụ thể như sau: 1. Kể từ ngày 01 tháng 01 năm 2021, "
+                "đủ 55 tuổi 04 tháng đối với lao động nữ; cứ mỗi năm tăng thêm 04 tháng đối với lao động nữ "
+                "cho đến khi đủ 60 tuổi vào năm 2035. 2. Lộ trình điều chỉnh: 2026 | 57 tuổi."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="135_2020_nd_cp_d5_c2",
+            doc_code="",
+            document_name="Nghị định 135/2020/NĐ-CP",
+            document_number="135/2020/NĐ-CP",
+            domain="lao_dong",
+            article="Điều 5",
+            phan=0,
+            trich_dan="Điều 5 khoản 2, Nghị định 135/2020/NĐ-CP",
+            metadata={
+                "van_ban": "Nghị định 135/2020/NĐ-CP",
+                "ten_van_ban": "QUY ĐỊNH VỀ TUỔI NGHỈ HƯU",
+                "so_hieu": "135/2020/NĐ-CP",
+            },
+            content=(
+                "2. Tuổi nghỉ hưu thấp nhất của người lao động quy định tại khoản 1 Điều này: "
+                "lao động nữ năm 2026 | 52 tuổi."
+            ),
+        ),
+        LegalDocumentChunk(
+            chunk_id="45_2019_qh14_d169",
+            doc_code="LD01",
+            document_name="Bộ luật 45/2019/QH14",
+            document_number="45/2019/QH14",
+            domain="lao_dong",
+            article="Điều 169",
+            phan=0,
+            trich_dan="Điều 169, Bộ luật 45/2019/QH14",
+            metadata={
+                "van_ban": "Bộ luật 45/2019/QH14",
+                "ten_van_ban": "LAO ĐỘNG Bộ luật Lao động số 45/2019/QH14 ngày 20 tháng 11 năm 2019",
+                "so_hieu": "45/2019/QH14",
+            },
+            content=(
+                "1. Người lao động bảo đảm điều kiện về thời gian đóng bảo hiểm xã hội được hưởng lương hưu "
+                "khi đủ tuổi nghỉ hưu. 2. Tuổi nghỉ hưu của người lao động trong điều kiện lao động bình thường "
+                "được điều chỉnh theo lộ trình cho đến khi đủ 62 tuổi đối với lao động nam vào năm 2028 và đủ 60 tuổi "
+                "đối với lao động nữ vào năm 2035."
+            ),
+        ),
+    ]
+
+
+def test_validate_ignores_markdown_headings_and_intro_sentences():
+    validator = CitationValidator()
+    chunks = _retirement_chunks()
+    generation = (
+        "### 1. Tuổi nghỉ hưu của lao động nữ năm 2026\n\n"
+        "Dựa trên các tài liệu được cung cấp, dưới đây là quy định chi tiết:\n\n"
+        "**Quy định chung**\n"
+        "- Theo Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1], trong điều kiện lao động bình thường, "
+        "tuổi nghỉ hưu của lao động nữ năm 2026 là 57 tuổi.\n"
+        "- Theo Khoản 2 Điều 5 Nghị định 135/2020/NĐ-CP [Nguồn 2], tuổi nghỉ hưu thấp nhất "
+        "của lao động nữ năm 2026 là 52 tuổi.\n\n"
+        "---\n"
+        "*Lưu ý: Thông tin trên chỉ mang tính tham khảo.*"
+    )
+    result = validator.validate(generation, chunks, question="Tuổi nghỉ hưu của lao động nữ năm 2026?")
+    assert result.is_valid is True
+    assert result.status == "VALID"
+    assert result.unsupported_claims == []
+    assert len(result.supported_claims) == 2
+
+    # Vẫn phải bắt được khẳng định pháp lý thiếu trích dẫn nằm trong câu trả lời Markdown
+    with_uncited = (
+        generation
+        + "\n- Ngoài ra lao động nữ được thưởng thêm 50 triệu đồng khi nghỉ hưu đúng tuổi."
+    )
+    res_uncited = validator.validate(with_uncited, chunks)
+    assert res_uncited.is_valid is False
+    assert res_uncited.status == "PARTIALLY_VALID"
+    assert len(res_uncited.unsupported_claims) == 1
+
+
+def test_validate_handles_multi_doc_synthesis_and_grouped_source_tags():
+    validator = CitationValidator()
+    chunks = _retirement_chunks()
+
+    # Tổng hợp đa văn bản với thẻ nguồn tách riêng ghép sát từng văn bản
+    gen_paired = (
+        "- Theo Khoản 2 Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 3] "
+        "và Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1], tuổi nghỉ hưu của lao động nữ "
+        "trong điều kiện bình thường tăng đến đủ 60 tuổi vào năm 2035 và năm 2026 là 57 tuổi [2026]."
+    )
+    res_paired = validator.validate(gen_paired, chunks)
+    assert res_paired.is_valid is True
+    assert res_paired.status == "VALID"
+    assert set(res_paired.claim_verifications[0].matched_chunk_ids) == {
+        "45_2019_qh14_d169",
+        "135_2020_nd_cp_d4_c1",
+    }
+    structured = validator.build_structured_citations(gen_paired, chunks, res_paired)
+    assert {c.chunk_id for c in structured} == {
+        "45_2019_qh14_d169",
+        "135_2020_nd_cp_d4_c1",
+    }
+
+    # Hỗ trợ thẻ nguồn gộp [Nguồn 1, 3] do LLM sinh ra và bỏ qua năm [2026]
+    gen_grouped = (
+        "- Theo Điều 4 Nghị định 135/2020/NĐ-CP và Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 1, 3], "
+        "tuổi nghỉ hưu lao động nữ năm [2026] là 57 tuổi và lộ trình đến đủ 60 tuổi vào năm 2035."
+    )
+    res_grouped = validator.validate(gen_grouped, chunks)
+    assert res_grouped.is_valid is True
+    assert res_grouped.status == "VALID"
+    assert not any("2026" in item for item in res_grouped.invalid_citations)
+
+
+def test_validate_prevents_cross_reference_source_misattribution():
+    validator = CitationValidator()
+    chunks = _retirement_chunks()
+
+    # Đúng: Điều 169 Bộ luật Lao động không có [Nguồn X] phải khớp Nguồn 3 (45/2019/QH14), không khớp Nguồn 1 (NĐ 135)
+    gen_no_idx = (
+        "- Theo Khoản 2 Điều 169 Bộ luật Lao động, tuổi nghỉ hưu của lao động nữ "
+        "được điều chỉnh đến đủ 60 tuổi vào năm 2035."
+    )
+    res_ok = validator.validate(gen_no_idx, chunks)
+    assert res_ok.is_valid is True
+    structured = validator.build_structured_citations(gen_no_idx, chunks, res_ok)
+    assert [c.chunk_id for c in structured] == ["45_2019_qh14_d169"]
+
+    # Sai: gán chéo [Nguồn 1] (NĐ 135 Điều 4) cho Điều 169 Bộ luật Lao động trong câu tổng hợp
+    gen_swapped = (
+        "- Theo Khoản 2 Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 1] "
+        "và Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 3], tuổi nghỉ hưu của lao động nữ năm 2026 là 57 tuổi."
+    )
+    res_swapped = validator.validate(gen_swapped, chunks)
+    assert res_swapped.is_valid is False
+    assert any(v.issue_type == "WRONG_ARTICLE_OR_LAW" for v in res_swapped.claim_verifications)
+
+
+def test_validate_does_not_merge_numbered_items_across_sources():
+    validator = CitationValidator()
+    chunks = _retirement_chunks()
+    generation = (
+        "1. Theo Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1], tuổi nghỉ hưu lao động nữ năm 2026 là 57 tuổi.\n"
+        "2. Lao động nữ làm việc trong điều kiện nặng nhọc năm 2026 được nghỉ hưu ở tuổi 52 tuổi."
+    )
+    result = validator.validate(generation, chunks)
+    assert result.is_valid is False
+    assert result.status == "PARTIALLY_VALID"
+    assert len(result.supported_claims) == 1
+    assert len(result.unsupported_claims) == 1
