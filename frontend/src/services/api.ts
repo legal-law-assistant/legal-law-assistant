@@ -18,7 +18,7 @@ import type {
   UserProfile,
 } from '../types/legal';
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://legal-law-assistant-api.vercel.app';
 const TOKEN_KEY = 'legal_ai_access_token';
 
 function getStoredToken(): string {
@@ -211,7 +211,7 @@ export const legalApi = {
       body: JSON.stringify({ sample_size: sampleSize }),
     }),
 
-  // Hợp đồng chuẩn nhóm (feature/backend + feature/agent LangGraph + feature/rag)
+  // Há»£p Ä‘á»“ng chuáº©n nhÃ³m (feature/backend + feature/agent LangGraph + feature/rag)
   askV1: (question: string, conversationId: string | null = null) =>
     apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
