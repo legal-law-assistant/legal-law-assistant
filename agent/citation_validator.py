@@ -17,6 +17,9 @@ from typing import Any, Sequence
 from langchain_core.documents import Document
 
 from agent.llm import BaseLLMClient, DeterministicLegalLLM, LangChainLLMAdapter
+from agent.answer_guards import (
+    article_clause_pairs, clause_numbers, is_clearly_non_legal, money_amounts, requests_fine_amount,
+)
 from agent.schemas import (
     CitationItem,
     CitationStatus,
@@ -274,6 +277,21 @@ def _article_match_strength(article_ref: str, chunk: LegalDocumentChunk) -> int:
     return 0
 
 
+def _clause_is_covered(article: str, number: int, chunk: LegalDocumentChunk) -> bool:
+    # A cross-reference in the body is not proof of the referenced clause.
+    if _article_match_strength(article, chunk) != 2 or not chunk.content.strip():
+        return False
+    declared = clause_numbers(chunk.clause or "")
+    if not declared:
+        declared = {n for a, n in article_clause_pairs(chunk.trich_dan or "")
+                    if normalize_vi(a) == normalize_vi(article)}
+    numbered = {int(n) for n in re.findall(r"(?:^|\s)(\d+)\.\s+(?=[A-ZĐÀ-Ỹ])", chunk.content)}
+    if len(declared) == 1:
+        return number in declared
+    # A range label must not be mistaken for the presence of every clause body.
+    return number in numbered and (not declared or number in declared)
+
+
 def _article_matches_chunk(article_ref: str, chunk: LegalDocumentChunk) -> bool:
     return _article_match_strength(article_ref, chunk) > 0
 
@@ -522,6 +540,9 @@ class CitationValidator:
             )
 
         is_refusal = _is_refusal_answer(gen_text)
+        if question and is_clearly_non_legal(question):
+            return ValidationResult(is_valid=False, status="NOT_VALIDATED",
+                                    reason="Câu hỏi ngoài phạm vi pháp luật; không xác minh trích dẫn.")
 
         # Trường hợp không có tài liệu truy xuất
         if not chunks:
@@ -535,15 +556,15 @@ class CitationValidator:
             )
 
         # Nếu là câu trả lời từ chối trung thực ("Không đủ thông tin...") khi tài liệu không khớp
-        if is_refusal and not extract_article_refs(gen_text) and not extract_source_indices(gen_text):
+        if (is_refusal and not extract_article_refs(gen_text) and not extract_source_indices(gen_text)
+                and not extract_doc_numbers(gen_text) and not extract_doc_codes(gen_text) and not money_amounts(gen_text)):
             return ValidationResult(
-                is_valid=True,
-                status="VALID",
-                reason="Hệ thống thừa nhận không đủ thông tin trong tài liệu nguồn thay vì suy đoán.",
-                supported_claims=[gen_text],
+                is_valid=False,
+                status="NOT_VALIDATED",
+                reason="Hệ thống thừa nhận không đủ thông tin; chưa xác minh được trích dẫn.",
                 unsupported_claims=[],
-                citation_accuracy=1.0,
-                citation_completeness=1.0,
+                citation_accuracy=0.0,
+                citation_completeness=0.0,
             )
 
         # 1. Kiểm tra trích dẫn toàn cục ([Nguồn X], Điều luật, Mã văn bản, Số hiệu, Tên văn bản)
@@ -594,7 +615,9 @@ class CitationValidator:
                 continue
 
             if _is_heading_or_reset_line(stripped):
-                active_lead_refs = ""
+                plain_heading = strip_markdown(stripped)
+                active_lead_refs = (plain_heading if extract_source_indices(plain_heading)
+                                    and extract_article_refs(plain_heading) else "")
                 continue
 
             # Bỏ qua dòng tiêu đề bảng Markdown đứng ngay trước dòng phân cách |---|
@@ -613,10 +636,10 @@ class CitationValidator:
                 if lead_cits and any(
                     r.startswith("[Nguồn") or r.startswith("Điều") or "/" in r for r in lead_cits
                 ):
-                    active_lead_refs = " ".join(lead_cits)
+                    active_lead_refs = strip_markdown(stripped)
                 continue
 
-            is_new_bullet = bool(_LEADING_BULLET_RE.match(stripped))
+            is_new_bullet = bool(_LEADING_BULLET_RE.match(stripped) or _LEADING_SECTION_NUM_RE.match(stripped))
             is_table_row = stripped.startswith("|") and stripped.endswith("|")
             is_lettered_sub = bool(re.match(r"^[a-zđ]\)\s+", stripped, flags=re.IGNORECASE))
 
@@ -652,7 +675,7 @@ class CitationValidator:
             if header_cits and any(
                 r.startswith("[Nguồn") or r.startswith("Điều") or "/" in r for r in header_cits
             ):
-                sibling_refs = " ".join(header_cits)
+                sibling_refs = strip_markdown(header_slice)
             else:
                 tag_only_cits = [
                     r for r in block_cits if r.startswith("[Nguồn") or re.match(r"^\[[A-Z]{2}\d{2}\]$", r)
@@ -700,16 +723,29 @@ class CitationValidator:
             missing_aspects.append(miss["reason"])
             suggested_queries.append(miss["query"])
 
-        # 4. Kiểm tra ngữ nghĩa bổ sung bằng LLM (nếu cấu hình LLM thực hoặc custom mock)
+        # Check that the question's requested result was actually supplied.
+        missing_required_answer = False
+        if question and requests_fine_amount(question):
+            if not set().union(*(money_amounts(c) for c in supported_claims)):
+                missing_required_answer = True
+                missing_aspects.append("Câu hỏi yêu cầu mức tiền phạt nhưng chưa có mức tiền được evidence hỗ trợ.")
+                suggested_queries.append(question + " mức tiền phạt cụ thể")
+
+        # A missing/malformed semantic verdict is not a positive verdict.
+        semantic_unavailable = False
+        semantic_rejected = False
         if strict_llm and not isinstance(self.llm, DeterministicLegalLLM):
-            llm_verdict = self._run_llm_validation(gen_text, chunks)
-            if llm_verdict is not None and not llm_verdict.get("is_valid", True):
-                for bad_claim in llm_verdict.get("unsupported_claims", []):
+            llm_verdict = self._run_llm_validation(gen_text, chunks, question=question)
+            if not llm_verdict or not isinstance(llm_verdict.get("is_valid"), bool):
+                semantic_unavailable = True
+                missing_aspects.append("LLM Validator: không nhận được kết quả xác minh hợp lệ.")
+            elif not llm_verdict["is_valid"] or llm_verdict.get("unsupported_claims"):
+                semantic_rejected = True
+                for bad_claim in llm_verdict.get("unsupported_claims") or []:
                     if bad_claim and bad_claim not in unsupported_claims:
                         unsupported_claims.append(str(bad_claim))
-                llm_reason = str(llm_verdict.get("reason") or "").strip()
-                if llm_reason:
-                    missing_aspects.append(f"LLM Validator: {llm_reason}")
+                llm_reason = str(llm_verdict.get("reason") or "Khẳng định chưa được nguồn hỗ trợ.").strip()
+                missing_aspects.append(f"LLM Validator: {llm_reason}")
 
         # 5. Tổng hợp kết quả và trạng thái CitationStatus
         total_claims = max(len(claim_verifications), 1)
@@ -720,7 +756,8 @@ class CitationValidator:
         accuracy = round(valid_cited_items / total_cited_items, 4)
 
         has_citations = bool(src_indices or all_articles or all_doc_codes or all_doc_numbers)
-        has_errors = bool(invalid_citations or unsupported_claims or amendment_missing or not has_citations)
+        has_errors = bool(invalid_citations or unsupported_claims or amendment_missing or not has_citations
+                          or missing_required_answer or semantic_rejected or semantic_unavailable)
 
         if not has_errors:
             status: CitationStatus = "VALID"
@@ -729,7 +766,14 @@ class CitationValidator:
                 f"Hợp lệ: toàn bộ {len(supported_claims)}/{len(claim_verifications)} "
                 f"khẳng định pháp lý được nguồn trích dẫn hỗ trợ chính xác."
             )
-        elif supported_claims and not invalid_citations and len(unsupported_claims) < len(claim_verifications):
+        elif semantic_unavailable and not (
+            invalid_citations or unsupported_claims or amendment_missing or missing_required_answer or not has_citations
+        ):
+            status = "NOT_VALIDATED"
+            is_valid = False
+            reason = "Chưa hoàn thành kiểm chứng ngữ nghĩa."
+        elif (supported_claims and not invalid_citations and len(unsupported_claims) < len(claim_verifications)
+              and not semantic_rejected and not semantic_unavailable and not missing_required_answer):
             status = "PARTIALLY_VALID"
             is_valid = False
             reason = (
@@ -766,6 +810,8 @@ class CitationValidator:
         inherited_refs: str = "",
     ) -> ClaimVerification:
         """Đối chiếu một câu khẳng định với các đoạn tài liệu đã truy xuất (đơn hoặc đa văn bản)."""
+        sentence = strip_markdown(sentence)
+        inherited_refs = strip_markdown(inherited_refs)
         ref_source = f"{sentence} {inherited_refs}".strip() if inherited_refs else sentence
         cited_refs = extract_citations_strings(ref_source)
         src_indices = extract_source_indices(ref_source)
@@ -859,7 +905,8 @@ class CitationValidator:
             ) if span_arts else True
             doc_ok = _doc_matches_chunk(span_codes, span_nums, span_titles, bound_chunk)
             phan_ok = _phan_matches_claim(span, bound_chunk)
-            if not (arts_ok and doc_ok and phan_ok):
+            clauses_ok = all(_clause_is_covered(a, n, bound_chunk) for a, n in article_clause_pairs(span))
+            if not (arts_ok and doc_ok and phan_ok and clauses_ok):
                 return ClaimVerification(
                     claim=sentence,
                     cited_refs=cited_refs,
@@ -1065,6 +1112,42 @@ class CitationValidator:
                 reason="Trích dẫn Điều luật hoặc văn bản không có trong kết quả truy xuất.",
             )
 
+        # Verify explicit clause/article pairs against the same evidence chunk.
+        attribution = ref_source
+        if ":" in sentence:
+            head = sentence.split(":", 1)[0]
+            if extract_source_indices(head) and extract_article_refs(head):
+                attribution = f"{head} {inherited_refs}"
+        pairs = article_clause_pairs(attribution)
+        if pairs:
+            scoped = [ch for ch in matched_chunks if any(_clause_is_covered(a, n, ch) for a, n in pairs)]
+            missing = [(a, n) for a, n in pairs if not any(_clause_is_covered(a, n, ch) for ch in scoped)]
+            if missing:
+                return ClaimVerification(
+                    claim=sentence, cited_refs=cited_refs, supported=False,
+                    matched_chunk_ids=[ch.chunk_id for ch in matched_chunks],
+                    issue_type="WRONG_ARTICLE_OR_LAW",
+                    reason="Không có evidence đúng Điều/Khoản: " + ", ".join(f"{a} khoản {n}" for a, n in missing),
+                )
+            paired_articles = {normalize_vi(a) for a, _ in pairs}
+            matched_chunks = [ch for ch in matched_chunks if ch in scoped or not any(
+                _article_match_strength(a, ch) == 2 for a in paired_articles)]
+
+        # Money amounts must occur in the actual source content, not metadata.
+        claim_money = money_amounts(sentence)
+        if claim_money:
+            if is_multi_source:
+                money_ok = claim_money <= set().union(*(money_amounts(ch.content) for ch in matched_chunks))
+            else:
+                matched_chunks = [ch for ch in matched_chunks if claim_money <= money_amounts(ch.content)]
+                money_ok = bool(matched_chunks)
+            if not money_ok:
+                return ClaimVerification(
+                    claim=sentence, cited_refs=cited_refs, supported=False,
+                    issue_type="MISATTRIBUTED_QUOTE",
+                    reason="Mức tiền trong câu trả lời không xuất hiện đầy đủ trong evidence.",
+                )
+
         # Kiểm tra đối chiếu nội dung & con số pháp lý
         claim_tokens = set(tokenize_vi(sentence))
         claim_nums = _extract_numeric_claims(sentence)
@@ -1216,10 +1299,11 @@ class CitationValidator:
         self,
         generation: str,
         chunks: list[LegalDocumentChunk],
+        question: str = "",
     ) -> dict[str, Any] | None:
         """Gọi LLM kiểm tra đối chiếu ngữ nghĩa mức sâu (semantic entailment)."""
         docs_text = "\n\n".join(
-            f"[Nguồn {i + 1}] ({ch.document_name} [{ch.doc_code}] - {ch.article or ''}):\n{ch.content}"
+            f"[Nguồn {i + 1}] ({ch.document_name} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''}):\n{ch.content}"
             for i, ch in enumerate(chunks)
         )
         system_prompt = (
@@ -1227,9 +1311,12 @@ class CitationValidator:
             "Đối chiếu câu trả lời với các tài liệu nguồn. Trả về JSON gồm:\n"
             '{"is_valid": bool, "reason": str, "unsupported_claims": [str]}.\n'
             "Chỉ đánh dấu is_valid=true khi mọi khẳng định pháp lý và Điều/Khoản "
-            "đều được nguồn hỗ trợ chính xác."
+            "đều được nguồn hỗ trợ chính xác. Câu trả lời phải giải quyết trực tiếp câu hỏi; "
+            "kiểm tra mức tiền, điều kiện vi phạm và loại phương tiện nếu được hỏi. "
+            "Nếu không đủ evidence hoặc câu trả lời chỉ nêu quy định chung thì is_valid=false."
         )
         user_prompt = (
+            f"Câu hỏi cần giải quyết:\n{question}\n\n"
             f"Câu trả lời của hệ thống:\n{generation}\n\n"
             f"Các tài liệu nguồn:\n{docs_text}\n\n"
             "Hãy trả về JSON đánh giá."
@@ -1311,10 +1398,12 @@ class CitationValidator:
                 )
                 for v in validation_result.claim_verifications
             )
+            good_for_chunk = any(v.supported and (v.matched_chunk_id == ch.chunk_id or ch.chunk_id in v.matched_chunk_ids)
+                                 for v in validation_result.claim_verifications)
             item_status: CitationStatus = (
-                "VALID"
-                if validation_result.is_valid
-                else ("INVALID" if bad_for_chunk else validation_result.status)
+                "INVALID" if bad_for_chunk else "VALID" if good_for_chunk and validation_result.is_valid
+                else "PARTIALLY_VALID" if good_for_chunk and validation_result.status == "PARTIALLY_VALID"
+                else "NOT_VALIDATED"
             )
             chunk_clauses = extract_clause_refs(ch.content)
             chunk_points = extract_point_refs(ch.content)
@@ -1327,8 +1416,8 @@ class CitationValidator:
                     document_name=ch.document_name,
                     document_number=ch.document_number,
                     article=ch.article or (extract_article_refs(ch.content)[0] if extract_article_refs(ch.content) else None),
-                    clause=ch.clause or (chunk_clauses[0] if chunk_clauses else None),
-                    point=ch.point or (chunk_points[0] if chunk_points else None),
+                    clause=ch.clause,
+                    point=ch.point,
                     url=ch.url,
                     excerpt=excerpt_text,
                     validation_status=item_status,

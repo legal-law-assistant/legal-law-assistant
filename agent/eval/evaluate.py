@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from agent.citation_validator import CitationValidator
+from agent.answer_guards import money_amounts, requests_fine_amount
 from agent.config import AgentConfig
 from agent.corpus import load_eval_dataset, load_legal_catalog, load_seed_corpus
 from agent.llm import BaseLLMClient, create_llm_client
@@ -32,7 +33,7 @@ from agent.nodes import AgentNodes
 from agent.retriever import BaseRetriever, InMemoryLegalRetriever, RagCallableAdapter
 from agent.runner import LegalAssistantAgent
 from agent.schemas import LegalDocumentChunk
-from agent.text_utils import extract_article_refs, extract_doc_codes, extract_doc_numbers, normalize_vi
+from agent.text_utils import extract_article_refs, extract_doc_codes, extract_doc_numbers, extract_source_indices, normalize_vi
 
 SYSTEM_CONFIGS = (
     "llm_only",
@@ -51,7 +52,7 @@ def _compute_recall_at_k(
     use_qdrant: bool = False,
 ) -> float:
     if not is_answerable:
-        return 1.0
+        return 0.0  # not applicable; exclude from aggregate retrieval recall
     if not use_qdrant and expected_chunk_ids:
         ret_ids = {c.chunk_id for c in retrieved}
         hits = sum(1 for cid in expected_chunk_ids if cid in ret_ids)
@@ -71,7 +72,7 @@ def _compute_recall_at_k(
             art_norm = normalize_vi(art)
             if any(
                 (ch.document_number in expected_so_hieu or ch.doc_code in expected_doc_codes)
-                and (art_norm in normalize_vi(ch.article or "") or art_norm in normalize_vi(ch.trich_dan or ""))
+                and art_norm in {normalize_vi(a) for a in extract_article_refs(ch.article or ch.trich_dan or "")}
                 for ch in retrieved
             ):
                 hits += 1
@@ -88,6 +89,18 @@ def _compute_recall_at_k(
     return 1.0
 
 
+def _clean_refusal(answer: str) -> bool:
+    norm = normalize_vi(answer)
+    markers = ("khong du thong tin", "chua du thong tin", "khong tim thay",
+               "chua tim thay", "khong du can cu", "khong thuoc pham vi")
+    import re
+    return (any(m in norm for m in markers)
+            and not re.search(r"\b(?:nhung|tuy nhien|du vay|co quyen|duoc quyen|phai tra|bi phat)\b", norm)
+            and not extract_article_refs(answer) and not extract_source_indices(answer)
+            and not extract_doc_codes(answer) and not extract_doc_numbers(answer)
+            and not money_amounts(answer))
+
+
 def _compute_answer_accuracy(
     answer: str,
     expected_keywords: list[str],
@@ -95,8 +108,7 @@ def _compute_answer_accuracy(
 ) -> float:
     ans_norm = normalize_vi(answer)
     if not is_answerable:
-        refusal_markers = ("khong du thong tin", "chua du thong tin", "khong tim thay", "khong du can cu")
-        return 1.0 if any(m in ans_norm for m in refusal_markers) else 0.0
+        return 1.0 if _clean_refusal(answer) else 0.0
     if not expected_keywords:
         return 1.0 if ans_norm else 0.0
     hits = sum(1 for kw in expected_keywords if normalize_vi(kw) in ans_norm)
@@ -110,6 +122,8 @@ def _compute_citation_metrics(
     expected_doc_codes: list[str],
     is_answerable: bool,
     validator: CitationValidator,
+    question: str = "",
+    validation_result: Any = None,
 ) -> tuple[float, float, float]:
     """Trả về (citation_accuracy, citation_completeness, hallucination_flag)."""
     ans_norm = normalize_vi(answer)
@@ -119,15 +133,19 @@ def _compute_citation_metrics(
     )
 
     if not is_answerable:
-        if refused and not extract_article_refs(answer):
+        if _clean_refusal(answer):
             return 1.0, 1.0, 0.0
         return 0.0, 0.0, 1.0
 
     # Câu trả lời cho câu hỏi trả lời được
-    if refused:
+    if _clean_refusal(answer):
         return 0.0, 0.0, 0.0
 
-    val_res = validator.validate(answer, retrieved)
+    val_res = validation_result or validator.validate(answer, retrieved, question=question)
+    if not val_res.is_valid:
+        # Strict grounded metrics; missing answers are not themselves hallucinations.
+        hallucinated = float(bool(val_res.invalid_citations or val_res.unsupported_claims))
+        return 0.0, 0.0, hallucinated
     cited_articles = {normalize_vi(a) for a in extract_article_refs(answer)}
     cited_codes = set(extract_doc_codes(answer))
     cited_nums = {normalize_vi(n) for n in extract_doc_numbers(answer)}
@@ -179,6 +197,7 @@ def _run_single_config(
     retrieved: list[LegalDocumentChunk] = []
     answer = ""
     self_corrected = False
+    final_validation = None
 
     if config_name == "llm_only":
         answer = llm.generate(
@@ -213,7 +232,7 @@ def _run_single_config(
         retrieved = state.get("documents") or []
         answer = state.get("generation", "")
     elif config_name == "full_system":
-        # Chỉ chạy agent MỘT lần: lấy câu trả lời và tài liệu từ cùng một lượt
+        # One invocation: answer, evidence, status and latency share the same run.
         state = {
             "question": question,
             "conversation_id": None,
@@ -225,6 +244,9 @@ def _run_single_config(
         retrieved = final_state.get("documents") or []
         answer = final_state.get("generation", "")
         self_corrected = bool(final_state.get("self_corrected", False))
+        from agent.schemas import ValidationResult
+        if final_state.get("validation_result"):
+            final_validation = ValidationResult(**final_state["validation_result"])
     else:
         raise ValueError(f"Cấu hình không hợp lệ: {config_name}")
 
@@ -238,6 +260,10 @@ def _run_single_config(
         use_qdrant=use_qdrant,
     )
     ans_acc = _compute_answer_accuracy(answer, expected_keywords, is_answerable)
+    if is_answerable and requests_fine_amount(question) and not money_amounts(answer):
+        ans_acc = 0.0
+    if is_answerable and final_validation is not None and not final_validation.is_valid:
+        ans_acc = 0.0
     cit_acc, cit_comp, halluc = _compute_citation_metrics(
         answer=answer,
         retrieved=retrieved,
@@ -245,6 +271,8 @@ def _run_single_config(
         expected_doc_codes=expected_doc_codes,
         is_answerable=is_answerable,
         validator=validator,
+        question=question,
+        validation_result=final_validation,
     )
 
     return {
@@ -252,6 +280,12 @@ def _run_single_config(
         "category": item["category"],
         "domain": item["domain"],
         "recall_at_k": recall_k,
+        "is_answerable": is_answerable,
+        "question": question,
+        "answer": answer,
+        "citation_status": final_validation.status if final_validation is not None else "NOT_VALIDATED",
+        "validation_reason": final_validation.reason if final_validation is not None else None,
+        "retrieved_chunk_ids": [d.chunk_id for d in retrieved],
         "answer_accuracy": ans_acc,
         "citation_accuracy": cit_acc,
         "citation_completeness": cit_comp,
@@ -287,6 +321,7 @@ def run_benchmark(
 
     summary: dict[str, dict[str, float]] = {}
     by_category: dict[str, dict[str, dict[str, float]]] = {}
+    details: dict[str, list[dict[str, Any]]] = {}
 
     for sys_name in SYSTEM_CONFIGS:
         rows = [
@@ -302,10 +337,12 @@ def run_benchmark(
             )
             for item in dataset
         ]
+        details[sys_name] = rows
+        answerable_rows = [r for r in rows if r["is_answerable"]]
         n = max(len(rows), 1)
         summary[sys_name] = {
             "count": float(len(rows)),
-            "recall_at_k": round(sum(r["recall_at_k"] for r in rows) / n, 4),
+            "recall_at_k": round(sum(r["recall_at_k"] for r in answerable_rows) / max(len(answerable_rows), 1), 4),
             "answer_accuracy": round(sum(r["answer_accuracy"] for r in rows) / n, 4),
             "citation_accuracy": round(sum(r["citation_accuracy"] for r in rows) / n, 4),
             "citation_completeness": round(sum(r["citation_completeness"] for r in rows) / n, 4),
@@ -320,7 +357,7 @@ def run_benchmark(
         by_category[sys_name] = {
             cat: {
                 "count": float(len(c_rows)),
-                "recall_at_k": round(sum(r["recall_at_k"] for r in c_rows) / len(c_rows), 4),
+                "recall_at_k": round(sum(r["recall_at_k"] for r in c_rows if r["is_answerable"]) / max(sum(r["is_answerable"] for r in c_rows), 1), 4),
                 "answer_accuracy": round(sum(r["answer_accuracy"] for r in c_rows) / len(c_rows), 4),
                 "citation_accuracy": round(sum(r["citation_accuracy"] for r in c_rows) / len(c_rows), 4),
                 "citation_completeness": round(sum(r["citation_completeness"] for r in c_rows) / len(c_rows), 4),
@@ -334,6 +371,7 @@ def run_benchmark(
         "total_questions": len(dataset),
         "summary": summary,
         "by_category": by_category,
+        "details": details,
     }
 
 
