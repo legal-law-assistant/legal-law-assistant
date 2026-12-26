@@ -213,10 +213,7 @@ def _run_single_config(
         retrieved = state.get("documents") or []
         answer = state.get("generation", "")
     elif config_name == "full_system":
-        resp = full_agent.ask(question)
-        answer = resp.answer
-        self_corrected = resp.self_corrected
-        # Lấy lại tập tài liệu từ run của agent để đo Recall@K chính xác
+        # Chỉ chạy agent MỘT lần: lấy câu trả lời và tài liệu từ cùng một lượt
         state = {
             "question": question,
             "conversation_id": None,
