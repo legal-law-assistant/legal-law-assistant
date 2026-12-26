@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LEGAL AI ASSISTANT — Interactive Swagger / OpenAPI Explorer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+  <style>
+    body {
+      background:
+        radial-gradient(circle at 20% 20%, rgba(139, 92, 246, 0.24) 0%, transparent 45%),
+        radial-gradient(circle at 80% 15%, rgba(53, 217, 242, 0.20) 0%, transparent 48%),
+        radial-gradient(circle at 50% 88%, rgba(217, 70, 239, 0.14) 0%, transparent 50%),
+        linear-gradient(155deg, #080b1e 0%, #160e33 50%, #080b1e 100%);
+      color: #f1f5ff;
+      font-family: "Be Vietnam Pro", system-ui, sans-serif;
+      min-height: 100vh;
+    }
+    code, pre, textarea.mono { font-family: "JetBrains Mono", Consolas, monospace; }
+    .glass {
+      background: linear-gradient(145deg, rgba(33, 18, 63, 0.80), rgba(8, 11, 30, 0.90));
+      border: 1px solid rgba(139, 92, 246, 0.34);
+      box-shadow: 0 12px 32px rgba(4, 5, 18, 0.52), inset 0 1px 0 rgba(53, 217, 242, 0.14);
+      backdrop-filter: blur(16px);
+    }
+  </style>
+</head>
+<body class="pb-12">
+  <header class="sticky top-0 z-30 border-b border-[#8B5CF6]/30 bg-[#080B1E]/90 backdrop-blur-md">
+    <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-9 h-9 rounded-xl bg-gradient-to-br from-[#8B5CF6] to-[#35D9F2] text-white flex items-center justify-center font-extrabold shrink-0 shadow-[0_0_16px_rgba(139,92,246,0.45)]">API</div>
+        <div class="min-w-0">
+          <div class="text-sm font-extrabold text-[#F1F5FF] truncate">LEGAL AI ASSISTANT — Swagger OpenAPI 3.1</div>
+          <div class="text-[11px] text-[#35D9F2] truncate">Interactive REST API Tester (Hoạt động cả FastAPI Localhost & GitHub Pages)</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <a href="./" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#8B5CF6]/25 hover:bg-[#8B5CF6]/40 text-[#DDD6FE] border border-[#8B5CF6]/45 transition">Về 3D World</a>
+        <a href="./portal.html" class="px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#21123F]/80 hover:bg-[#21123F] text-[#F1F5FF] border border-[#35D9F2]/35 transition">Mở Portal</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-5">
+    <div class="glass rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="space-y-0.5">
+        <div class="text-xs font-bold text-cyan-300 uppercase">Live OpenAPI Specification</div>
+        <div class="text-sm text-slate-200">Nhấn vào bất kỳ endpoint nào, chỉnh sửa JSON body tùy ý và bấm <strong>Execute</strong> để chạy thật!</div>
+      </div>
+      <span id="runtimeModeTag" class="px-3 py-1 rounded-full text-xs font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">READY · 200 OK</span>
+    </div>
+
+    <div id="endpointsContainer" class="space-y-4"></div>
+  </main>
+
+  <script src="/static/js/api.js"></script>
+  <script>
+    const ENDPOINT_GROUPS = [
+      {
+        tag: 'System & Health',
+        items: [
+          { method: 'GET', path: '/api/status', summary: 'Kiểm tra trạng thái Database, Qdrant, LLM, RAG, Agent, Citation Validator' },
+          { method: 'GET', path: '/api/statistics', summary: 'Thống kê tổng quan câu hỏi, văn bản và lượt tra cứu' },
+          { method: 'GET', path: '/api/version', summary: 'Thông tin phiên bản phần mềm (Software Version)' },
+        ],
+      },
+      {
+        tag: 'Legal Chat & History',
+        items: [
+          {
+            method: 'POST',
+            path: '/api/chat',
+            summary: 'Đặt câu hỏi pháp luật — chạy đủ 7 bước RAG → Multi-Agent → Citation Validator',
+            sampleBody: { question: 'Điều kiện chuyển nhượng quyền sử dụng đất là gì?', as_of_date: null, simulate_self_correction: false },
+          },
+          { method: 'GET', path: '/api/history?limit=20', summary: 'Danh sách lịch sử tra cứu pháp luật' },
+        ],
+      },
+      {
+        tag: 'RAG Library & Legal Documents',
+        items: [
+          {
+            method: 'POST',
+            path: '/api/rag/search',
+            summary: 'Truy xuất đoạn văn bản pháp luật liên quan nhất (Top-K chunks)',
+            sampleBody: { query: 'quyền và nghĩa vụ của người sử dụng đất', top_k: 5, score_threshold: 0.15 },
+          },
+          { method: 'GET', path: '/api/legal-documents', summary: 'Liệt kê toàn bộ 20 văn bản pháp luật thật trong kho dữ liệu' },
+          { method: 'GET', path: '/api/legal-documents/stats', summary: 'Thống kê tổng số văn bản, chunks và trạng thái đồng bộ Qdrant' },
+        ],
+      },
+      {
+        tag: 'AI Agent & Citation Validator',
+        items: [
+          {
+            method: 'POST',
+            path: '/api/agent/analyze',
+            summary: 'Phân rã câu hỏi phức tạp thành nhiều nhánh pháp lý và sub-query',
+            sampleBody: { question: 'Công ty đơn phương chấm dứt hợp đồng lao động với người lao động.' },
+          },
+          { method: 'GET', path: '/api/agent/status', summary: 'Trạng thái và số liệu vận hành LangGraph Agent' },
+          {
+            method: 'POST',
+            path: '/api/citations/validate',
+            summary: 'Kiểm chứng nhận định pháp lý (Legal Claim) theo 6 tiêu chí',
+            sampleBody: {
+              claim: 'Người sử dụng đất được thực hiện quyền chuyển nhượng quyền sử dụng đất khi đáp ứng điều kiện luật định.',
+              document_name: 'LUẬT ĐẤT ĐAI',
+              article: null,
+              evidence: null,
+            },
+          },
+          { method: 'GET', path: '/api/citations/report', summary: 'Báo cáo tổng hợp tỷ lệ PASS / FAIL / UNVERIFIED' },
+        ],
+      },
+      {
+        tag: 'Questions & Evaluation',
+        items: [
+          { method: 'GET', path: '/api/questions/categories', summary: 'Danh sách 17 nhóm chủ đề câu hỏi kiểm thử' },
+          { method: 'GET', path: '/api/questions?page=1&page_size=10', summary: 'Truy vấn bộ 269 câu hỏi benchmark' },
+          { method: 'GET', path: '/api/evaluation/results', summary: 'Xem kết quả đo độ chính xác 4 biến thể hệ thống' },
+        ],
+      },
+    ];
+
+    function methodColor(m) {
+      if (m === 'GET') return 'bg-sky-500/25 text-sky-200 border-sky-400/50';
+      if (m === 'POST') return 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50';
+      if (m === 'PUT') return 'bg-amber-500/25 text-amber-200 border-amber-400/50';
+      return 'bg-rose-500/25 text-rose-200 border-rose-400/50';
+    }
+
+    function renderEndpoints() {
+      const host = document.getElementById('endpointsContainer');
+      const modeTag = document.getElementById('runtimeModeTag');
+      if (modeTag && window.LegalApp?.isStaticPreview?.()) {
+        modeTag.textContent = 'STANDALONE ENGINE · 100% INTERACTIVE';
+      }
+
+      let idx = 0;
+      host.innerHTML = ENDPOINT_GROUPS.map((grp) => `
+        <section class="glass rounded-2xl overflow-hidden">
+          <div class="px-5 py-3 bg-slate-950/70 border-b border-white/10 font-bold text-sm text-cyan-300">${grp.tag}</div>
+          <div class="divide-y divide-white/10">
+            ${grp.items.map((ep) => {
+              const id = `ep_${idx++}`;
+              const hasBody = ep.method !== 'GET';
+              return `
+                <details class="group p-4">
+                  <summary class="list-none cursor-pointer flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <span class="px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold border ${methodColor(ep.method)}">${ep.method}</span>
+                      <code class="text-xs sm:text-sm font-semibold text-white">${ep.path}</code>
+                    </div>
+                    <span class="text-xs text-slate-300">${ep.summary}</span>
+                  </summary>
+                  <div class="mt-3 pt-3 border-t border-white/10 space-y-3">
+                    <div class="flex flex-wrap gap-2">
+                      <input id="${id}_path" type="text" value="${ep.path}"
+                        class="flex-1 px-3 py-1.5 rounded-xl text-xs mono bg-slate-950/90 border border-white/15 text-cyan-100 focus:outline-none focus:border-cyan-400" />
+                      <button type="button" onclick="execEndpoint('${id}', '${ep.method}')"
+                        class="px-4 py-1.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-400 to-blue-600 text-slate-950 hover:brightness-110 transition">
+                        Execute ▶
+                      </button>
+                    </div>
+                    ${hasBody ? `
+                      <div>
+                        <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">Request JSON Body</label>
+                        <textarea id="${id}_body" rows="4"
+                          class="w-full p-3 rounded-xl text-xs mono bg-slate-950/90 border border-white/15 text-emerald-200 focus:outline-none focus:border-cyan-400">${JSON.stringify(ep.sampleBody || {}, null, 2)}</textarea>
+                      </div>
+                    ` : ''}
+                    <div id="${id}_out" class="hidden space-y-1.5">
+                      <div class="flex items-center justify-between text-[11px]">
+                        <span class="font-bold text-cyan-300">Response</span>
+                        <span id="${id}_meta" class="font-mono text-emerald-300"></span>
+                      </div>
+                      <pre id="${id}_json" class="p-3 rounded-xl bg-slate-950 border border-cyan-400/25 text-xs text-slate-100 overflow-x-auto max-h-96"></pre>
+                    </div>
+                  </div>
+                </details>
+              `;
+            }).join('')}
+          </div>
+        </section>
+      `).join('');
+    }
+
+    async function execEndpoint(id, method) {
+      const path = document.getElementById(`${id}_path`).value.trim();
+      const bodyEl = document.getElementById(`${id}_body`);
+      const outBox = document.getElementById(`${id}_out`);
+      const metaEl = document.getElementById(`${id}_meta`);
+      const jsonEl = document.getElementById(`${id}_json`);
+      outBox.classList.remove('hidden');
+      jsonEl.textContent = 'Executing...';
+      const t0 = performance.now();
+      try {
+        const opts = { method };
+        if (bodyEl) opts.body = bodyEl.value;
+        const data = await window.LegalApp.api(path, opts);
+        const ms = Math.round(performance.now() - t0);
+        metaEl.textContent = `200 OK · ${ms} ms`;
+        metaEl.className = 'font-mono text-emerald-300 font-bold';
+        jsonEl.textContent = JSON.stringify(data, null, 2);
+      } catch (err) {
+        const ms = Math.round(performance.now() - t0);
+        metaEl.textContent = `ERROR · ${ms} ms`;
+        metaEl.className = 'font-mono text-rose-300 font-bold';
+        jsonEl.textContent = JSON.stringify({ error: err.message }, null, 2);
+      }
+    }
+
+    document.addEventListener('DOMContentLoaded', renderEndpoints);
+  </script>
+</body>
+</html>

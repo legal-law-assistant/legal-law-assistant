@@ -167,10 +167,28 @@ class OpenAICompatibleClient(BaseLLMClient):
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
         }
+        import time
+
         with httpx.Client(timeout=self.timeout_seconds) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+            last_exc: Exception | None = None
+            for attempt in range(4):
+                resp = client.post(url, json=payload, headers=headers)
+                if resp.status_code == 429 and attempt < 3:
+                    retry_after = resp.headers.get("Retry-After")
+                    wait_s = float(retry_after) if (retry_after and retry_after.isdigit()) else float(2 ** (attempt + 1))
+                    time.sleep(min(wait_s, 15.0))
+                    continue
+                try:
+                    resp.raise_for_status()
+                except httpx.HTTPStatusError as exc:
+                    last_exc = exc
+                    raise
+                data = resp.json()
+                break
+            else:
+                if last_exc:
+                    raise last_exc
+                data = {}
 
         choices = data.get("choices") or []
         if not choices:

@@ -1,0 +1,124 @@
+'use client';
+
+import { Suspense, useEffect, useState } from 'react';
+import { Canvas } from '@react-three/fiber';
+import { Sparkles } from '@react-three/drei';
+import { ZONES, type AgentAnimationState, type VideoId, type ZoneId } from '../../data/worldData';
+import type { CitationStatus } from '../../types/legal';
+import { AiAssistantCharacter } from './AiAssistantCharacter';
+import { CameraRig, type CameraRequest } from './CameraRig';
+import { LegalCitadel } from './LegalCitadel';
+import { Zones3D } from './Zones3D';
+
+export function checkWebGLSupport(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const canvas = document.createElement('canvas');
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+interface LegalCampus3DProps {
+  activeZone: ZoneId;
+  selectedDomainId: string;
+  agentAnim: AgentAnimationState;
+  agentTargetPos: [number, number, number];
+  agentLookTarget: [number, number, number];
+  cameraRequest: CameraRequest;
+  zoomDeltaRequest: { factor: number; nonce: number } | null;
+  validatorStatus: CitationStatus;
+  onSelectZone: (zoneId: ZoneId) => void;
+  onSelectDomain: (domainId: string, worldPos: [number, number, number]) => void;
+  onClickAgent: () => void;
+  onAgentAnimChange: (anim: AgentAnimationState) => void;
+  onOpenVideo: (videoId: VideoId) => void;
+  onWebGLUnsupported: () => void;
+}
+
+export function LegalCampus3D({
+  activeZone,
+  selectedDomainId,
+  agentAnim,
+  agentTargetPos,
+  agentLookTarget,
+  cameraRequest,
+  zoomDeltaRequest,
+  validatorStatus,
+  onSelectZone,
+  onSelectDomain,
+  onClickAgent,
+  onAgentAnimChange,
+  onOpenVideo,
+  onWebGLUnsupported,
+}: LegalCampus3DProps) {
+  const [webglReady, setWebglReady] = useState(true);
+
+  useEffect(() => {
+    if (!checkWebGLSupport()) {
+      setWebglReady(false);
+      onWebGLUnsupported();
+    }
+  }, [onWebGLUnsupported]);
+
+  if (!webglReady) return null;
+
+  return (
+    <Canvas
+      shadows
+      dpr={[1, 1.75]}
+      camera={{ position: ZONES.overview.cameraPos, fov: 42, near: 0.5, far: 220 }}
+      gl={{ antialias: true, powerPreference: 'high-performance' }}
+      onCreated={({ gl }) => {
+        gl.setClearColor('#050E22', 1);
+      }}
+      className="w-full h-full"
+    >
+      <color attach="background" args={['#050E22']} />
+      <fogExp2 attach="fog" args={['#06122B', 0.0082]} />
+
+      {/* Cinematic Navy, Cyan & Warm Gold Key Lighting */}
+      <hemisphereLight args={['#DBEAFE', '#050E22', 1.1]} />
+      <directionalLight
+        position={[24, 34, 22]}
+        intensity={1.55}
+        color="#FFF7E6"
+        castShadow
+        shadow-mapSize-width={1024}
+        shadow-mapSize-height={1024}
+      />
+      <directionalLight position={[-22, 16, -18]} intensity={0.75} color="#22D3EE" />
+      <pointLight position={[0, 8, 0]} intensity={1.8} distance={28} color="#22D3EE" />
+      <pointLight position={[0, 6, -18]} intensity={1.4} distance={20} color="#3B82F6" />
+
+      {/* Ambient Technology Dust */}
+      <Sparkles count={90} scale={[58, 18, 58]} size={2.2} speed={0.28} opacity={0.55} color="#22D3EE" />
+      <Sparkles count={40} scale={[50, 14, 50]} size={1.8} speed={0.2} opacity={0.4} color="#D4AF37" />
+
+      <Suspense fallback={null}>
+        <LegalCitadel active={activeZone === 'overview'} onSelect={() => onSelectZone('overview')} />
+        <Zones3D
+          activeZone={activeZone}
+          selectedDomainId={selectedDomainId}
+          validatorStatus={validatorStatus}
+          onSelectZone={onSelectZone}
+          onSelectDomain={onSelectDomain}
+          onOpenVideo={onOpenVideo}
+        />
+        <AiAssistantCharacter
+          targetPosition={agentTargetPos}
+          lookTarget={agentLookTarget}
+          animationState={agentAnim}
+          onSelect={onClickAgent}
+          onAnimationChange={onAgentAnimChange}
+        />
+      </Suspense>
+
+      <CameraRig cameraRequest={cameraRequest} zoomDeltaRequest={zoomDeltaRequest} />
+    </Canvas>
+  );
+}

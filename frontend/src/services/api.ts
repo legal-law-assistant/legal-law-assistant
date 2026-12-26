@@ -1,0 +1,320 @@
+import type {
+  AdminQueryDetailResponse,
+  AdminQueryListItem,
+  AgentAnalyzeResponse,
+  ChatResponse,
+  CitationReportResponse,
+  CitationStatus,
+  CitationValidateResponse,
+  ConversationSummary,
+  HistorySummary,
+  LegalDocumentChunksResponse,
+  LegalDocumentListResponse,
+  LegalDocumentSummary,
+  QuestionsResponse,
+  RagSearchResponse,
+  SystemStatusResponse,
+  TeamAskResponse,
+  TeamCitationStatus,
+  TeamIntegrationStatus,
+  UserProfile,
+} from '../types/legal';
+
+export const API_BASE =
+  (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/+$/, '') ||
+  'https://legal-law-assistant-api.vercel.app';
+const TOKEN_KEY = 'legal_ai_access_token';
+
+function mapTeamCitationStatus(status?: TeamCitationStatus | string | null): CitationStatus {
+  switch (String(status || '').toUpperCase()) {
+    case 'VALID':
+      return 'PASS';
+    case 'INVALID':
+      return 'FAIL';
+    case 'PARTIALLY_VALID':
+      return 'NEEDS_REVIEW';
+    default:
+      return 'UNVERIFIED';
+  }
+}
+
+function mapTeamAskToChatResponse(
+  res: TeamAskResponse,
+  question: string,
+  conversationId: string | null,
+  elapsedMs: number
+): ChatResponse {
+  const mappedCitations = (res.citations || []).map((c) => ({
+    document_name: c.document_name,
+    document_number: c.document_number ?? null,
+    article: c.article ?? null,
+    clause: c.clause ?? null,
+    point: c.point ?? null,
+    evidence: c.excerpt || '',
+    quoted_text: c.excerpt || null,
+    source_url: c.url ?? null,
+    validation_status: mapTeamCitationStatus(c.validation_status),
+  }));
+  const mappedStatus = mapTeamCitationStatus(res.citation_status);
+  return {
+    request_id: res.request_id,
+    conversation_id: conversationId,
+    question,
+    answer: res.answer,
+    conclusion: res.answer,
+    explanation: '',
+    limitations: [],
+    analysis: [],
+    citations: mappedCitations,
+    citation_status: mappedStatus,
+    verification_label: res.citation_status || 'NOT_VALIDATED',
+    self_correction: { attempts: 0, performed: false, max_attempts: 0, steps: [] },
+    processing_status: {
+      current_step: 1,
+      total_steps: 1,
+      overall_state: mappedStatus === 'FAIL' ? 'completed_with_warnings' : 'completed',
+      steps: [
+        {
+          step_number: 1,
+          stage: 'ask_v1',
+          label: 'POST /api/v1/ask',
+          status: mappedStatus === 'FAIL' ? 'warning' : 'completed',
+          detail: `citation_status=${res.citation_status || 'NOT_VALIDATED'}`,
+          duration_ms: elapsedMs,
+        },
+      ],
+    },
+    disclaimer: 'Thông tin chỉ mang tính tham khảo; đối chiếu văn bản gốc khi áp dụng.',
+    is_mock: false,
+    app_mode: 'live',
+    processing_time_ms: elapsedMs,
+  };
+}
+
+function getStoredToken(): string {
+  if (typeof window === 'undefined') return '';
+  return window.localStorage.getItem(TOKEN_KEY) || '';
+}
+
+export function setAuthToken(token: string) {
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(TOKEN_KEY, token);
+  }
+}
+
+export function clearAuthToken() {
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem(TOKEN_KEY);
+  }
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
+  const token = getStoredToken();
+  const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
+  if (token) baseHeaders['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    ...init,
+    headers: { ...baseHeaders, ...(init?.headers as Record<string, string> | undefined) },
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `API Error ${res.status}`);
+  }
+  return res.json();
+}
+
+export const legalApi = {
+  // Auth
+  login: (identifier: string, password: string) =>
+    apiFetch<{ access_token: string; user: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    }),
+  register: (payload: { username: string; email: string; full_name: string; password: string }) =>
+    apiFetch<{ access_token: string; user: UserProfile }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => apiFetch('/api/auth/logout', { method: 'POST' }),
+  getMe: () => apiFetch<UserProfile>('/api/auth/me'),
+
+  // System & Stats
+  getStatus: () => apiFetch<SystemStatusResponse>('/api/status'),
+  getStatistics: () => apiFetch<any>('/api/statistics'),
+  getAdminDashboard: () => apiFetch<any>('/api/admin/dashboard'),
+  getAdminUsers: () => apiFetch<UserProfile[]>('/api/admin/users'),
+  getAdminActivityLogs: (limit = 100) => apiFetch<any[]>(`/api/admin/activity-logs?limit=${limit}`),
+  getAdminConfig: () => apiFetch<any>('/api/admin/system-config'),
+  getAdminTestResults: () => apiFetch<any[]>('/api/admin/test-results'),
+  getAdminQueries: (params = '') => apiFetch<AdminQueryListItem[]>(`/api/admin/queries${params}`),
+  getAdminQueryDetail: (requestId: string) =>
+    apiFetch<AdminQueryDetailResponse>(`/api/admin/queries/${encodeURIComponent(requestId)}`),
+
+  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator)
+  chat: async (
+    question: string,
+    conversationId: string | null = null,
+    _simulateSelfCorrection = false,
+    _asOfDate: string | null = null
+  ): Promise<ChatResponse> => {
+    const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const res = await apiFetch<TeamAskResponse>('/api/v1/ask', {
+      method: 'POST',
+      body: JSON.stringify({
+        question,
+        conversation_id: conversationId || null,
+      }),
+    });
+    const elapsed = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started
+    );
+    return mapTeamAskToChatResponse(res, question, conversationId, elapsed);
+  },
+  getConversations: (search?: string) =>
+    !getStoredToken()
+      ? Promise.resolve([] as ConversationSummary[])
+      : apiFetch<ConversationSummary[]>(
+          `/api/chat/conversations${search ? `?search=${encodeURIComponent(search)}` : ''}`
+        ),
+  getConversationMessages: (conversationId: string) =>
+    apiFetch<ChatResponse[]>(`/api/chat/conversations/${encodeURIComponent(conversationId)}`),
+  deleteConversation: (conversationId: string) =>
+    apiFetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
+  getHistory: (search?: string) =>
+    !getStoredToken()
+      ? Promise.resolve([] as HistorySummary[])
+      : apiFetch<HistorySummary[]>(`/api/history${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+  getHistoryDetail: (id: string) => apiFetch<ChatResponse>(`/api/history/${id}`),
+  deleteHistory: (id: string) => apiFetch(`/api/history/${id}`, { method: 'DELETE' }),
+
+  // Saved Items
+  getSaved: (itemType?: string) =>
+    apiFetch<any[]>(`/api/saved${itemType ? `?item_type=${itemType}` : ''}`),
+  createSaved: (payload: any) =>
+    apiFetch<any>('/api/saved', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSaved: (id: string) => apiFetch(`/api/saved/${id}`, { method: 'DELETE' }),
+
+  // Questions & Legal Documents
+  getQuestions: (params = '') => apiFetch<QuestionsResponse>(`/api/questions${params}`),
+  getAllQuestions: async (): Promise<QuestionsResponse> => {
+    const first = await apiFetch<QuestionsResponse>('/api/questions?page=1&page_size=100');
+    const total = first.total_questions || first.items.length;
+    if (first.items.length >= total || first.items.length === 0) {
+      return first;
+    }
+    const totalPages = Math.ceil(total / 100);
+    const restPages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) =>
+      apiFetch<QuestionsResponse>(`/api/questions?page=${idx + 2}&page_size=100`)
+    );
+    const rest = await Promise.all(restPages);
+    const allItems = [...first.items, ...rest.flatMap((r) => r.items || [])];
+    return {
+      ...first,
+      page: 1,
+      page_size: allItems.length,
+      items: allItems,
+    };
+  },
+  getCategories: () => apiFetch<any>('/api/questions/categories'),
+  getDocuments: (params = '') => apiFetch<any>(`/api/documents${params}`),
+  getLegalDocuments: (params = '') => apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`),
+  getLegalDocumentDetail: (documentId: string) =>
+    apiFetch<LegalDocumentSummary & { chunks: any[] }>(
+      `/api/legal-documents/${encodeURIComponent(documentId)}`
+    ),
+  getLegalDocumentChunks: (documentId: string, params = '') =>
+    apiFetch<LegalDocumentChunksResponse>(
+      `/api/legal-documents/${encodeURIComponent(documentId)}/chunks${params}`
+    ),
+  getLegalDocumentsStats: () => apiFetch<any>('/api/legal-documents/stats'),
+  scanLegalDocuments: (autoIngest = true, allowUpdate = false) =>
+    apiFetch<any>('/api/legal-documents/scan', {
+      method: 'POST',
+      body: JSON.stringify({ auto_ingest: autoIngest, allow_update: allowUpdate }),
+    }),
+  ingestLegalDocuments: (filePath: string | null = null, allowUpdate = false) =>
+    apiFetch<any>('/api/legal-documents/ingest', {
+      method: 'POST',
+      body: JSON.stringify({ file_path: filePath, allow_update: allowUpdate }),
+    }),
+  uploadLegalFolder: (files: File[], allowUpdate = false) => {
+    const fd = new FormData();
+    files.forEach((f) => {
+      const rel = (f as any).webkitRelativePath || f.name;
+      fd.append('files', f, rel);
+    });
+    return apiFetch<any>(
+      `/api/legal-documents/upload-folder?allow_update=${allowUpdate ? 'true' : 'false'}`,
+      {
+        method: 'POST',
+        body: fd,
+      }
+    );
+  },
+  deleteLegalDocument: (documentId: string) =>
+    apiFetch<any>(`/api/legal-documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' }),
+
+  // RAG, Agent, Citation, Evaluation
+  ragSearch: (query: string, topK = 5, scoreThreshold = 0.2, asOfDate: string | null = null) =>
+    apiFetch<RagSearchResponse>('/api/rag/search', {
+      method: 'POST',
+      body: JSON.stringify({
+        query,
+        top_k: topK,
+        score_threshold: scoreThreshold,
+        as_of_date: asOfDate || null,
+      }),
+    }),
+  agentAnalyze: (question: string) =>
+    apiFetch<AgentAnalyzeResponse>('/api/agent/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    }),
+  getAgentStatus: () => apiFetch<any>('/api/agent/status'),
+  getAgentLogs: () => apiFetch<any[]>('/api/agent/logs'),
+  validateCitation: (payload: {
+    claim: string;
+    document_name?: string | null;
+    document_number?: string | null;
+    article?: string | null;
+    clause?: string | null;
+    evidence?: string | null;
+  }) =>
+    apiFetch<CitationValidateResponse>('/api/citations/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getCitations: (status?: string) =>
+    apiFetch<any[]>(`/api/citations${status ? `?status=${status}` : ''}`),
+  getCitationReport: () => apiFetch<CitationReportResponse>('/api/citations/report'),
+  getEvaluationResults: () => apiFetch<any>('/api/evaluation/results'),
+  runEvaluation: (sampleSize = 60) =>
+    apiFetch<any>('/api/evaluation/run', {
+      method: 'POST',
+      body: JSON.stringify({ sample_size: sampleSize }),
+    }),
+
+  // Các endpoint chuẩn nhóm & health
+  getHealth: () => apiFetch<{ status: string; service: string }>('/health'),
+  askV1: (question: string, conversationId: string | null = null) =>
+    apiFetch<TeamAskResponse>('/api/v1/ask', {
+      method: 'POST',
+      body: JSON.stringify({ question, conversation_id: conversationId }),
+    }),
+  getIntegrationStatus: () => apiFetch<TeamIntegrationStatus>('/api/v1/integration-status'),
+  getQdrantDocuments: (domain?: string) =>
+    apiFetch<any>(
+      `/api/v1/qdrant/documents${domain ? `?domain=${encodeURIComponent(domain)}` : ''}`
+    ),
+  getTeamDataSummary: () => apiFetch<any>('/api/v1/team-data/summary'),
+  getTeamCatalog: () => apiFetch<{ total: number; items: any[] }>('/api/v1/team-data/catalog'),
+  getTeamEvalQuestions: (category?: string, domain?: string) => {
+    const qs = new URLSearchParams();
+    if (category) qs.set('category', category);
+    if (domain) qs.set('domain', domain);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return apiFetch<{ total: number; items: any[] }>(`/api/v1/team-data/eval-questions${suffix}`);
+  },
+};
