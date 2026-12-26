@@ -8,12 +8,13 @@ from langchain_core.documents import Document
 
 from agent.config import AgentConfig
 from agent.retriever import (
+    BaseRetriever,
     InMemoryLegalRetriever,
     MultiDocumentRetriever,
     QdrantRAGRetriever,
     RagCallableAdapter,
 )
-from agent.schemas import LegalIssue
+from agent.schemas import LegalDocumentChunk, LegalIssue
 
 
 def test_in_memory_retriever_finds_exact_article_across_domains():
@@ -197,3 +198,88 @@ def test_qdrant_rag_retriever_maps_tim_kiem_payload_fields_and_phap_luat_default
     assert ch.trich_dan is not None and "Điều 17" in ch.trich_dan
     assert "15 tháng 01 năm 2026" in ch.content
     assert ch.score == 0.815
+
+
+class _NoisyQ5Retriever(BaseRetriever):
+    def __init__(self, chunks: list[LegalDocumentChunk]) -> None:
+        self._chunks = chunks
+
+    def retrieve(self, query: str, top_k: int = 5, filters=None) -> list[LegalDocumentChunk]:
+        # Cố tình bỏ qua filters để kiểm tra lớp lọc nghiêm ngặt trong MultiDocumentRetriever
+        return list(self._chunks[:top_k])
+
+
+def test_multi_document_retriever_excludes_out_of_domain_irrelevant_sources():
+    chunks = [
+        LegalDocumentChunk(
+            chunk_id="73_2025_qh15_d23_c1",
+            document_name="Luật 73/2025/QH15",
+            document_number="73/2025/QH15",
+            domain="giao_duc",
+            article="Điều 23",
+            content="Tiền lương của nhà giáo được xếp cao nhất trong hệ thống thang bậc lương hành chính sự nghiệp.",
+            score=0.72,
+        ),
+        LegalDocumentChunk(
+            chunk_id="248_2025_qh15_d2_c2",
+            doc_code="GD07",
+            document_name="Nghị quyết 248/2025/QH15",
+            document_number="248/2025/QH15",
+            domain="giao_duc",
+            article="Điều 2",
+            clause="Khoản 2",
+            content="Phụ cấp ưu đãi nghề tối thiểu 70% đối với giáo viên, tối thiểu 30% đối với nhân viên.",
+            score=0.70,
+        ),
+        LegalDocumentChunk(
+            chunk_id="43_2019_qh14_d66a",
+            doc_code="GD01",
+            document_name="Luật 43/2019/QH14",
+            document_number="43/2019/QH14",
+            domain="giao_duc",
+            article="Điều 66a",
+            content="Cán bộ quản lý cơ sở giáo dục công lập được hưởng chế độ phụ cấp ưu đãi nghề.",
+            score=0.66,
+        ),
+        LegalDocumentChunk(
+            chunk_id="19_2023_qh15_dan_su",
+            document_name="Luật Bảo vệ quyền lợi người tiêu dùng 19/2023/QH15",
+            document_number="19/2023/QH15",
+            domain="dan_su",
+            article="Điều 4",
+            content="Nguyên tắc bảo vệ quyền lợi người tiêu dùng trong giao dịch thương mại.",
+            score=0.80,
+        ),
+        LegalDocumentChunk(
+            chunk_id="19_2023_qh15_tong_hop",
+            document_name="Luật 19/2023/QH15",
+            document_number="19/2023/QH15",
+            domain="tong_hop",
+            article="Điều 5",
+            content="Chính sách của Nhà nước về bảo vệ quyền lợi người tiêu dùng.",
+            score=0.79,
+        ),
+    ]
+    multi = MultiDocumentRetriever(
+        base_retriever=_NoisyQ5Retriever(chunks),
+        top_k=5,
+        per_issue_k=5,
+        enable_amendment_expansion=False,
+    )
+    issues = [
+        LegalIssue(
+            issue_id="issue_1",
+            description="Chế độ giáo viên trường phổ thông",
+            domain="giao_duc",
+            sub_query="tiền lương phụ cấp ưu đãi nghề giáo viên",
+        )
+    ]
+    docs, _ = multi.retrieve_for_issues(
+        question="Chế độ giáo viên trường phổ thông?",
+        issues=issues,
+        allowed_domains=["giao_duc"],
+        top_k=5,
+    )
+    doc_numbers = {d.document_number for d in docs}
+    assert "19/2023/QH15" not in doc_numbers
+    assert {"73/2025/QH15", "248/2025/QH15", "43/2019/QH14"}.issubset(doc_numbers)

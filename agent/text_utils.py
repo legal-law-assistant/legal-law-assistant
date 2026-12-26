@@ -53,10 +53,10 @@ _VI_STOPWORDS = frozenset(
 )
 
 _ARTICLE_RE = re.compile(
-    r"(?:Điểm\s+[a-zđ]\s+)?(?:Khoản\s+\d+\s+)?Điều\s+\d+(?:\s*,\s*\d+)*",
+    r"(?:Điểm\s+[a-zđ]\s+)?(?:Khoản\s+\d+\s+)?Điều\s+\d+[a-zđ]?(?:\s*,\s*\d+[a-zđ]?)*",
     flags=re.IGNORECASE,
 )
-_SINGLE_ARTICLE_RE = re.compile(r"Điều\s+(\d+)", flags=re.IGNORECASE)
+_SINGLE_ARTICLE_RE = re.compile(r"Điều\s+(\d+[a-zđ]?)", flags=re.IGNORECASE)
 _CLAUSE_RE = re.compile(r"Khoản\s+(\d+)", flags=re.IGNORECASE)
 _POINT_RE = re.compile(r"Điểm\s+([a-zđ])", flags=re.IGNORECASE)
 _SOURCE_TAG_RE = re.compile(r"\[Nguồn\s+(\d+)\]", flags=re.IGNORECASE)
@@ -109,13 +109,17 @@ def tokenize_vi(text: str, keep_stopwords: bool = False) -> list[str]:
 
 
 def extract_article_refs(text: str) -> list[str]:
-    """Trích xuất danh sách Điều luật chuẩn hóa (vd: 'Điều 328', 'Điều 6')."""
+    """Trích xuất danh sách Điều luật chuẩn hóa (vd: 'Điều 328', 'Điều 66a', 'Điều 66b')."""
     articles: list[str] = []
-    # Xử lý dạng liệt kê 'Điều 309, 317'
-    for match in re.finditer(r"Điều\s+(\d+(?:\s*,\s*\d+)*)", text, flags=re.IGNORECASE):
-        nums = re.findall(r"\d+", match.group(1))
+    # Xử lý dạng liệt kê 'Điều 309, 317' hoặc 'Điều 66a, 66b'
+    for match in re.finditer(
+        r"Điều\s+(\d+[a-zđ]?(?:\s*,\s*\d+[a-zđ]?)*)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        nums = re.findall(r"\d+[a-zđ]?", match.group(1), flags=re.IGNORECASE)
         for num in nums:
-            label = f"Điều {num}"
+            label = f"Điều {num.lower()}"
             if label not in articles:
                 articles.append(label)
     return articles

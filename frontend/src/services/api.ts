@@ -4,6 +4,7 @@ import type {
   AgentAnalyzeResponse,
   ChatResponse,
   CitationReportResponse,
+  CitationStatus,
   CitationValidateResponse,
   ConversationSummary,
   HistorySummary,
@@ -14,12 +15,81 @@ import type {
   RagSearchResponse,
   SystemStatusResponse,
   TeamAskResponse,
+  TeamCitationStatus,
   TeamIntegrationStatus,
   UserProfile,
 } from '../types/legal';
 
-export const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'https://legal-law-assistant-api.vercel.app';
+export const API_BASE =
+  (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/+$/, '') ||
+  'https://legal-law-assistant-api.vercel.app';
 const TOKEN_KEY = 'legal_ai_access_token';
+
+function mapTeamCitationStatus(status?: TeamCitationStatus | string | null): CitationStatus {
+  switch (String(status || '').toUpperCase()) {
+    case 'VALID':
+      return 'PASS';
+    case 'INVALID':
+      return 'FAIL';
+    case 'PARTIALLY_VALID':
+      return 'NEEDS_REVIEW';
+    default:
+      return 'UNVERIFIED';
+  }
+}
+
+function mapTeamAskToChatResponse(
+  res: TeamAskResponse,
+  question: string,
+  conversationId: string | null,
+  elapsedMs: number
+): ChatResponse {
+  const mappedCitations = (res.citations || []).map((c) => ({
+    document_name: c.document_name,
+    document_number: c.document_number ?? null,
+    article: c.article ?? null,
+    clause: c.clause ?? null,
+    point: c.point ?? null,
+    evidence: c.excerpt || '',
+    quoted_text: c.excerpt || null,
+    source_url: c.url ?? null,
+    validation_status: mapTeamCitationStatus(c.validation_status),
+  }));
+  const mappedStatus = mapTeamCitationStatus(res.citation_status);
+  return {
+    request_id: res.request_id,
+    conversation_id: conversationId,
+    question,
+    answer: res.answer,
+    conclusion: res.answer,
+    explanation: '',
+    limitations: [],
+    analysis: [],
+    citations: mappedCitations,
+    citation_status: mappedStatus,
+    verification_label: res.citation_status || 'NOT_VALIDATED',
+    self_correction: { attempts: 0, performed: false, max_attempts: 0, steps: [] },
+    processing_status: {
+      current_step: 1,
+      total_steps: 1,
+      overall_state: mappedStatus === 'FAIL' ? 'completed_with_warnings' : 'completed',
+      steps: [
+        {
+          step_number: 1,
+          stage: 'ask_v1',
+          label: 'POST /api/v1/ask',
+          status: mappedStatus === 'FAIL' ? 'warning' : 'completed',
+          detail: `citation_status=${res.citation_status || 'NOT_VALIDATED'}`,
+          duration_ms: elapsedMs,
+        },
+      ],
+    },
+    disclaimer: 'Thông tin chỉ mang tính tham khảo; đối chiếu văn bản gốc khi áp dụng.',
+    is_mock: false,
+    app_mode: 'live',
+    processing_time_ms: elapsedMs,
+  };
+}
 
 function getStoredToken(): string {
   if (typeof window === 'undefined') return '';
@@ -82,32 +152,40 @@ export const legalApi = {
   getAdminQueryDetail: (requestId: string) =>
     apiFetch<AdminQueryDetailResponse>(`/api/admin/queries/${encodeURIComponent(requestId)}`),
 
-  // Chat & Conversations
-  chat: (
+  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator)
+  chat: async (
     question: string,
     conversationId: string | null = null,
-    simulateSelfCorrection = false,
-    asOfDate: string | null = null
-  ) =>
-    apiFetch<ChatResponse>('/api/chat', {
+    _simulateSelfCorrection = false,
+    _asOfDate: string | null = null
+  ): Promise<ChatResponse> => {
+    const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const res = await apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
       body: JSON.stringify({
         question,
-        conversation_id: conversationId,
-        as_of_date: asOfDate || null,
-        simulate_self_correction: simulateSelfCorrection,
+        conversation_id: conversationId || null,
       }),
-    }),
+    });
+    const elapsed = Math.round(
+      (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started
+    );
+    return mapTeamAskToChatResponse(res, question, conversationId, elapsed);
+  },
   getConversations: (search?: string) =>
-    apiFetch<ConversationSummary[]>(
-      `/api/chat/conversations${search ? `?search=${encodeURIComponent(search)}` : ''}`
-    ),
+    !getStoredToken()
+      ? Promise.resolve([] as ConversationSummary[])
+      : apiFetch<ConversationSummary[]>(
+          `/api/chat/conversations${search ? `?search=${encodeURIComponent(search)}` : ''}`
+        ),
   getConversationMessages: (conversationId: string) =>
     apiFetch<ChatResponse[]>(`/api/chat/conversations/${encodeURIComponent(conversationId)}`),
   deleteConversation: (conversationId: string) =>
     apiFetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
   getHistory: (search?: string) =>
-    apiFetch<HistorySummary[]>(`/api/history${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+    !getStoredToken()
+      ? Promise.resolve([] as HistorySummary[])
+      : apiFetch<HistorySummary[]>(`/api/history${search ? `?search=${encodeURIComponent(search)}` : ''}`),
   getHistoryDetail: (id: string) => apiFetch<ChatResponse>(`/api/history/${id}`),
   deleteHistory: (id: string) => apiFetch(`/api/history/${id}`, { method: 'DELETE' }),
 
@@ -143,9 +221,13 @@ export const legalApi = {
   getDocuments: (params = '') => apiFetch<any>(`/api/documents${params}`),
   getLegalDocuments: (params = '') => apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`),
   getLegalDocumentDetail: (documentId: string) =>
-    apiFetch<LegalDocumentSummary & { chunks: any[] }>(`/api/legal-documents/${encodeURIComponent(documentId)}`),
+    apiFetch<LegalDocumentSummary & { chunks: any[] }>(
+      `/api/legal-documents/${encodeURIComponent(documentId)}`
+    ),
   getLegalDocumentChunks: (documentId: string, params = '') =>
-    apiFetch<LegalDocumentChunksResponse>(`/api/legal-documents/${encodeURIComponent(documentId)}/chunks${params}`),
+    apiFetch<LegalDocumentChunksResponse>(
+      `/api/legal-documents/${encodeURIComponent(documentId)}/chunks${params}`
+    ),
   getLegalDocumentsStats: () => apiFetch<any>('/api/legal-documents/stats'),
   scanLegalDocuments: (autoIngest = true, allowUpdate = false) =>
     apiFetch<any>('/api/legal-documents/scan', {
@@ -163,10 +245,13 @@ export const legalApi = {
       const rel = (f as any).webkitRelativePath || f.name;
       fd.append('files', f, rel);
     });
-    return apiFetch<any>(`/api/legal-documents/upload-folder?allow_update=${allowUpdate ? 'true' : 'false'}`, {
-      method: 'POST',
-      body: fd,
-    });
+    return apiFetch<any>(
+      `/api/legal-documents/upload-folder?allow_update=${allowUpdate ? 'true' : 'false'}`,
+      {
+        method: 'POST',
+        body: fd,
+      }
+    );
   },
   deleteLegalDocument: (documentId: string) =>
     apiFetch<any>(`/api/legal-documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' }),
@@ -211,13 +296,18 @@ export const legalApi = {
       body: JSON.stringify({ sample_size: sampleSize }),
     }),
 
-  // Há»£p Ä‘á»“ng chuáº©n nhÃ³m (feature/backend + feature/agent LangGraph + feature/rag)
+  // Các endpoint chuẩn nhóm & health
+  getHealth: () => apiFetch<{ status: string; service: string }>('/health'),
   askV1: (question: string, conversationId: string | null = null) =>
     apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
       body: JSON.stringify({ question, conversation_id: conversationId }),
     }),
   getIntegrationStatus: () => apiFetch<TeamIntegrationStatus>('/api/v1/integration-status'),
+  getQdrantDocuments: (domain?: string) =>
+    apiFetch<any>(
+      `/api/v1/qdrant/documents${domain ? `?domain=${encodeURIComponent(domain)}` : ''}`
+    ),
   getTeamDataSummary: () => apiFetch<any>('/api/v1/team-data/summary'),
   getTeamCatalog: () => apiFetch<{ total: number; items: any[] }>('/api/v1/team-data/catalog'),
   getTeamEvalQuestions: (category?: string, domain?: string) => {

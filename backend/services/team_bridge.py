@@ -998,8 +998,18 @@ def get_qdrant_domain_stats() -> dict[str, Any]:
     return result
 
 
+_LAST_DOCUMENTS_ERROR: str | None = None
+
+
+def get_qdrant_documents_error() -> str | None:
+    """Trả lỗi gần nhất khi lấy danh sách văn bản từ Supabase/Qdrant (không chứa secret)."""
+    return _LAST_DOCUMENTS_ERROR
+
+
 def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
     """Lấy danh sách văn bản pháp luật THẬT (ưu tiên Supabase pgvector, fallback Qdrant)."""
+    global _LAST_DOCUMENTS_ERROR
+    _LAST_DOCUMENTS_ERROR = None
     if "qdrant_documents_list" not in _CACHE:
         supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
         if supa_url:
@@ -1029,10 +1039,13 @@ def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
                         pg_docs = [dict(r) for r in cur.fetchall()]
                     if pg_docs:
                         _CACHE["qdrant_documents_list"] = pg_docs
+                    else:
+                        _LAST_DOCUMENTS_ERROR = "Supabase connected but returned 0 documents"
                 finally:
                     conn.close()
             except Exception as exc:
-                logger.warning("Không thể lấy danh sách văn bản từ Supabase pgvector: %s", exc)
+                _LAST_DOCUMENTS_ERROR = f"Supabase error: {type(exc).__name__}"
+                logger.warning("Không thể lấy danh sách văn bản từ Supabase pgvector: %s", type(exc).__name__)
 
     if "qdrant_documents_list" not in _CACHE:
         info = _probe_qdrant_status()
@@ -1183,8 +1196,49 @@ def get_team_data_summary() -> dict[str, Any]:
     }
 
 
+def _probe_supabase_status() -> dict[str, Any]:
+    """Kiểm tra kết nối Supabase PostgreSQL (không bao giờ trả về hoặc log SUPABASE_DB_URL)."""
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    if not supa_url:
+        return {
+            "supabase_configured": False,
+            "supabase_connected": False,
+            "supabase_chunks": 0,
+            "supabase_documents": 0,
+            "supabase_error": "SUPABASE_DB_URL is not configured",
+        }
+    try:
+        import psycopg2
+
+        conn = psycopg2.connect(supa_url, connect_timeout=10)
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT COUNT(*)::int, COUNT(DISTINCT file_goc)::int "
+                    "FROM public.phap_luat_chunks WHERE file_goc <> '';"
+                )
+                row = cur.fetchone() or (0, 0)
+            return {
+                "supabase_configured": True,
+                "supabase_connected": True,
+                "supabase_chunks": int(row[0] or 0),
+                "supabase_documents": int(row[1] or 0),
+                "supabase_error": None,
+            }
+        finally:
+            conn.close()
+    except Exception as exc:
+        return {
+            "supabase_configured": True,
+            "supabase_connected": False,
+            "supabase_chunks": 0,
+            "supabase_documents": 0,
+            "supabase_error": f"{type(exc).__name__}",
+        }
+
+
 def get_integration_status() -> dict[str, Any]:
-    """Báo cáo trạng thái kết nối thực tế giữa Backend (Hân) với RAG (Hiền), Agent (Ánh), Qdrant và LLM."""
+    """Báo cáo trạng thái kết nối thực tế giữa Backend (Hân) với RAG (Hiền), Agent (Ánh), Supabase, Qdrant và LLM."""
     rag_module = False
     agent_module = False
     llm_provider = "unavailable"
@@ -1207,13 +1261,25 @@ def get_integration_status() -> dict[str, Any]:
     except Exception:
         pass
 
+    supabase_info = _probe_supabase_status()
     qdrant_info = _probe_qdrant_status()
     emb_ok, emb_err = _probe_embedding_backend()
     semantic_live = bool(qdrant_info["qdrant_connected"] and qdrant_info["qdrant_mode"] == "server" and emb_ok)
+    if supabase_info["supabase_connected"]:
+        retrieval_mode = "supabase_fts"
+    elif semantic_live:
+        retrieval_mode = "qdrant_semantic"
+    else:
+        retrieval_mode = "real_corpus_lexical"
     summary = get_team_data_summary()
     return {
         "rag_module_connected": rag_module or summary["rag_branch"]["documents_count"] > 0,
         "agent_langgraph_connected": agent_module,
+        "supabase_configured": supabase_info["supabase_configured"],
+        "supabase_connected": supabase_info["supabase_connected"],
+        "supabase_chunks": supabase_info["supabase_chunks"],
+        "supabase_documents": supabase_info["supabase_documents"],
+        "supabase_error": supabase_info["supabase_error"],
         "qdrant_connected": qdrant_info["qdrant_connected"],
         "qdrant_mode": qdrant_info["qdrant_mode"],
         "qdrant_collection": qdrant_info["qdrant_collection"],
@@ -1226,7 +1292,7 @@ def get_integration_status() -> dict[str, Any]:
         "embedding_error": emb_err,
         "llm_provider": llm_provider,
         "llm_configured": llm_configured,
-        "retrieval_mode": "qdrant_semantic" if semantic_live else "real_corpus_lexical",
+        "retrieval_mode": retrieval_mode,
         "real_rag_documents_count": summary["rag_branch"]["documents_count"],
         "real_rag_article_chunks": summary["rag_branch"]["parsed_article_chunks"],
         "real_agent_catalog_count": summary["agent_branch"]["catalog_documents_count"],
