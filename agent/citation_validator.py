@@ -527,6 +527,7 @@ class CitationValidator:
         documents: Sequence[LegalDocumentChunk | Document],
         question: str = "",
         strict_llm: bool = True,
+        partial_answer: bool = False,
     ) -> ValidationResult:
         """Đối chiếu câu trả lời với danh sách tài liệu nguồn và trả về ValidationResult."""
         chunks = _coerce_chunks(documents)
@@ -741,8 +742,11 @@ class CitationValidator:
                            or missing_required_answer or not (src_indices or all_articles
                            or all_doc_codes or all_doc_numbers))
         if strict_llm and not rule_failed and not isinstance(self.llm, DeterministicLegalLLM):
-            llm_verdict = self._run_llm_validation(gen_text, chunks, question=question)
-            if not llm_verdict or not isinstance(llm_verdict.get("is_valid"), bool):
+            llm_verdict = (self._run_llm_validation(gen_text, chunks, question=question, partial_answer=True)
+                           if partial_answer else self._run_llm_validation(gen_text, chunks, question=question))
+            if (not llm_verdict or not isinstance(llm_verdict.get("is_valid"), bool)
+                    or (partial_answer and (not isinstance(llm_verdict.get("unsupported_claims"), list)
+                                           or not isinstance(llm_verdict.get("reason"), str)))):
                 semantic_unavailable = True
                 missing_aspects.append("LLM Validator: không nhận được kết quả xác minh hợp lệ.")
             elif not llm_verdict["is_valid"] or llm_verdict.get("unsupported_claims"):
@@ -1329,6 +1333,7 @@ class CitationValidator:
         generation: str,
         chunks: list[LegalDocumentChunk],
         question: str = "",
+        partial_answer: bool = False,
     ) -> dict[str, Any] | None:
         """Gọi LLM kiểm tra đối chiếu ngữ nghĩa mức sâu (semantic entailment)."""
         docs_text = "\n\n".join(
@@ -1344,6 +1349,19 @@ class CitationValidator:
             "kiểm tra mức tiền, điều kiện vi phạm và loại phương tiện nếu được hỏi. "
             "Nếu không đủ evidence hoặc câu trả lời chỉ nêu quy định chung thì is_valid=false."
         )
+        if partial_answer:
+            system_prompt = system_prompt.replace(
+                "Câu trả lời phải giải quyết trực tiếp câu hỏi; ",
+                "Phần được giữ phải giải quyết trực tiếp ít nhất một phần của câu hỏi; ",
+            )
+            system_prompt += (
+                "\nCHẾ ĐỘ KIỂM CHỨNG PHẦN TRẢ LỜI: hệ thống sẽ hiển thị cảnh báo chưa trả lời đầy đủ. "
+                "Không yêu cầu giải quyết mọi nhánh của câu hỏi, nhưng từng ý được giữ phải "
+                "trực tiếp liên quan đến câu hỏi, đúng đối tượng, đầy đủ điều kiện/ngoại lệ cần thiết "
+                "để không gây hiểu nhầm, và được chính nguồn đã gắn hỗ trợ. "
+                "Nếu chỉ có quy định chung không trả lời được phần nào của câu hỏi, hoặc thiếu "
+                "điều kiện quan trọng làm thay đổi ý nghĩa, trả is_valid=false."
+            )
         user_prompt = (
             f"Câu hỏi cần giải quyết:\n{question}\n\n"
             f"Câu trả lời của hệ thống:\n{generation}\n\n"

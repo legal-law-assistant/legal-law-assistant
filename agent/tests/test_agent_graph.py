@@ -395,10 +395,11 @@ def test_q5_teacher_regime_e2e_filters_irrelevant_law_and_distinguishes_roles():
     )
     res_bad = agent_bad.ask("Chế độ giáo viên trường phổ thông?")
     assert res_bad.retry_count == 1
-    assert res_bad.citation_status == "INVALID"
-    assert not res_bad.citations
+    assert res_bad.citation_status == "PARTIALLY_VALID"
+    assert res_bad.citations
+    assert all(c.validation_status == "VALID" for c in res_bad.citations)
     assert "19 tiết/tuần" not in res_bad.answer
     assert "hạng II" not in res_bad.answer
     assert not res_bad.validation_history[-1]["is_valid"]
-    assert "fallback_response(status=INVALID)" in res_bad.trace
+    assert "fallback_response(status=PARTIALLY_VALID)" in res_bad.trace
     assert all(c.document_number != "19/2023/QH15" for c in res_bad.citations)

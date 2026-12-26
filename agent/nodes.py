@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import re
+import logging
+import os
 from typing import Any
 
 from agent.citation_validator import CitationValidator
 from agent.answer_guards import OUT_OF_SCOPE_ANSWER, is_clearly_non_legal
 from agent.config import AgentConfig
-from agent.llm import BaseLLMClient, DeterministicLegalLLM, create_llm_client
+from agent.llm import BaseLLMClient, DeterministicLegalLLM, GeminiAPIError, create_llm_client
+import httpx
 from agent.retriever import BaseRetriever, MultiDocumentRetriever, build_retriever
-from agent.schemas import LegalDocumentChunk, LegalIssue
+from agent.schemas import LegalDocumentChunk, LegalIssue, ValidationResult
 from agent.state import AgentState
+from agent.partial_response import verified_partial
+from agent.request_budget import remaining_seconds
 from agent.text_utils import (
     extract_article_refs,
     extract_doc_codes,
@@ -344,8 +349,27 @@ class AgentNodes:
         domains = state.get("domains") or _detect_domains(question)
         issues = _heuristic_decompose(question, domains)
 
-        # Nếu có LLM thực, kết hợp phân rã ngữ nghĩa sâu hơn
-        if not isinstance(self.llm, DeterministicLegalLLM):
+        # Targeted retrieval only for narrowly identified, single-topic questions.
+        # These are search hints, not answers or an override of the validator.
+        q_norm = normalize_vi(question)
+        simple = not (state.get("question_analysis") or {}).get("is_multi_aspect", False)
+        targeted = False
+        if simple and domains == ["lao_dong"] and "nguoi lao dong" in q_norm and "don phuong" in q_norm and "bao truoc" in q_norm:
+            issues = [LegalIssue(issue_id="target_labor_notice", description="Thời hạn báo trước và điều kiện áp dụng",
+                domain="lao_dong", sub_query="Bộ luật Lao động 45/2019/QH14 Điều 35 quyền đơn phương chấm dứt hợp đồng lao động báo trước",
+                target_doc_codes=["LD01"], target_articles=["Điều 35"])]
+            targeted = True
+        elif simple and domains == ["giao_duc"] and "phu cap uu dai nghe" in q_norm and any(k in q_norm for k in ("giao vien", "nha giao")):
+            issues = [LegalIssue(issue_id="target_teacher_regime", description="Phụ cấp ưu đãi nghề của nhà giáo",
+                domain="giao_duc", sub_query="Luật Nhà giáo 73/2025/QH15 Điều 23 tiền lương phụ cấp ưu đãi nghề giáo viên phổ thông",
+                target_articles=["Điều 23"]),
+                LegalIssue(issue_id="target_teacher_policy", description="Chính sách liên quan đến nhà giáo",
+                domain="giao_duc", sub_query="Nghị quyết 248/2025/QH15 Điều 2 Khoản 2 phụ cấp ưu đãi nghề nhà giáo giáo viên phổ thông",
+                target_doc_codes=["GD07"], target_articles=["Điều 2"])]
+            targeted = True
+
+        # Skip remote decomposition only where a known targeted query already exists.
+        if not targeted and not isinstance(self.llm, DeterministicLegalLLM):
             llm_issues = self._llm_decompose(question, domains)
             if llm_issues:
                 existing_queries = {normalize_vi(iss.sub_query) for iss in issues}
@@ -543,7 +567,9 @@ class AgentNodes:
             "Chỉ ghi Khoản/Điểm nếu evidence thực sự chứa phần đó. Không gộp hoặc suy diễn các khoản khác. "
             "Không dùng bảng hoặc tiêu đề chứa khẳng định pháp lý thay cho trích dẫn từng ý.\n"
             "11. Nếu hỏi mức phạt, phải nêu số tiền, điều kiện vi phạm và phương tiện nếu có evidence; "
-            "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung."
+            "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung.\n"
+            "12. Trả lời đúng trọng tâm; không thêm ví dụ, đối tượng khác hoặc kết luận lặp lại "
+            "nếu không cần thiết. Giữ điều kiện, ngoại lệ và các nguồn cần thiết để tránh hiểu nhầm."
         )
         user_prompt = (
             f"Câu hỏi: {question}\n\n"
@@ -555,7 +581,13 @@ class AgentNodes:
             "đều gắn đúng Điều/Khoản, văn bản và thẻ [Nguồn i] khớp chính xác với tiêu đề nguồn tương ứng."
         )
 
-        generation = self.llm.generate(system_prompt, user_prompt).strip()
+        try:
+            generation = self.llm.generate(system_prompt, user_prompt).strip()
+        except (GeminiAPIError, httpx.HTTPError) as exc:
+            logging.getLogger(__name__).warning("agent_generation_failed error=%s", type(exc).__name__)
+            return {**state, "documents": documents, "generation": "", "extracted_citations": [],
+                    "generation_error": type(exc).__name__, "structured_citations": [],
+                    "trace": [*(state.get("trace") or []), "generate_answer(provider_error)"]}
         extracted = self.citation_validator.extract_citations(generation)
 
         trace = list(state.get("trace") or [])
@@ -563,6 +595,7 @@ class AgentNodes:
         return {
             **state,
             "documents": documents,
+            "generation_error": "",
             "generation": generation,
             "extracted_citations": extracted,
             "trace": trace,
@@ -577,11 +610,15 @@ class AgentNodes:
         retry_count = int(state.get("retry_count", 0))
         max_retries = int(state.get("max_retries", self.config.max_retries))
 
-        val_result = self.citation_validator.validate(
-            generation=generation,
-            documents=documents,
-            question=question,
-        )
+        if state.get("generation_error"):
+            val_result = ValidationResult(is_valid=False, status="NOT_VALIDATED",
+                reason="Không hoàn thành lượt sinh câu trả lời do lỗi hoặc hết thời gian gọi LLM.")
+        else:
+            val_result = self.citation_validator.validate(
+                generation=generation,
+                documents=documents,
+                question=question,
+            )
         structured = self.citation_validator.build_structured_citations(
             generation=generation,
             documents=documents,
@@ -600,10 +637,12 @@ class AgentNodes:
                 "citation_completeness": val_result.citation_completeness,
                 "invalid_citations": list(val_result.invalid_citations),
                 "unsupported_claims": list(val_result.unsupported_claims),
+                "missing_claims": [v.claim for v in val_result.claim_verifications if not v.supported],
+                "missing_aspects": list(val_result.missing_aspects),
+                "claim_verifications": [v.model_dump() for v in val_result.claim_verifications],
             }
         )
 
-        import logging
         logging.getLogger(__name__).info(
             "agent_validation attempt=%d status=%s sources=%s invalid=%d unsupported=%d missing=%d",
             retry_count + 1, val_result.status,
@@ -611,7 +650,19 @@ class AgentNodes:
             len(val_result.invalid_citations), len(val_result.unsupported_claims),
             len(val_result.missing_aspects),
         )
-        needs_re_retrieval = (not val_result.is_valid and retry_count < max_retries
+        # Detailed claim text is opt-in: it can contain private user information.
+        if os.getenv("AGENT_DEBUG_CLAIMS", "0").lower() in {"1", "true", "yes"}:
+            logging.getLogger(__name__).info(
+                "agent_validation_details attempt=%d validation_reason=%r unsupported_claims=%r missing_claims=%r missing_aspects=%r claim_evidence=%r",
+                retry_count + 1, val_result.reason[:1200],
+                [c[:500] for c in val_result.unsupported_claims[:8]],
+                [v.claim[:500] for v in val_result.claim_verifications if not v.supported][:8],
+                [c[:500] for c in val_result.missing_aspects[:8]],
+                [(v.claim[:500], v.issue_type, v.reason[:500], v.matched_chunk_ids)
+                 for v in val_result.claim_verifications[:12]],
+            )
+        needs_re_retrieval = (not val_result.is_valid and not state.get("generation_error")
+                              and remaining_seconds() >= 12.0 and retry_count < max_retries
                               and not is_clearly_non_legal(question))
         next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count
         self_corrected = bool(state.get("self_corrected")) or (retry_count > 0 and val_result.is_valid)
@@ -671,6 +722,20 @@ class AgentNodes:
         """Xử lý an toàn khi hết lượt self-correction mà trích dẫn vẫn chưa đạt hoàn toàn."""
         val_dict = dict(state.get("validation_result") or {})
         reason = val_dict.get("reason", "Chưa đủ căn cứ pháp luật được xác minh đầy đủ.")
+
+        # A rule-supported claim is not yet a semantic verdict. Salvage and verify a
+        # clean independent subset only after the normal retry path is exhausted.
+        if (val_dict.get("status") == "PARTIALLY_VALID" and not val_dict.get("invalid_citations")
+                and not is_clearly_non_legal(state["question"])):
+            partial = verified_partial(state, self.citation_validator)
+            if partial is not None:
+                answer, docs, citations, verdict = partial
+                trace = [*(state.get("trace") or []), "fallback_response(status=PARTIALLY_VALID)"]
+                logging.getLogger(__name__).info("agent_partial_verified citations=%d", len(citations))
+                return {**state, "generation": answer, "documents": docs,
+                        "extracted_citations": self.citation_validator.extract_citations(answer),
+                        "structured_citations": citations, "validation_result": verdict.model_dump(),
+                        "explanation": verdict.reason, "trace": trace}
 
         # Do not expose an unsupported previous draft as a verified response.
         if is_clearly_non_legal(state["question"]):
