@@ -136,27 +136,36 @@ def qdrant_documents(domain: str | None = None):
 
 
 # 5. Tự động gắn toàn bộ router Production từ backend/app/api/routes.py (Auth, CRUD, Chat, History, Saved, Admin...)
+_FULL_ROUTER_LOADED = False
+_FULL_ROUTER_ERROR: str | None = None
 try:
     import threading
     from backend.app.api.routes import router as full_api_router
-    from backend.app.core.database import LegalDocumentORM, SessionLocal, init_db
-    from backend.app.services.legal_ingestion_service import legal_ingestion_service
 
-    init_db()
     app.include_router(full_api_router)
+    _FULL_ROUTER_LOADED = True
 
-    def _auto_sync_bundled_real_docs() -> None:
-        try:
-            with SessionLocal() as db:
-                has_docs = db.query(LegalDocumentORM).first() is not None
-                if not has_docs and legal_ingestion_service._list_directory_files():
-                    legal_ingestion_service.scan_directory(db, auto_ingest=True, allow_update=False)
-        except Exception as exc:
-            logger.warning("Bỏ qua auto-sync dữ liệu văn bản lúc khởi động: %s", exc)
+    try:
+        from backend.app.core.database import LegalDocumentORM, SessionLocal, init_db
+        from backend.app.services.legal_ingestion_service import legal_ingestion_service
 
-    if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("AUTO_SCAN_ON_STARTUP", "true").lower() != "false":
-        threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
+        init_db()
+
+        def _auto_sync_bundled_real_docs() -> None:
+            try:
+                with SessionLocal() as db:
+                    has_docs = db.query(LegalDocumentORM).first() is not None
+                    if not has_docs and legal_ingestion_service._list_directory_files():
+                        legal_ingestion_service.scan_directory(db, auto_ingest=True, allow_update=False)
+            except Exception as exc:
+                logger.warning("Bỏ qua auto-sync dữ liệu văn bản lúc khởi động: %s", exc)
+
+        if not os.getenv("PYTEST_CURRENT_TEST") and os.getenv("AUTO_SCAN_ON_STARTUP", "true").lower() != "false":
+            threading.Thread(target=_auto_sync_bundled_real_docs, daemon=True, name="sync-real-legal-docs").start()
+    except Exception as db_exc:
+        logger.warning("Khởi tạo DB/auto-sync gặp lỗi (router vẫn được gắn): %s", type(db_exc).__name__)
 except Exception as exc:
+    _FULL_ROUTER_ERROR = f"{type(exc).__name__}: {exc}"
     logger.exception("Lỗi import full_api_router (Auth/CRUD/Chat/History/Saved/Admin...): %s", exc)
 
 
