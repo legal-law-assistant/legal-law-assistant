@@ -765,11 +765,14 @@ def retrieve_unified_real_evidence(
 
 _LEGAL_SCOPE_KEYWORDS = (
     "luật", "nghị định", "thông tư", "nghị quyết", "bộ luật", "điều ", "khoản ",
-    "hợp đồng", "xử phạt", "quy định", "bồi thường", "nghỉ hưu", "giao thông",
-    "lao động", "dân sự", "giáo dục", "giáo viên", "nhà giáo", "vi phạm",
-    "quyền", "nghĩa vụ", "tòa án", "khiếu nại", "khởi kiện", "hành chính",
-    "đèn đỏ", "tín hiệu", "xe máy", "mô tô", "ô tô", "bảo hiểm", "lương",
-    "thôi việc", "chấm dứt", "sa thải", "thừa kế", "hôn nhân", "ly hôn", "tranh chấp",
+    "hợp đồng", "xử phạt", "bị phạt", "mức phạt", "phạt tiền", "phạt nguội",
+    "quy định", "bồi thường", "nghỉ hưu", "giao thông", "lái xe", "điều khiển xe",
+    "rượu bia", "nồng độ cồn", "mũ bảo hiểm", "tốc độ", "bằng lái", "giấy phép lái xe",
+    "tước bằng", "trừ điểm", "vượt đèn", "đèn đỏ", "tín hiệu", "xe máy", "mô tô", "ô tô",
+    "lao động", "dân sự", "giáo dục", "giáo viên", "nhà giáo", "học sinh", "sinh viên",
+    "vi phạm", "quyền", "nghĩa vụ", "tòa án", "khiếu nại", "khởi kiện", "hành chính",
+    "bảo hiểm", "lương", "phụ cấp", "thôi việc", "nghỉ việc", "chấm dứt", "sa thải",
+    "thai sản", "thừa kế", "hôn nhân", "ly hôn", "tranh chấp", "tài sản", "đất đai",
 )
 
 
