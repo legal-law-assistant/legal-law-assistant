@@ -31,10 +31,14 @@ class Settings(BaseSettings):
     default_user_email: str = os.getenv("DEFAULT_USER_EMAIL", "user@legalai.vn")
     default_user_password: str = os.getenv("DEFAULT_USER_PASSWORD", "")
 
-    # Database: PostgreSQL in production/Docker, SQLite local fallback for instant run
+    # Database: PostgreSQL in production/Docker, SQLite fallback (/tmp on Vercel serverless)
     database_url: str = os.getenv(
         "DATABASE_URL",
-        f"sqlite:///{(PROJECT_ROOT / 'data' / 'legal_assistant.db').as_posix()}",
+        (
+            "sqlite:////tmp/legal_assistant.db"
+            if os.getenv("VERCEL")
+            else f"sqlite:///{(PROJECT_ROOT / 'data' / 'legal_assistant.db').as_posix()}"
+        ),
     )
 
     # Vector DB (Qdrant): auto | remote | local
@@ -114,7 +118,9 @@ def get_settings() -> Settings:
             settings.default_admin_password = "Admin@123"
         if not settings.default_user_password.strip():
             settings.default_user_password = "User@123"
-    settings.questions_dir.mkdir(parents=True, exist_ok=True)
-    settings.legal_documents_dir.mkdir(parents=True, exist_ok=True)
-    settings.legal_versions_dir.mkdir(parents=True, exist_ok=True)
+    for _dir in (settings.questions_dir, settings.legal_documents_dir, settings.legal_versions_dir):
+        try:
+            _dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
     return settings
