@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from agent.citation_validator import CitationValidator
+from agent.answer_guards import OUT_OF_SCOPE_ANSWER, is_clearly_non_legal
 from agent.config import AgentConfig
 from agent.llm import BaseLLMClient, DeterministicLegalLLM, create_llm_client
 from agent.retriever import BaseRetriever, MultiDocumentRetriever, build_retriever
@@ -337,6 +338,9 @@ class AgentNodes:
     def decompose_issues(self, state: AgentState) -> AgentState:
         """Phân rã câu hỏi pháp luật thành các vấn đề con và sub-queries."""
         question = state["question"].strip()
+        if is_clearly_non_legal(question):
+            return {**state, "legal_issues": [], "sub_queries": [],
+                    "trace": [*(state.get("trace") or []), "decompose_issues(out_of_scope)"]}
         domains = state.get("domains") or _detect_domains(question)
         issues = _heuristic_decompose(question, domains)
 
@@ -394,6 +398,9 @@ class AgentNodes:
     def retrieve_documents(self, state: AgentState) -> AgentState:
         """Truy xuất và hợp nhất tài liệu từ nhiều văn bản cho tình huống pháp luật."""
         question = state["question"]
+        if is_clearly_non_legal(question):
+            return {**state, "documents": [], "evidence_by_issue": {},
+                    "trace": [*(state.get("trace") or []), "retrieve_documents(out_of_scope)"]}
         issues = state.get("legal_issues") or [
             LegalIssue(
                 issue_id="issue_1",
@@ -452,6 +459,10 @@ class AgentNodes:
             )
             if scoped_docs:
                 documents = scoped_docs
+
+        if is_clearly_non_legal(question):
+            return {**state, "generation": OUT_OF_SCOPE_ANSWER, "extracted_citations": [],
+                    "trace": [*(state.get("trace") or []), "generate_answer(out_of_scope)"]}
 
         if not documents:
             generation = (
@@ -529,7 +540,12 @@ class AgentNodes:
             "7. Hạn chế câu dẫn dài dòng không có trích dẫn; nếu dùng tiêu đề mục, viết ngắn gọn kết thúc bằng dấu `:` "
             "và không đưa khẳng định pháp lý chưa trích dẫn vào câu mở đầu hay kết luận.\n"
             '8. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "Không đủ thông tin trong tài liệu để trả lời."\n'
-            "9. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật."
+            "9. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật.\n"
+            "10. Mỗi gạch đầu dòng là một khẳng định: Theo Khoản ... Điều ... Văn bản ... [Nguồn i]: nội dung. "
+            "Chỉ ghi Khoản/Điểm nếu evidence thực sự chứa phần đó. Không gộp hoặc suy diễn các khoản khác. "
+            "Không dùng bảng hoặc tiêu đề chứa khẳng định pháp lý thay cho trích dẫn từng ý.\n"
+            "11. Nếu hỏi mức phạt, phải nêu số tiền, điều kiện vi phạm và phương tiện nếu có evidence; "
+            "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung."
         )
         user_prompt = (
             f"Câu hỏi: {question}\n\n"
@@ -588,7 +604,8 @@ class AgentNodes:
             }
         )
 
-        needs_re_retrieval = (not val_result.is_valid) and (retry_count < max_retries)
+        needs_re_retrieval = (not val_result.is_valid and retry_count < max_retries
+                              and not is_clearly_non_legal(question))
         next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count
         self_corrected = bool(state.get("self_corrected")) or (retry_count > 0 and val_result.is_valid)
 
@@ -646,26 +663,18 @@ class AgentNodes:
     def fallback_response(self, state: AgentState) -> AgentState:
         """Xử lý an toàn khi hết lượt self-correction mà trích dẫn vẫn chưa đạt hoàn toàn."""
         val_dict = dict(state.get("validation_result") or {})
-        structured = list(state.get("structured_citations") or [])
-        valid_citations = [
-            c for c in structured if c.validation_status in ("VALID", "PARTIALLY_VALID")
-        ]
-        prev_gen = (state.get("generation") or "").strip()
         reason = val_dict.get("reason", "Chưa đủ căn cứ pháp luật được xác minh đầy đủ.")
 
-        if prev_gen and valid_citations:
-            final_text = (
-                f"Lưu ý: Một phần câu trả lời chưa được xác minh đầy đủ trích dẫn.\n\n"
-                f"{prev_gen}\n\n"
-                f"Trạng thái kiểm tra: {reason}"
-            )
-            final_status = "PARTIALLY_VALID"
+        # Do not expose an unsupported previous draft as a verified response.
+        if is_clearly_non_legal(state["question"]):
+            final_text = OUT_OF_SCOPE_ANSWER
+            final_status = "NOT_VALIDATED"
+        elif val_dict.get("status") == "NOT_VALIDATED":
+            final_text = "Không đủ thông tin trong tài liệu để trả lời hoặc chưa hoàn thành kiểm chứng trích dẫn."
+            final_status = "NOT_VALIDATED"
         else:
-            final_text = (
-                "Xin lỗi, hệ thống chưa tìm thấy đủ nguồn văn bản pháp luật được kiểm chứng "
-                "để trả lời chắc chắn câu hỏi này. Vui lòng cung cấp thêm ngữ cảnh hoặc "
-                "tra cứu văn bản pháp luật gốc."
-            )
+            final_text = ("Xin lỗi, hệ thống chưa tìm thấy đủ nguồn văn bản pháp luật được kiểm chứng "
+                          "để trả lời chắc chắn câu hỏi này. Vui lòng cung cấp thêm ngữ cảnh hoặc tra cứu văn bản pháp luật gốc.")
             final_status = "INVALID"
 
         val_dict["status"] = final_status
@@ -676,7 +685,7 @@ class AgentNodes:
         return {
             **state,
             "generation": final_text,
-            "structured_citations": valid_citations if final_status == "PARTIALLY_VALID" else [],
+            "structured_citations": [],
             "validation_result": val_dict,
             "explanation": f"Đã kích hoạt fallback an toàn sau {state.get('retry_count', 0)} lần thử lại: {reason}",
             "trace": trace,

@@ -42,8 +42,12 @@ def _parse_json_object(text: str) -> dict[str, Any]:
         return {}
 
 
+class GeminiAPIError(RuntimeError):
+    """Provider failure with safe diagnostic metadata only."""
+
+
 class GeminiRESTClient(BaseLLMClient):
-    """Client gọi Google Gemini API trực tiếp qua httpx (không lộ key trong URL)."""
+    """Gemini Developer API: separate text/JSON requests and safe diagnostics."""
 
     def __init__(
         self,
@@ -52,35 +56,84 @@ class GeminiRESTClient(BaseLLMClient):
         temperature: float = 0.0,
         timeout_seconds: float = 30.0,
     ) -> None:
-        self.api_key = api_key
-        self.model = model
+        self.api_key = api_key.strip()
+        self.model = model.strip().removeprefix("models/")
+        if not re.fullmatch(r"gemini-[A-Za-z0-9.-]+", self.model):
+            raise ValueError("Invalid Gemini model identifier")
         self.temperature = temperature
         self.timeout_seconds = timeout_seconds
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/"
-            f"models/{self.model}:generateContent"
-        )
-        payload = {
-            "system_instruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
-            "generationConfig": {"temperature": self.temperature},
-        }
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": self.api_key,
-        }
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            resp = client.post(url, json=payload, headers=headers)
-            resp.raise_for_status()
-            data = resp.json()
+        return self._generate(system_prompt, user_prompt, json_mode=False)
 
+    def generate_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        return _parse_json_object(self._generate(system_prompt, user_prompt, json_mode=True))
+
+    def _generate(self, system_prompt: str, user_prompt: str, json_mode: bool) -> str:
+        import time
+
+        url = ("https://generativelanguage.googleapis.com/v1beta/"
+               f"models/{self.model}:generateContent")
+        payload: dict[str, Any] = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        }
+        generation_config: dict[str, Any] = {}
+        # Keep Gemini 3+ provider defaults instead of forcing temperature=0.
+        if not re.match(r"gemini-(?:[3-9]|\d{2,})(?:[.-]|$)", self.model):
+            generation_config["temperature"] = self.temperature
+        if json_mode:
+            generation_config["responseMimeType"] = "application/json"
+        if generation_config:
+            payload["generationConfig"] = generation_config
+        headers = {"Content-Type": "application/json", "x-goog-api-key": self.api_key}
+        with httpx.Client(timeout=self.timeout_seconds) as client:
+            for attempt in range(4):
+                resp = client.post(url, json=payload, headers=headers)
+                if resp.status_code == 429 and attempt < 3:
+                    retry_after = resp.headers.get("Retry-After")
+                    wait_s = float(retry_after) if retry_after and retry_after.isdigit() else float(2 ** (attempt + 1))
+                    time.sleep(min(wait_s, 15.0))
+                    continue
+                if resp.is_error:
+                    try:
+                        error = resp.json().get("error", {})
+                        if not isinstance(error, dict):
+                            error = {}
+                    except (ValueError, AttributeError):
+                        error = {}
+                    status = str(error.get("status") or "UNKNOWN")
+                    if not re.fullmatch(r"[A-Z_]{1,80}", status):
+                        status = "UNKNOWN"
+                    fields, reasons = [], []
+                    for detail in error.get("details") or []:
+                        if not isinstance(detail, dict):
+                            continue
+                        reason = str(detail.get("reason") or "")
+                        if re.fullmatch(r"[A-Z_]{1,80}", reason):
+                            reasons.append(reason)
+                        for violation in detail.get("fieldViolations") or []:
+                            if isinstance(violation, dict):
+                                field = str(violation.get("field") or "")
+                                if re.fullmatch(r"[a-zA-Z0-9_.\[\]]{1,120}", field):
+                                    fields.append(field)
+                    raise GeminiAPIError(
+                        f"Gemini model={self.model} HTTP {resp.status_code} status={status} "
+                        f"fields={','.join(fields) or '-'} reasons={','.join(reasons) or '-'}"
+                    )
+                data = resp.json()
+                break
         candidates = data.get("candidates") or []
         if not candidates:
-            return ""
-        parts = (candidates[0].get("content") or {}).get("parts") or []
-        return "".join(str(part.get("text", "")) for part in parts).strip()
+            raise GeminiAPIError(f"Gemini model={self.model}: no candidate returned")
+        candidate = candidates[0]
+        if candidate.get("finishReason") not in (None, "STOP"):
+            raise GeminiAPIError(f"Gemini model={self.model}: incomplete response")
+        parts = (candidate.get("content") or {}).get("parts") or []
+        result = "".join(str(part.get("text", "")) for part in parts if not part.get("thought", False)).strip()
+        if not result:
+            raise GeminiAPIError(f"Gemini model={self.model}: empty response")
+        return result
 
 
 class OpenAICompatibleClient(BaseLLMClient):

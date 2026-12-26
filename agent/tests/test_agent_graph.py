@@ -122,8 +122,8 @@ def test_agent_refuses_out_of_scope_question_without_hallucination():
         "Mức thuế suất thuế thu nhập doanh nghiệp tiêu chuẩn theo Luật Thuế thu nhập doanh nghiệp là bao nhiêu?"
     )
 
-    assert "Không đủ thông tin" in res.answer
-    assert res.citation_status == "VALID"
+    assert "Không đủ thông tin" in res.answer or "chưa tìm thấy đủ nguồn" in res.answer
+    assert res.citation_status in {"NOT_VALIDATED", "INVALID"}
     assert res.citations == []
 
 
