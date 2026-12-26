@@ -414,8 +414,13 @@ class AgentNodes:
         existing_docs: list[LegalDocumentChunk] | None = None
         if state.get("needs_re_retrieval"):
             val = state.get("validation_result") or {}
-            extra_queries.extend(val.get("suggested_queries") or [])
-            if state.get("correction_feedback"):
+            from agent.evidence_targeting import target
+            if target(question):
+                # Avoid reinforcing irrelevant claims from the rejected draft.
+                extra_queries.append(question)
+            else:
+                extra_queries.extend(val.get("suggested_queries") or [])
+            if state.get("correction_feedback") and not target(question):
                 extra_queries.append(str(state["correction_feedback"]))
             existing_docs = state.get("documents") or None
 
@@ -545,7 +550,10 @@ class AgentNodes:
             "Chỉ ghi Khoản/Điểm nếu evidence thực sự chứa phần đó. Không gộp hoặc suy diễn các khoản khác. "
             "Không dùng bảng hoặc tiêu đề chứa khẳng định pháp lý thay cho trích dẫn từng ý.\n"
             "11. Nếu hỏi mức phạt, phải nêu số tiền, điều kiện vi phạm và phương tiện nếu có evidence; "
-            "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung."
+            "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung. "
+            "12. Chỉ tổng hợp đúng hành vi và đối tượng được hỏi; không chép toàn bộ Điều luật. "
+            "Nếu nguồn chứa dẫn chiếu sang điều khác, không biến dẫn chiếu đó thành căn cứ độc lập; "
+            "chỉ nêu nội dung đã được chứng minh bởi nguồn đang trích dẫn."
         )
         user_prompt = (
             f"Câu hỏi: {question}\n\n"

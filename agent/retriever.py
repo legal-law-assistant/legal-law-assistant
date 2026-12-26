@@ -11,6 +11,7 @@ from typing import Any, Callable, Iterable
 import httpx
 
 from agent.config import AgentConfig
+from agent.evidence_targeting import targeted_evidence
 from agent.corpus import load_legal_catalog, load_seed_corpus
 from agent.schemas import LegalDocumentChunk, LegalIssue
 from agent.text_utils import (
@@ -587,6 +588,13 @@ class MultiDocumentRetriever:
                     if len(selected) >= target_k:
                         break
 
+        # Exact legal evidence is added before generic RRF results. Do not discard
+        # amendment evidence returned by the upstream retriever.
+        precise = targeted_evidence(question, ranked)
+        if precise:
+            ids = {c.chunk_id for c in precise}
+            selected = precise + [c for c in selected if c.chunk_id not in ids][:max(0, target_k-len(precise))]
+            evidence_by_issue["targeted"] = [c.chunk_id for c in precise]
         return selected, evidence_by_issue
 
 
