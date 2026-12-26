@@ -763,11 +763,32 @@ def retrieve_unified_real_evidence(
     return unique
 
 
+_LEGAL_SCOPE_KEYWORDS = (
+    "luật", "nghị định", "thông tư", "nghị quyết", "bộ luật", "điều ", "khoản ",
+    "hợp đồng", "xử phạt", "quy định", "bồi thường", "nghỉ hưu", "giao thông",
+    "lao động", "dân sự", "giáo dục", "giáo viên", "nhà giáo", "vi phạm",
+    "quyền", "nghĩa vụ", "tòa án", "khiếu nại", "khởi kiện", "hành chính",
+    "đèn đỏ", "tín hiệu", "xe máy", "mô tô", "ô tô", "bảo hiểm", "lương",
+    "thôi việc", "chấm dứt", "sa thải", "thừa kế", "hôn nhân", "ly hôn", "tranh chấp",
+)
+
+
+def _is_in_legal_scope(question: str) -> bool:
+    """Chặn câu hỏi ngoài phạm vi pháp luật trước khi truy xuất."""
+    q = (question or "").strip().lower()
+    if not q:
+        return False
+    if _detect_legal_domain(q) is not None:
+        return True
+    return any(kw in q for kw in _LEGAL_SCOPE_KEYWORDS)
+
+
 def run_team_ask(question: str, conversation_id: str | None = None) -> dict[str, Any]:
     """
     Thực thi truy vấn theo hợp đồng API `POST /api/v1/ask` (`AskResponse`) dùng 100% dữ liệu thật:
-    1. Nếu LangGraph Agent của Ánh (`agent.runner.LegalAssistantAgent`) đã cài đặt, gọi singleton kèm retriever dữ liệu thật.
-    2. Nếu chưa cài gói `langgraph`, tự thực thi truy xuất dữ liệu thật (Hiền + Ánh) và đối chiếu qua `CitationValidator`.
+    1. Chặn câu hỏi ngoài phạm vi pháp luật trước khi truy xuất nếu Agent lỗi/không khả dụng.
+    2. Gọi LangGraph Agent của Ánh (`agent.runner.LegalAssistantAgent`) kèm retriever dữ liệu thật.
+    3. Khi Agent gặp exception: KHÔNG trả citation chưa được xác minh và KHÔNG bỏ qua scope guard.
     """
     request_id = str(uuid4())
 
@@ -779,76 +800,26 @@ def run_team_ask(question: str, conversation_id: str | None = None) -> dict[str,
             request_id=request_id,
         )
     except Exception as exc:
-        logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
-
-    hits = retrieve_unified_real_evidence(question, top_k=4)
-    if not hits:
+        logger.warning("Không thể chạy LangGraph Agent (%s).", exc)
+        if not _is_in_legal_scope(question):
+            return {
+                "answer": (
+                    "Câu hỏi nằm ngoài phạm vi tra cứu pháp luật Việt Nam (Lao động, Giao thông, Dân sự, Giáo dục). "
+                    "Hệ thống không truy xuất văn bản không liên quan."
+                ),
+                "citations": [],
+                "citation_status": "NOT_VALIDATED",
+                "request_id": request_id,
+            }
         return {
             "answer": (
-                "Không tìm thấy quy định pháp luật khớp trực tiếp trong kho 20 văn bản thật (`feature/rag`) "
-                "và 27 danh mục luật (`feature/agent`) cho câu hỏi này. Hệ thống không tự suy diễn."
+                "Hệ thống AI Agent tạm thời gặp lỗi khi xử lý câu hỏi nên chưa thể kiểm chứng trích dẫn pháp luật. "
+                "Vui lòng thử lại sau."
             ),
             "citations": [],
             "citation_status": "NOT_VALIDATED",
             "request_id": request_id,
         }
-
-    # Kiểm chứng thực tế bằng CitationValidator nội bộ
-    try:
-        from backend.app._compat.agent_validator import CitationValidator
-    except ImportError:
-        CitationValidator = None  # type: ignore
-
-    validator = CitationValidator() if CitationValidator else None
-    citations: list[dict[str, Any]] = []
-    valid_cnt = 0
-
-    for h in hits:
-        excerpt = str(h.get("content") or "").strip()[:520]
-        v_status = "NOT_VALIDATED"
-        if validator is not None and excerpt:
-            res = validator.validate(claim=question, evidence=excerpt, is_mock_source=False)
-            if res.status == "PASS":
-                v_status = "VALID"
-                valid_cnt += 1
-            elif res.status == "FAIL":
-                v_status = "INVALID"
-        citations.append(
-            {
-                "document_name": str(h.get("document_name") or "Văn bản pháp luật"),
-                "document_number": h.get("document_number"),
-                "article": h.get("article"),
-                "clause": h.get("clause"),
-                "point": h.get("point"),
-                "url": h.get("url"),
-                "excerpt": excerpt,
-                "validation_status": v_status,
-            }
-        )
-
-    if valid_cnt == len(citations) and valid_cnt > 0:
-        overall_status = "VALID"
-    elif valid_cnt > 0:
-        overall_status = "PARTIALLY_VALID"
-    else:
-        overall_status = "NOT_VALIDATED"
-
-    top_lines = []
-    for idx, c in enumerate(citations[:3], 1):
-        ref = f"{c['document_name']}" + (f" — {c['article']}" if c.get("article") else "")
-        top_lines.append(f"[{idx}] {ref}: {c['excerpt'][:260]}...")
-
-    answer = (
-        f"Căn cứ đối chiếu dữ liệu pháp luật thật (từ kho `feature/rag` của Hiền & `feature/agent` của Ánh):\n\n"
-        + "\n\n".join(top_lines)
-        + "\n\nLưu ý: Kết quả mang tính hỗ trợ tra cứu theo văn bản gốc đã đối chiếu, không thay thế tư vấn pháp lý chính thức."
-    )
-    return {
-        "answer": answer,
-        "citations": citations,
-        "citation_status": overall_status,
-        "request_id": request_id,
-    }
 
 
 def _embed_query_hf_api(query: str) -> list[float]:
