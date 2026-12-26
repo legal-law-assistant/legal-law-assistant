@@ -8,6 +8,7 @@ from typing import Any
 from agent.citation_validator import CitationValidator
 from agent.config import AgentConfig
 from agent.graph import build_agent_graph
+from agent.request_budget import request_budget
 from agent.nodes import AgentNodes
 from agent.retriever import BaseRetriever, RagCallableAdapter
 from agent.schemas import AgentResponse, ValidationResult
@@ -74,7 +75,8 @@ class LegalAssistantAgent:
             "trace": [],
         }
 
-        final_state = self.graph.invoke(initial_state)
+        with request_budget():
+            final_state = self.graph.invoke(initial_state)
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
 
         val_dict = final_state.get("validation_result") or {}
