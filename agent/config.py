@@ -59,7 +59,7 @@ class AgentConfig:
     top_k: int = 5
     per_issue_k: int = 3
     score_threshold: float = 0.12
-    max_retries: int = 2
+    max_retries: int = 1
     enable_amendment_expansion: bool = True
 
     catalog_path: Path = DATA_DIR / "legal_catalog.json"
@@ -103,7 +103,7 @@ class AgentConfig:
             top_k=_parse_int(os.getenv("AGENT_TOP_K"), 5),
             per_issue_k=_parse_int(os.getenv("AGENT_PER_ISSUE_K"), 3),
             score_threshold=_parse_float(os.getenv("AGENT_SCORE_THRESHOLD"), 0.12),
-            max_retries=_parse_int(os.getenv("AGENT_MAX_RETRIES"), 2),
+            max_retries=max(0, min(1, _parse_int(os.getenv("AGENT_MAX_RETRIES"), 1))),
         )
 
     def resolve_provider(self) -> Literal["gemini", "openai", "mock"]:

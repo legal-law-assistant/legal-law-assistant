@@ -286,6 +286,9 @@ def _clause_is_covered(article: str, number: int, chunk: LegalDocumentChunk) -> 
         declared = {n for a, n in article_clause_pairs(chunk.trich_dan or "")
                     if normalize_vi(a) == normalize_vi(article)}
     numbered = {int(n) for n in re.findall(r"(?:^|\s)(\d+)\.\s+(?=[A-ZĐÀ-Ỹ])", chunk.content)}
+    numbered.update(int(n) for n in re.findall(
+        r"(?m)^[ \t]*(\d+)\.[ \t]+(?=\S)", chunk.content
+    ))
     if len(declared) == 1:
         return number in declared
     # A range label must not be mistaken for the presence of every clause body.
@@ -734,7 +737,10 @@ class CitationValidator:
         # A missing/malformed semantic verdict is not a positive verdict.
         semantic_unavailable = False
         semantic_rejected = False
-        if strict_llm and not isinstance(self.llm, DeterministicLegalLLM):
+        rule_failed = bool(invalid_citations or unsupported_claims or amendment_missing
+                           or missing_required_answer or not (src_indices or all_articles
+                           or all_doc_codes or all_doc_numbers))
+        if strict_llm and not rule_failed and not isinstance(self.llm, DeterministicLegalLLM):
             llm_verdict = self._run_llm_validation(gen_text, chunks, question=question)
             if not llm_verdict or not isinstance(llm_verdict.get("is_valid"), bool):
                 semantic_unavailable = True
@@ -813,6 +819,29 @@ class CitationValidator:
         sentence = strip_markdown(sentence)
         inherited_refs = strip_markdown(inherited_refs)
         ref_source = f"{sentence} {inherited_refs}".strip() if inherited_refs else sentence
+        # Explicit attribution before colon, then quoted cross-references in body.
+        # Never drop a second source tag, document number or unverified reference.
+        if ":" in sentence:
+            head, body = sentence.split(":", 1)
+            head_indices = extract_source_indices(head)
+            if (len(head_indices) == 1 and 1 <= head_indices[0] <= len(chunks)
+                    and extract_article_refs(head) and not extract_source_indices(body)
+                    and not extract_doc_numbers(body) and not extract_doc_codes(body)):
+                bound = chunks[head_indices[0] - 1]
+                body_pairs = article_clause_pairs(body)
+                body_articles = extract_article_refs(body)
+                content_norm = normalize_vi(bound.content)
+                # All referenced article/clause phrases must occur in the source body.
+                # Require a cross-reference introducer, not just a bare article number.
+                cross_pattern = r"(?:quy dinh tai|theo|neu tai)\s+(?:khoan\s+\d+\s+)?dieu\s+\d+[a-z]?\b"
+                body_norm = normalize_vi(body)
+                cross_refs = re.findall(cross_pattern, body_norm)
+                if (body_articles and cross_refs and body_norm.rstrip(". ") in content_norm
+                        and all(ref in content_norm for ref in cross_refs)
+                        and all(any(normalize_vi(a) in ref for ref in cross_refs) for a in body_articles)
+                        and all(any(f"khoan {n} {normalize_vi(a)}" in ref for ref in cross_refs)
+                                for a, n in body_pairs)):
+                    ref_source = f"{head} {inherited_refs}".strip()
         cited_refs = extract_citations_strings(ref_source)
         src_indices = extract_source_indices(ref_source)
         art_refs = extract_article_refs(ref_source)
@@ -1303,7 +1332,7 @@ class CitationValidator:
     ) -> dict[str, Any] | None:
         """Gọi LLM kiểm tra đối chiếu ngữ nghĩa mức sâu (semantic entailment)."""
         docs_text = "\n\n".join(
-            f"[Nguồn {i + 1}] ({ch.document_name} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''}):\n{ch.content}"
+            f"[Nguồn {i + 1}] ({ch.document_name} | {ch.document_number or ''} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''} | phan={ch.phan}):\n{ch.content}"
             for i, ch in enumerate(chunks)
         )
         system_prompt = (
