@@ -15,7 +15,7 @@ from backend.app.api.routers.saved import router as saved_router
 from backend.app.api.routers.version import router as version_router
 from backend.app.core.config import get_settings
 from backend.app.core.database import AgentRunLogORM, CitationRecordORM, UserORM, get_db
-from backend.app.core.security import get_current_user_optional
+from backend.app.core.security import get_current_user, get_current_user_optional, require_admin
 from backend.app.schemas.legal import (
     AgentAnalyzeRequest,
     AgentAnalyzeResponse,
@@ -235,7 +235,7 @@ def ask_v1_endpoint(request: dict[str, Any] = Body(...)):
 @router.get("/api/chat/conversations", response_model=list[ConversationSummary], tags=["Legal Chat"])
 def get_conversations(
     search: str | None = Query(default=None),
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ConversationSummary]:
     return list_conversations(db, search=search, current_user=current_user)
@@ -244,7 +244,7 @@ def get_conversations(
 @router.get("/api/chat/conversations/{conversation_id}", response_model=list[ChatResponse], tags=["Legal Chat"])
 def get_conversation_detail(
     conversation_id: str,
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ChatResponse]:
     try:
@@ -259,7 +259,7 @@ def get_conversation_detail(
 @router.delete("/api/chat/conversations/{conversation_id}", tags=["Legal Chat"])
 def remove_conversation(
     conversation_id: str,
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, int | str]:
     try:
@@ -288,7 +288,7 @@ def submit_feedback_endpoint(
 def get_history_list(
     search: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[HistorySummary]:
     return list_history(db, search=search, limit=limit, current_user=current_user)
@@ -297,7 +297,7 @@ def get_history_list(
 @router.get("/api/history/{history_id}", response_model=ChatResponse, tags=["History"])
 def get_history_item(
     history_id: str,
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
     try:
@@ -312,7 +312,7 @@ def get_history_item(
 @router.delete("/api/history/{history_id}", tags=["History"])
 def remove_history_item(
     history_id: str,
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, str]:
     try:
@@ -326,7 +326,7 @@ def remove_history_item(
 
 @router.delete("/api/history", tags=["History"])
 def remove_all_history(
-    current_user: UserORM | None = Depends(get_current_user_optional),
+    current_user: UserORM = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict[str, int | str]:
     count = clear_all_history(db, current_user=current_user)
@@ -1180,6 +1180,7 @@ def agent_status(db: Session = Depends(get_db)) -> dict:
 @router.get("/api/agent/logs", response_model=list[AgentRunLogItem], tags=["Agent"])
 def agent_logs(
     limit: int = Query(default=50, ge=1, le=200),
+    current_user: UserORM = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> list[AgentRunLogItem]:
     rows = db.execute(select(AgentRunLogORM).order_by(desc(AgentRunLogORM.created_at)).limit(limit)).scalars().all()
