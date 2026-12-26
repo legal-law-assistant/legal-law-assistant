@@ -25,12 +25,6 @@ export const API_BASE =
   'https://legal-law-assistant-api.vercel.app';
 const TOKEN_KEY = 'legal_ai_access_token';
 
-function unsupportedFeature<T = never>(feature: string): Promise<T> {
-  return Promise.reject(
-    new Error(`Chức năng chưa được hỗ trợ trên Backend hiện tại: ${feature}`)
-  );
-}
-
 function mapTeamCitationStatus(status?: TeamCitationStatus | string | null): CitationStatus {
   switch (String(status || '').toUpperCase()) {
     case 'VALID':
@@ -132,29 +126,33 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 }
 
 export const legalApi = {
-  // Auth (Backend hiện chưa hỗ trợ trên Vercel)
-  login: (_identifier: string, _password: string) =>
-    unsupportedFeature<{ access_token: string; user: UserProfile }>('Đăng nhập (/api/auth/login)'),
-  register: (_payload: { username: string; email: string; full_name: string; password: string }) =>
-    unsupportedFeature<{ access_token: string; user: UserProfile }>('Đăng ký (/api/auth/register)'),
-  logout: () => unsupportedFeature('Đăng xuất (/api/auth/logout)'),
-  getMe: () => unsupportedFeature<UserProfile>('Thông tin tài khoản (/api/auth/me)'),
+  // Auth
+  login: (identifier: string, password: string) =>
+    apiFetch<{ access_token: string; user: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    }),
+  register: (payload: { username: string; email: string; full_name: string; password: string }) =>
+    apiFetch<{ access_token: string; user: UserProfile }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  logout: () => apiFetch('/api/auth/logout', { method: 'POST' }),
+  getMe: () => apiFetch<UserProfile>('/api/auth/me'),
 
-  // System & Stats (Backend hiện chưa hỗ trợ các endpoint quản trị chi tiết)
-  getStatus: () => unsupportedFeature<SystemStatusResponse>('Trạng thái hệ thống (/api/status)'),
-  getStatistics: () => unsupportedFeature<any>('Thống kê hệ thống (/api/statistics)'),
-  getAdminDashboard: () => unsupportedFeature<any>('Admin Dashboard (/api/admin/dashboard)'),
-  getAdminUsers: () => unsupportedFeature<UserProfile[]>('Quản lý người dùng (/api/admin/users)'),
-  getAdminActivityLogs: (_limit = 100) =>
-    unsupportedFeature<any[]>('Nhật ký hoạt động (/api/admin/activity-logs)'),
-  getAdminConfig: () => unsupportedFeature<any>('Cấu hình hệ thống (/api/admin/system-config)'),
-  getAdminTestResults: () => unsupportedFeature<any[]>('Kết quả test (/api/admin/test-results)'),
-  getAdminQueries: (_params = '') =>
-    unsupportedFeature<AdminQueryListItem[]>('Danh sách truy vấn (/api/admin/queries)'),
-  getAdminQueryDetail: (_requestId: string) =>
-    unsupportedFeature<AdminQueryDetailResponse>('Chi tiết truy vấn (/api/admin/queries/{id})'),
+  // System & Stats
+  getStatus: () => apiFetch<SystemStatusResponse>('/api/status'),
+  getStatistics: () => apiFetch<any>('/api/statistics'),
+  getAdminDashboard: () => apiFetch<any>('/api/admin/dashboard'),
+  getAdminUsers: () => apiFetch<UserProfile[]>('/api/admin/users'),
+  getAdminActivityLogs: (limit = 100) => apiFetch<any[]>(`/api/admin/activity-logs?limit=${limit}`),
+  getAdminConfig: () => apiFetch<any>('/api/admin/system-config'),
+  getAdminTestResults: () => apiFetch<any[]>('/api/admin/test-results'),
+  getAdminQueries: (params = '') => apiFetch<AdminQueryListItem[]>(`/api/admin/queries${params}`),
+  getAdminQueryDetail: (requestId: string) =>
+    apiFetch<AdminQueryDetailResponse>(`/api/admin/queries/${encodeURIComponent(requestId)}`),
 
-  // Chat qua endpoint thực tế POST /api/v1/ask
+  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator)
   chat: async (
     question: string,
     conversationId: string | null = null,
@@ -174,75 +172,131 @@ export const legalApi = {
     );
     return mapTeamAskToChatResponse(res, question, conversationId, elapsed);
   },
-  getConversations: (_search?: string) =>
-    unsupportedFeature<ConversationSummary[]>('Lịch sử hội thoại (/api/chat/conversations)'),
-  getConversationMessages: (_conversationId: string) =>
-    unsupportedFeature<ChatResponse[]>('Chi tiết hội thoại (/api/chat/conversations/{id})'),
-  deleteConversation: (_conversationId: string) =>
-    unsupportedFeature('Xóa hội thoại (/api/chat/conversations/{id})'),
-  getHistory: (_search?: string) =>
-    unsupportedFeature<HistorySummary[]>('Lịch sử tra cứu (/api/history)'),
-  getHistoryDetail: (_id: string) =>
-    unsupportedFeature<ChatResponse>('Chi tiết lịch sử (/api/history/{id})'),
-  deleteHistory: (_id: string) => unsupportedFeature('Xóa lịch sử (/api/history/{id})'),
+  getConversations: (search?: string) =>
+    !getStoredToken()
+      ? Promise.resolve([] as ConversationSummary[])
+      : apiFetch<ConversationSummary[]>(
+          `/api/chat/conversations${search ? `?search=${encodeURIComponent(search)}` : ''}`
+        ),
+  getConversationMessages: (conversationId: string) =>
+    apiFetch<ChatResponse[]>(`/api/chat/conversations/${encodeURIComponent(conversationId)}`),
+  deleteConversation: (conversationId: string) =>
+    apiFetch(`/api/chat/conversations/${encodeURIComponent(conversationId)}`, { method: 'DELETE' }),
+  getHistory: (search?: string) =>
+    !getStoredToken()
+      ? Promise.resolve([] as HistorySummary[])
+      : apiFetch<HistorySummary[]>(`/api/history${search ? `?search=${encodeURIComponent(search)}` : ''}`),
+  getHistoryDetail: (id: string) => apiFetch<ChatResponse>(`/api/history/${id}`),
+  deleteHistory: (id: string) => apiFetch(`/api/history/${id}`, { method: 'DELETE' }),
 
-  // Saved Items (chưa hỗ trợ)
-  getSaved: (_itemType?: string) => unsupportedFeature<any[]>('Mục đã lưu (/api/saved)'),
-  createSaved: (_payload: any) => unsupportedFeature<any>('Lưu mục (/api/saved)'),
-  deleteSaved: (_id: string) => unsupportedFeature('Xóa mục đã lưu (/api/saved/{id})'),
+  // Saved Items
+  getSaved: (itemType?: string) =>
+    apiFetch<any[]>(`/api/saved${itemType ? `?item_type=${itemType}` : ''}`),
+  createSaved: (payload: any) =>
+    apiFetch<any>('/api/saved', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSaved: (id: string) => apiFetch(`/api/saved/${id}`, { method: 'DELETE' }),
 
-  // Questions & Legal Documents (chưa hỗ trợ trên Vercel)
-  getQuestions: (_params = '') =>
-    unsupportedFeature<QuestionsResponse>('Ngân hàng câu hỏi (/api/questions)'),
-  getAllQuestions: () =>
-    unsupportedFeature<QuestionsResponse>('Ngân hàng câu hỏi (/api/questions)'),
-  getCategories: () => unsupportedFeature<any>('Danh mục câu hỏi (/api/questions/categories)'),
-  getDocuments: (_params = '') => unsupportedFeature<any>('Tài liệu (/api/documents)'),
-  getLegalDocuments: (_params = '') =>
-    unsupportedFeature<LegalDocumentListResponse>('Văn bản pháp luật (/api/legal-documents)'),
-  getLegalDocumentDetail: (_documentId: string) =>
-    unsupportedFeature<LegalDocumentSummary & { chunks: any[] }>(
-      'Chi tiết văn bản (/api/legal-documents/{id})'
+  // Questions & Legal Documents
+  getQuestions: (params = '') => apiFetch<QuestionsResponse>(`/api/questions${params}`),
+  getAllQuestions: async (): Promise<QuestionsResponse> => {
+    const first = await apiFetch<QuestionsResponse>('/api/questions?page=1&page_size=100');
+    const total = first.total_questions || first.items.length;
+    if (first.items.length >= total || first.items.length === 0) {
+      return first;
+    }
+    const totalPages = Math.ceil(total / 100);
+    const restPages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) =>
+      apiFetch<QuestionsResponse>(`/api/questions?page=${idx + 2}&page_size=100`)
+    );
+    const rest = await Promise.all(restPages);
+    const allItems = [...first.items, ...rest.flatMap((r) => r.items || [])];
+    return {
+      ...first,
+      page: 1,
+      page_size: allItems.length,
+      items: allItems,
+    };
+  },
+  getCategories: () => apiFetch<any>('/api/questions/categories'),
+  getDocuments: (params = '') => apiFetch<any>(`/api/documents${params}`),
+  getLegalDocuments: (params = '') => apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`),
+  getLegalDocumentDetail: (documentId: string) =>
+    apiFetch<LegalDocumentSummary & { chunks: any[] }>(
+      `/api/legal-documents/${encodeURIComponent(documentId)}`
     ),
-  getLegalDocumentChunks: (_documentId: string, _params = '') =>
-    unsupportedFeature<LegalDocumentChunksResponse>(
-      'Chunks văn bản (/api/legal-documents/{id}/chunks)'
+  getLegalDocumentChunks: (documentId: string, params = '') =>
+    apiFetch<LegalDocumentChunksResponse>(
+      `/api/legal-documents/${encodeURIComponent(documentId)}/chunks${params}`
     ),
-  getLegalDocumentsStats: () =>
-    unsupportedFeature<any>('Thống kê văn bản (/api/legal-documents/stats)'),
-  scanLegalDocuments: (_autoIngest = true, _allowUpdate = false) =>
-    unsupportedFeature<any>('Quét văn bản (/api/legal-documents/scan)'),
-  ingestLegalDocuments: (_filePath: string | null = null, _allowUpdate = false) =>
-    unsupportedFeature<any>('Nạp văn bản (/api/legal-documents/ingest)'),
-  uploadLegalFolder: (_files: File[], _allowUpdate = false) =>
-    unsupportedFeature<any>('Tải thư mục văn bản (/api/legal-documents/upload-folder)'),
-  deleteLegalDocument: (_documentId: string) =>
-    unsupportedFeature<any>('Xóa văn bản (/api/legal-documents/{id})'),
+  getLegalDocumentsStats: () => apiFetch<any>('/api/legal-documents/stats'),
+  scanLegalDocuments: (autoIngest = true, allowUpdate = false) =>
+    apiFetch<any>('/api/legal-documents/scan', {
+      method: 'POST',
+      body: JSON.stringify({ auto_ingest: autoIngest, allow_update: allowUpdate }),
+    }),
+  ingestLegalDocuments: (filePath: string | null = null, allowUpdate = false) =>
+    apiFetch<any>('/api/legal-documents/ingest', {
+      method: 'POST',
+      body: JSON.stringify({ file_path: filePath, allow_update: allowUpdate }),
+    }),
+  uploadLegalFolder: (files: File[], allowUpdate = false) => {
+    const fd = new FormData();
+    files.forEach((f) => {
+      const rel = (f as any).webkitRelativePath || f.name;
+      fd.append('files', f, rel);
+    });
+    return apiFetch<any>(
+      `/api/legal-documents/upload-folder?allow_update=${allowUpdate ? 'true' : 'false'}`,
+      {
+        method: 'POST',
+        body: fd,
+      }
+    );
+  },
+  deleteLegalDocument: (documentId: string) =>
+    apiFetch<any>(`/api/legal-documents/${encodeURIComponent(documentId)}`, { method: 'DELETE' }),
 
-  // RAG, Agent, Citation, Evaluation (chưa hỗ trợ endpoint lẻ trên Vercel)
-  ragSearch: (_query: string, _topK = 5, _scoreThreshold = 0.2, _asOfDate: string | null = null) =>
-    unsupportedFeature<RagSearchResponse>('Tìm kiếm RAG (/api/rag/search)'),
-  agentAnalyze: (_question: string) =>
-    unsupportedFeature<AgentAnalyzeResponse>('Phân tích Agent (/api/agent/analyze)'),
-  getAgentStatus: () => unsupportedFeature<any>('Trạng thái Agent (/api/agent/status)'),
-  getAgentLogs: () => unsupportedFeature<any[]>('Nhật ký Agent (/api/agent/logs)'),
-  validateCitation: (_payload: {
+  // RAG, Agent, Citation, Evaluation
+  ragSearch: (query: string, topK = 5, scoreThreshold = 0.2, asOfDate: string | null = null) =>
+    apiFetch<RagSearchResponse>('/api/rag/search', {
+      method: 'POST',
+      body: JSON.stringify({
+        query,
+        top_k: topK,
+        score_threshold: scoreThreshold,
+        as_of_date: asOfDate || null,
+      }),
+    }),
+  agentAnalyze: (question: string) =>
+    apiFetch<AgentAnalyzeResponse>('/api/agent/analyze', {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    }),
+  getAgentStatus: () => apiFetch<any>('/api/agent/status'),
+  getAgentLogs: () => apiFetch<any[]>('/api/agent/logs'),
+  validateCitation: (payload: {
     claim: string;
     document_name?: string | null;
     document_number?: string | null;
     article?: string | null;
     clause?: string | null;
     evidence?: string | null;
-  }) => unsupportedFeature<CitationValidateResponse>('Kiểm tra trích dẫn (/api/citations/validate)'),
-  getCitations: (_status?: string) => unsupportedFeature<any[]>('Danh sách trích dẫn (/api/citations)'),
-  getCitationReport: () =>
-    unsupportedFeature<CitationReportResponse>('Báo cáo trích dẫn (/api/citations/report)'),
-  getEvaluationResults: () =>
-    unsupportedFeature<any>('Kết quả đánh giá (/api/evaluation/results)'),
-  runEvaluation: (_sampleSize = 60) =>
-    unsupportedFeature<any>('Chạy đánh giá (/api/evaluation/run)'),
+  }) =>
+    apiFetch<CitationValidateResponse>('/api/citations/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getCitations: (status?: string) =>
+    apiFetch<any[]>(`/api/citations${status ? `?status=${status}` : ''}`),
+  getCitationReport: () => apiFetch<CitationReportResponse>('/api/citations/report'),
+  getEvaluationResults: () => apiFetch<any>('/api/evaluation/results'),
+  runEvaluation: (sampleSize = 60) =>
+    apiFetch<any>('/api/evaluation/run', {
+      method: 'POST',
+      body: JSON.stringify({ sample_size: sampleSize }),
+    }),
 
-  // Các endpoint THẬT đang tồn tại trên Vercel OpenAPI
+  // Các endpoint chuẩn nhóm & health
   getHealth: () => apiFetch<{ status: string; service: string }>('/health'),
   askV1: (question: string, conversationId: string | null = null) =>
     apiFetch<TeamAskResponse>('/api/v1/ask', {
