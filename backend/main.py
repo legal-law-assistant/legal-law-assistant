@@ -124,7 +124,14 @@ def team_data_eval_questions(category: str | None = None, domain: str | None = N
 
 @app.get("/api/v1/qdrant/documents", tags=["Team Real Data"])
 def qdrant_documents(domain: str | None = None):
+    from fastapi import HTTPException
+    from backend.services.team_bridge import get_qdrant_documents_error
+
     items = get_qdrant_documents(domain=domain)
+    if not items:
+        err = get_qdrant_documents_error()
+        if err:
+            raise HTTPException(status_code=503, detail=err)
     return {"total": len(items), "domain": domain, "items": items}
 
 
