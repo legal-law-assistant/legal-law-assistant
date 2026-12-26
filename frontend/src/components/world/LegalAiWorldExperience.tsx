@@ -110,20 +110,65 @@ export function LegalAiWorldExperience() {
       legalApi.getLegalDocuments(),
       legalApi.getAllQuestions(),
       legalApi.getCitationReport(),
-    ]).then(([statusRes, docsRes, qRes, citRes]) => {
+      legalApi.getTeamDataSummary(),
+      legalApi.getQdrantDocuments(),
+      legalApi.getTeamEvalQuestions(),
+    ]).then(([statusRes, docsRes, qRes, citRes, summaryRes, qDocsRes, evalQRes]) => {
       if (statusRes.status === 'fulfilled') {
         setBackendOnline(true);
         setAppMode(statusRes.value.app_mode);
       } else {
         setBackendOnline(false);
       }
-      if (docsRes.status === 'fulfilled') {
-        setDocuments(docsRes.value.items || []);
-        setTotalChunks(docsRes.value.total_chunks || 0);
+      const localDocs = docsRes.status === 'fulfilled' ? docsRes.value.items || [] : [];
+      const localChunks = docsRes.status === 'fulfilled' ? docsRes.value.total_chunks || 0 : 0;
+      if (localDocs.length > 0) {
+        setDocuments(localDocs);
+        setTotalChunks(localChunks);
+      } else if (qDocsRes.status === 'fulfilled' && Array.isArray(qDocsRes.value?.items) && qDocsRes.value.items.length > 0) {
+        const mappedDocs: LegalDocumentSummary[] = qDocsRes.value.items.map((d: any, idx: number) => ({
+          document_id: String(d.file_goc || `supa_${idx}`),
+          title: String(d.ten_van_ban || d.file_goc || 'Văn bản pháp luật'),
+          document_number: d.so_hieu || null,
+          document_type: d.loai_van_ban || null,
+          issue_date: d.ngay_ban_hanh || null,
+          status: 'active',
+          source: 'supabase_pgvector',
+          file_path: String(d.file_goc || ''),
+          checksum: '',
+          ingestion_date: String(d.ngay_ban_hanh || ''),
+          chunk_count: Number(d.chunks_count || 0),
+          qdrant_sync_status: 'synced',
+          qdrant_synced_chunks: Number(d.chunks_count || 0),
+          needs_review: false,
+        }));
+        setDocuments(mappedDocs);
+        const supaChunks =
+          summaryRes.status === 'fulfilled'
+            ? Number(summaryRes.value?.qdrant_corpus?.total_chunks || 0)
+            : mappedDocs.reduce((acc, item) => acc + (item.chunk_count || 0), 0);
+        setTotalChunks(supaChunks);
       }
-      if (qRes.status === 'fulfilled') {
-        setQuestions(qRes.value.items || []);
-        setTotalQuestions(qRes.value.total_questions || 0);
+      const localQs = qRes.status === 'fulfilled' ? qRes.value.items || [] : [];
+      const localQTotal = qRes.status === 'fulfilled' ? qRes.value.total_questions || 0 : 0;
+      if (localQs.length > 0) {
+        setQuestions(localQs);
+        setTotalQuestions(localQTotal);
+      } else if (evalQRes.status === 'fulfilled' && Array.isArray(evalQRes.value?.items) && evalQRes.value.items.length > 0) {
+        const mappedQs: QuestionItem[] = evalQRes.value.items.map((q: any, idx: number) => ({
+          id: String(q.id || `eval_${idx}`),
+          question_code: q.id ? String(q.id) : null,
+          domain: String(q.domain || q.linh_vuc || 'tong_hop'),
+          category_id: idx + 1,
+          category_name: String(q.category || 'Pháp luật'),
+          difficulty: String(q.category || 'Medium'),
+          question: String(q.question || ''),
+          source_file: 'eval_questions',
+        }));
+        setQuestions(mappedQs);
+        setTotalQuestions(Number(evalQRes.value.total || mappedQs.length));
+      } else if (summaryRes.status === 'fulfilled') {
+        setTotalQuestions(Number(summaryRes.value?.agent_branch?.eval_questions_count || 0));
       }
       if (citRes.status === 'fulfilled') {
         setCitationReport(citRes.value);
