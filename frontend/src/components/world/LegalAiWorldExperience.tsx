@@ -80,6 +80,7 @@ export function LegalAiWorldExperience() {
   );
 
   // Backend real data state
+  const [isLoadingData, setIsLoadingData] = useState(true);
   const [backendOnline, setBackendOnline] = useState(false);
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
   const [documents, setDocuments] = useState<LegalDocumentSummary[]>([]);
@@ -173,6 +174,7 @@ export function LegalAiWorldExperience() {
       if (citRes.status === 'fulfilled') {
         setCitationReport(citRes.value);
       }
+      setIsLoadingData(false);
     });
   }, []);
 
@@ -419,10 +421,18 @@ export function LegalAiWorldExperience() {
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
                 backendOnline && appMode === 'live'
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                  : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                  : isLoadingData
+                    ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40'
+                    : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
               }`}
             >
-              {backendOnline ? (appMode === 'live' ? 'LIVE' : 'DEMO (API)') : 'DEMO (OFFLINE)'}
+              {isLoadingData
+                ? 'ĐANG KẾT NỐI...'
+                : backendOnline
+                  ? appMode === 'live'
+                    ? 'LIVE'
+                    : 'DEMO (API)'
+                  : 'OFFLINE (LỖI KẾT NỐI)'}
             </span>
 
             <button
@@ -481,13 +491,13 @@ export function LegalAiWorldExperience() {
 
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
                   <span className="glass-pill px-2.5 py-1 rounded-xl text-cyan-200 font-semibold">
-                    {documents.length} Văn bản thật
+                    {isLoadingData ? '...' : documents.length} Văn bản thật
                   </span>
                   <span className="glass-pill px-2.5 py-1 rounded-xl text-[#F3E5AB] font-semibold">
-                    {totalChunks.toLocaleString('vi-VN')} Chunks
+                    {isLoadingData ? '...' : totalChunks.toLocaleString('vi-VN')} Chunks
                   </span>
                   <span className="glass-pill px-2.5 py-1 rounded-xl text-blue-200 font-semibold">
-                    {totalQuestions} Câu hỏi mẫu
+                    {isLoadingData ? '...' : totalQuestions} Câu hỏi mẫu
                   </span>
                 </div>
 
