@@ -415,8 +415,7 @@ class AgentNodes:
         if state.get("needs_re_retrieval"):
             val = state.get("validation_result") or {}
             extra_queries.extend(val.get("suggested_queries") or [])
-            if state.get("correction_feedback"):
-                extra_queries.append(str(state["correction_feedback"]))
+            # Correction feedback is for generation, not a retrieval query.
             existing_docs = state.get("documents") or None
 
         documents, evidence_by_issue = self.multi_retriever.retrieve_for_issues(
@@ -457,11 +456,10 @@ class AgentNodes:
                 question=question,
                 issues=issues,
             )
-            if scoped_docs:
-                documents = scoped_docs
+            documents = scoped_docs
 
         if is_clearly_non_legal(question):
-            return {**state, "generation": OUT_OF_SCOPE_ANSWER, "extracted_citations": [],
+            return {**state, "documents": [], "generation": OUT_OF_SCOPE_ANSWER, "extracted_citations": [],
                     "trace": [*(state.get("trace") or []), "generate_answer(out_of_scope)"]}
 
         if not documents:
@@ -471,7 +469,7 @@ class AgentNodes:
             )
             trace = list(state.get("trace") or [])
             trace.append("generate_answer(no_documents)")
-            return {**state, "generation": generation, "extracted_citations": [], "trace": trace}
+            return {**state, "documents": [], "generation": generation, "extracted_citations": [], "trace": trace}
 
         context_blocks: list[str] = []
         for idx, doc in enumerate(documents, start=1):
@@ -564,6 +562,7 @@ class AgentNodes:
         trace.append(f"generate_answer(attempt={retry_count + 1}, citations={len(extracted)})")
         return {
             **state,
+            "documents": documents,
             "generation": generation,
             "extracted_citations": extracted,
             "trace": trace,
@@ -604,6 +603,14 @@ class AgentNodes:
             }
         )
 
+        import logging
+        logging.getLogger(__name__).info(
+            "agent_validation attempt=%d status=%s sources=%s invalid=%d unsupported=%d missing=%d",
+            retry_count + 1, val_result.status,
+            [(d.chunk_id, d.document_number, d.article, d.clause) for d in documents],
+            len(val_result.invalid_citations), len(val_result.unsupported_claims),
+            len(val_result.missing_aspects),
+        )
         needs_re_retrieval = (not val_result.is_valid and retry_count < max_retries
                               and not is_clearly_non_legal(question))
         next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count
