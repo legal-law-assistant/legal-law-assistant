@@ -15,6 +15,7 @@ window.LegalApp = window.LegalApp || {};
   const API_BASE_KEY = 'legal_ai_api_base';
   const STORE_PREFIX = 'legal_ai_standalone_v1_';
 
+  const DEFAULT_API_BASE = 'https://legal-law-assistant-api.vercel.app';
   const IS_GITHUB_PAGES =
     typeof window !== 'undefined' &&
     (Boolean(window.LEGAL_AI_STATIC_BUNDLE) || window.location.hostname.endsWith('github.io') || window.location.protocol === 'file:');
@@ -24,18 +25,25 @@ window.LegalApp = window.LegalApp || {};
       const qs = new URLSearchParams(window.location.search);
       const qApi = qs.get('api');
       if (qApi === 'offline' || qApi === 'static' || qApi === 'none') {
-        localStorage.removeItem(API_BASE_KEY);
+        localStorage.setItem(API_BASE_KEY, 'offline');
       } else if (qApi) {
         localStorage.setItem(API_BASE_KEY, qApi.replace(/\/+$/, ''));
+      } else if (!localStorage.getItem(API_BASE_KEY)) {
+        localStorage.setItem(API_BASE_KEY, DEFAULT_API_BASE);
       }
     } catch {}
   })();
 
   ns.getApiBase = function () {
     try {
-      return (localStorage.getItem(API_BASE_KEY) || '').replace(/\/+$/, '');
+      if (typeof window !== 'undefined' && window.LEGAL_API_BASE) {
+        return String(window.LEGAL_API_BASE).trim().replace(/\/+$/, '');
+      }
+      const stored = (localStorage.getItem(API_BASE_KEY) || '').trim();
+      if (stored === 'offline' || stored === 'static' || stored === 'none') return '';
+      return (stored || DEFAULT_API_BASE).replace(/\/+$/, '');
     } catch {
-      return '';
+      return DEFAULT_API_BASE;
     }
   };
 
