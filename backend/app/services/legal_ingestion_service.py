@@ -2215,8 +2215,23 @@ class LegalIngestionService:
             ).scalars().all()
 
         if article and article.strip():
-            art_q = article.strip().lower()
-            rows = [r for r in rows if r.article and art_q in r.article.lower()]
+            art_raw = article.strip().lower()
+            art_num_m = re.search(r"(?:điều\s+)?(\d+[a-z]?)(?:\b|$)", art_raw, re.IGNORECASE)
+            if art_num_m:
+                target_num = art_num_m.group(1).lower()
+
+                def _matches_exact_article(val: str | None) -> bool:
+                    if not val:
+                        return False
+                    v_low = val.strip().lower()
+                    m = re.search(r"(?:điều\s+)?(\d+[a-z]?)(?:\b|$)", v_low, re.IGNORECASE)
+                    if m:
+                        return m.group(1).lower() == target_num
+                    return v_low == art_raw
+
+                rows = [r for r in rows if _matches_exact_article(r.article)]
+            else:
+                rows = [r for r in rows if r.article and r.article.strip().lower() == art_raw]
         if search and search.strip():
             term = search.strip().lower()
             rows = [

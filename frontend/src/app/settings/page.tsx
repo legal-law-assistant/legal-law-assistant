@@ -47,7 +47,9 @@ export default function SettingsPage() {
                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
                     svc.status === 'online'
                       ? 'bg-emerald-100 text-emerald-700'
-                      : svc.status === 'demo'
+                      : svc.status === 'configured'
+                      ? 'bg-sky-100 text-sky-700'
+                      : svc.status === 'demo' || svc.status === 'degraded'
                       ? 'bg-amber-100 text-amber-700'
                       : 'bg-rose-100 text-rose-700'
                   }`}

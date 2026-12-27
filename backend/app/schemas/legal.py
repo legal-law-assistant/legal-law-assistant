@@ -100,6 +100,15 @@ class ChatRequest(BaseModel):
         default=None,
         description="Thời điểm hiệu lực pháp lý cần tra cứu (ISO YYYY-MM-DD, tùy chọn)",
     )
+    request_id: str | None = Field(
+        default=None,
+        max_length=80,
+        description="Mã định danh chống gửi trùng yêu cầu (tùy chọn)",
+    )
+    history: list[dict[str, str]] | None = Field(
+        default=None,
+        description="Trường tùy chọn (Backend luôn ưu tiên lịch sử đã lưu trên server theo tài khoản)",
+    )
     simulate_self_correction: bool = Field(
         default=False,
         description="Trong DEMO mode, cho phép mô phỏng quy trình FAIL -> tự điều chỉnh -> kiểm tra lại",
@@ -892,8 +901,21 @@ class EvaluationVariantMetric(BaseModel):
     self_correction_rate: float | None = None
 
 
+class EvaluationSampleResult(BaseModel):
+    question_id: str
+    question: str
+    category: str = ""
+    domain: str = ""
+    is_answerable: bool = True
+    expected_sources: list[str] = Field(default_factory=list)
+    retrieved_sources: list[str] = Field(default_factory=list)
+    hit_at_5: bool | None = None
+    status: str = "NOT_EVALUATED"
+    latency_ms: float = 0.0
+
+
 class EvaluationRunRequest(BaseModel):
-    sample_size: int = Field(default=50, ge=5, le=100)
+    sample_size: int = Field(default=30, ge=1, le=100)
     difficulty_splits: list[str] = Field(
         default_factory=lambda: ["Easy", "Medium", "Multi-document", "Hard", "Citation-focused"]
     )
@@ -903,19 +925,23 @@ class EvaluationResultsResponse(BaseModel):
     has_results: bool
     run_id: str | None = None
     run_mode: str
-    is_mock: bool = True
+    execution_status: str = "not_run"  # not_run | partial_retrieval | completed
+    is_mock: bool = False
     dataset_size: int = 0
+    evaluated_answerable_count: int = 0
+    refusal_case_count: int = 0
     difficulty_splits: list[str] = Field(
         default_factory=lambda: ["Easy", "Medium", "Multi-document", "Hard", "Citation-focused"]
     )
     variants: list[EvaluationVariantMetric] = Field(default_factory=list)
+    samples: list[EvaluationSampleResult] = Field(default_factory=list)
     note: str = ""
     created_at: datetime | None = None
 
 
 class ServiceHealthItem(BaseModel):
     name: str
-    status: Literal["online", "offline", "not_configured", "demo"]
+    status: Literal["online", "configured", "degraded", "offline", "not_configured", "demo"]
     detail: str
 
 

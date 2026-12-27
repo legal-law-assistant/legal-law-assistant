@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useState } from 'react';
+import { Component, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Canvas } from '@react-three/fiber';
 import { Sparkles } from '@react-three/drei';
 import { ZONES, type AgentAnimationState, type VideoId, type ZoneId } from '../../data/worldData';
@@ -14,12 +14,35 @@ export function checkWebGLSupport(): boolean {
   if (typeof window === 'undefined') return false;
   try {
     const canvas = document.createElement('canvas');
-    return Boolean(
+    const ctx =
       window.WebGLRenderingContext &&
-        (canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
-    );
+      (canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'));
+    return Boolean(ctx);
   } catch {
     return false;
+  }
+}
+
+class WebGLErrorBoundary extends Component<
+  { onError: () => void; children: ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { onError: () => void; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch() {
+    this.props.onError();
+  }
+
+  render() {
+    if (this.state.hasError) return null;
+    return this.props.children;
   }
 }
 
@@ -56,28 +79,48 @@ export function LegalCampus3D({
   onOpenVideo,
   onWebGLUnsupported,
 }: LegalCampus3DProps) {
-  const [webglReady, setWebglReady] = useState(true);
+  const [webglReady, setWebglReady] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? checkWebGLSupport() : false
+  );
 
   useEffect(() => {
     if (!checkWebGLSupport()) {
       setWebglReady(false);
       onWebGLUnsupported();
+    } else {
+      setWebglReady(true);
     }
   }, [onWebGLUnsupported]);
 
   if (!webglReady) return null;
 
   return (
-    <Canvas
-      shadows
-      dpr={[1, 1.75]}
-      camera={{ position: ZONES.overview.cameraPos, fov: 42, near: 0.5, far: 220 }}
-      gl={{ antialias: true, powerPreference: 'high-performance' }}
-      onCreated={({ gl }) => {
-        gl.setClearColor('#050E22', 1);
+    <WebGLErrorBoundary
+      onError={() => {
+        setWebglReady(false);
+        onWebGLUnsupported();
       }}
-      className="w-full h-full"
     >
+      <Canvas
+        shadows
+        dpr={[1, 1.75]}
+        camera={{ position: ZONES.overview.cameraPos, fov: 42, near: 0.5, far: 220 }}
+        gl={{ antialias: true, powerPreference: 'high-performance' }}
+        onCreated={({ gl }) => {
+          gl.setClearColor('#050E22', 1);
+          const canvasEl = gl.domElement;
+          canvasEl.addEventListener(
+            'webglcontextlost',
+            (ev) => {
+              ev.preventDefault();
+              setWebglReady(false);
+              onWebGLUnsupported();
+            },
+            false
+          );
+        }}
+        className="w-full h-full"
+      >
       <color attach="background" args={['#050E22']} />
       <fogExp2 attach="fog" args={['#06122B', 0.0082]} />
 
@@ -119,6 +162,7 @@ export function LegalCampus3D({
       </Suspense>
 
       <CameraRig cameraRequest={cameraRequest} zoomDeltaRequest={zoomDeltaRequest} />
-    </Canvas>
+      </Canvas>
+    </WebGLErrorBoundary>
   );
 }

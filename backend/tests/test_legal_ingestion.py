@@ -145,6 +145,24 @@ def isolated_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         project_root=tmp_path,
     )
 
+    from backend.app.core.config import get_settings
+    from backend.app.core.database import UserORM
+    from backend.app.core.security import hash_password
+    _s = get_settings()
+    with TestingSessionLocal() as seed_db:
+        seed_db.add(
+            UserORM(
+                id="ADMIN-TEST-INGEST",
+                username="admin_ingest",
+                email=_s.default_admin_email,
+                full_name="Test Admin",
+                password_hash=hash_password(_s.default_admin_password),
+                role="admin",
+                is_active=True,
+            )
+        )
+        seed_db.commit()
+
     # Override FastAPI dependency & singleton service
     def override_get_db():
         db = TestingSessionLocal()
@@ -480,9 +498,22 @@ def test_09_qdrant_storage_verification_targeted_delete_and_disconnect_error(iso
 # ---------------------------------------------------------------------------
 # Test 10: Kiểm tra đầy đủ API quản lý văn bản pháp luật
 # ---------------------------------------------------------------------------
+def _admin_headers(client: TestClient) -> dict[str, str]:
+    from backend.app.core.config import get_settings
+
+    settings = get_settings()
+    r = client.post(
+        "/api/auth/login",
+        json={"identifier": settings.default_admin_email, "password": settings.default_admin_password},
+    )
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
 def test_10_api_legal_documents_endpoints_full_lifecycle(isolated_env):
     client: TestClient = isolated_env["client"]
     docs_dir = isolated_env["docs_dir"]
+    headers = _admin_headers(client)
 
     # Khi thư mục trống -> trả về thông báo chuẩn
     empty_resp = client.get("/api/legal-documents")
@@ -491,14 +522,15 @@ def test_10_api_legal_documents_endpoints_full_lifecycle(isolated_env):
     assert empty_data["loaded"] is False
     assert empty_data["note"] == EMPTY_CORPUS_MESSAGE
 
-    # Thêm 2 file hợp lệ vào thư mục và gọi POST /api/legal-documents/scan
+    # Thêm 2 file hợp lệ vào thư mục và gọi POST /api/legal-documents/scan (Guest bị 401, ADMIN thành công 200)
     (docs_dir / "labor_law.txt").write_text(TEST_FIXTURE_MULTI_STRUCTURE_TXT, encoding="utf-8")
     (docs_dir / "privacy_decree.json").write_text(
         json.dumps(TEST_FIXTURE_VALID_JSON, ensure_ascii=False),
         encoding="utf-8",
     )
 
-    scan_resp = client.post("/api/legal-documents/scan", json={"auto_ingest": True, "allow_update": False})
+    assert client.post("/api/legal-documents/scan", json={"auto_ingest": True, "allow_update": False}).status_code == 401
+    scan_resp = client.post("/api/legal-documents/scan", json={"auto_ingest": True, "allow_update": False}, headers=headers)
     assert scan_resp.status_code == 200
     scan_body = scan_resp.json()
     assert scan_body["total_files_found"] == 2
@@ -538,12 +570,12 @@ def test_10_api_legal_documents_endpoints_full_lifecycle(isolated_env):
     assert stats_body["qdrant_points_count"] == stats_body["total_chunks"]
 
     # POST /api/legal-documents/ingest (file cụ thể trùng lặp -> skip)
-    ingest_again = client.post("/api/legal-documents/ingest", json={"file_path": "privacy_decree.json"})
+    ingest_again = client.post("/api/legal-documents/ingest", json={"file_path": "privacy_decree.json"}, headers=headers)
     assert ingest_again.status_code == 200
     assert ingest_again.json()["skipped_duplicate_count"] == 1
 
     # DELETE /api/legal-documents/{document_id}
-    del_resp = client.delete(f"/api/legal-documents/{doc_id}")
+    del_resp = client.delete(f"/api/legal-documents/{doc_id}", headers=headers)
     assert del_resp.status_code == 200
     assert del_resp.json()["status"] == "deleted"
     assert client.get(f"/api/legal-documents/{doc_id}").status_code == 404
@@ -555,6 +587,7 @@ def test_10_api_legal_documents_endpoints_full_lifecycle(isolated_env):
 def test_11_ui_has_all_required_elements_and_updates_after_ingest(isolated_env):
     client: TestClient = isolated_env["client"]
     docs_dir = isolated_env["docs_dir"]
+    headers = _admin_headers(client)
 
     html_resp = client.get("/")
     assert html_resp.status_code == 200
@@ -587,7 +620,8 @@ def test_11_ui_has_all_required_elements_and_updates_after_ingest(isolated_env):
         json.dumps(TEST_FIXTURE_VALID_JSON, ensure_ascii=False),
         encoding="utf-8",
     )
-    client.post("/api/legal-documents/scan", json={"auto_ingest": True})
+    scan_r = client.post("/api/legal-documents/scan", json={"auto_ingest": True}, headers=headers)
+    assert scan_r.status_code == 200
 
     ui_list = client.get("/api/legal-documents").json()
     assert ui_list["loaded"] is True
@@ -607,9 +641,10 @@ def test_11_ui_has_all_required_elements_and_updates_after_ingest(isolated_env):
 def test_12_rag_query_returns_accurate_citations_from_qdrant(isolated_env):
     client: TestClient = isolated_env["client"]
     docs_dir = isolated_env["docs_dir"]
+    headers = _admin_headers(client)
 
     (docs_dir / "labor_code.txt").write_text(TEST_FIXTURE_MULTI_STRUCTURE_TXT, encoding="utf-8")
-    scan = client.post("/api/legal-documents/scan", json={"auto_ingest": True})
+    scan = client.post("/api/legal-documents/scan", json={"auto_ingest": True}, headers=headers)
     assert scan.status_code == 200
     assert scan.json()["ingested_count"] == 1
     doc_id = scan.json()["results"][0]["document_id"]

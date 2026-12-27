@@ -28,7 +28,7 @@ import {
   type VideoId,
   type ZoneId,
 } from '../../data/worldData';
-import { legalApi } from '../../services/api';
+import { deriveRuntimeHealthState, legalApi, type RuntimeHealthState } from '../../services/api';
 import type {
   CitationReportResponse,
   CitationStatus,
@@ -83,6 +83,7 @@ export function LegalAiWorldExperience() {
   // Backend real data state
   const [backendOnline, setBackendOnline] = useState(false);
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('offline');
   const [documents, setDocuments] = useState<LegalDocumentSummary[]>([]);
   const [totalChunks, setTotalChunks] = useState(0);
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
@@ -115,30 +116,45 @@ export function LegalAiWorldExperience() {
   const [presCountdown, setPresCountdown] = useState(PRESENTATION_CHAPTERS[0].durationSec);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    // Tải song song dữ liệu cốt lõi trước (status + documents), sau đó lazy-load câu hỏi & citation report
     Promise.allSettled([
-      legalApi.getStatus(),
-      legalApi.getLegalDocuments(),
-      legalApi.getAllQuestions(),
-      legalApi.getCitationReport(),
-    ]).then(([statusRes, docsRes, qRes, citRes]) => {
+      legalApi.getStatus(signal),
+      legalApi.getLegalDocuments('', signal),
+    ]).then(([statusRes, docsRes]) => {
+      if (signal.aborted) return;
       if (statusRes.status === 'fulfilled') {
         setBackendOnline(true);
         setAppMode(statusRes.value.app_mode);
+        setRuntimeHealth(deriveRuntimeHealthState(statusRes.value, true));
       } else {
         setBackendOnline(false);
+        setRuntimeHealth('offline');
       }
       if (docsRes.status === 'fulfilled') {
         setDocuments(docsRes.value.items || []);
         setTotalChunks(docsRes.value.total_chunks || 0);
       }
-      if (qRes.status === 'fulfilled') {
-        setQuestions(qRes.value.items || []);
-        setTotalQuestions(qRes.value.total_questions || 0);
-      }
-      if (citRes.status === 'fulfilled') {
-        setCitationReport(citRes.value);
-      }
+
+      // Lazy-load dữ liệu thứ cấp không chặn tương tác trang chủ 3D
+      Promise.allSettled([
+        legalApi.getQuestions('?page=1&page_size=20', signal),
+        legalApi.getCitationReport(signal),
+      ]).then(([qRes, citRes]) => {
+        if (signal.aborted) return;
+        if (qRes.status === 'fulfilled') {
+          setQuestions(qRes.value.items || []);
+          setTotalQuestions(qRes.value.total_questions || qRes.value.items?.length || 0);
+        }
+        if (citRes.status === 'fulfilled') {
+          setCitationReport(citRes.value);
+        }
+      });
     });
+
+    return () => controller.abort();
   }, []);
 
   const focusZone = useCallback(
@@ -382,12 +398,22 @@ export function LegalAiWorldExperience() {
           <div className="flex items-center gap-1.5 shrink-0">
             <span
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
-                backendOnline && appMode === 'live'
+                runtimeHealth === 'live'
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                  : 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                  : runtimeHealth === 'degraded'
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                    : runtimeHealth === 'demo'
+                      ? 'bg-blue-500/20 text-blue-200 border-blue-400/40'
+                      : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
               }`}
             >
-              {backendOnline ? (appMode === 'live' ? 'LIVE' : 'DEMO (API)') : 'DEMO (OFFLINE)'}
+              {runtimeHealth === 'live'
+                ? 'LIVE'
+                : runtimeHealth === 'degraded'
+                  ? 'DEGRADED'
+                  : runtimeHealth === 'demo'
+                    ? 'DEMO'
+                    : 'OFFLINE'}
             </span>
 
             <button

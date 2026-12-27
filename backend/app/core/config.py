@@ -10,6 +10,45 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
+def resolve_database_url(
+    *,
+    app_env: str | None = None,
+    database_url_env: str | None = None,
+    supabase_db_url_env: str | None = None,
+    is_vercel_prod: bool | None = None,
+) -> str:
+    """
+    Phân biệt Database ứng dụng (`DATABASE_URL`) và Database truy xuất pháp luật (`SUPABASE_DB_URL`).
+    - Production: BẮT BUỘC PostgreSQL bền vững (`DATABASE_URL` hoặc `SUPABASE_DB_URL`),
+      TUYỆT ĐỐI KHÔNG fallback SQLite `/tmp`.
+    - Local / Test: cho phép SQLite khi chưa cấu hình PostgreSQL.
+    """
+    env_name = (app_env if app_env is not None else os.getenv("APP_ENV", "development")).strip().lower()
+    vercel_env = (os.getenv("VERCEL_ENV") or "").strip().lower()
+    prod_mode = env_name == "production" or (is_vercel_prod if is_vercel_prod is not None else vercel_env == "production")
+
+    raw_app = (database_url_env if database_url_env is not None else os.getenv("DATABASE_URL") or "").strip()
+    raw_supa = (supabase_db_url_env if supabase_db_url_env is not None else os.getenv("SUPABASE_DB_URL") or "").strip()
+    chosen = raw_app or raw_supa
+    if chosen:
+        if chosen.startswith("postgres://"):
+            chosen = chosen.replace("postgres://", "postgresql://", 1)
+        if prod_mode and chosen.startswith("sqlite"):
+            raise RuntimeError(
+                "Cấu hình Production không cho phép sử dụng SQLite. Vui lòng thiết lập DATABASE_URL (PostgreSQL)."
+            )
+        return chosen
+
+    if prod_mode:
+        raise RuntimeError(
+            "Thiếu DATABASE_URL / SUPABASE_DB_URL trong môi trường Production. "
+            "Hệ thống không tự fallback sang SQLite /tmp để tránh mất dữ liệu."
+        )
+    if os.getenv("VERCEL"):
+        return "sqlite:////tmp/legal_assistant.db"
+    return f"sqlite:///{(PROJECT_ROOT / 'data' / 'legal_assistant.db').as_posix()}"
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=str(PROJECT_ROOT / ".env"),
@@ -41,15 +80,9 @@ class Settings(BaseSettings):
     default_user_email: str = os.getenv("DEFAULT_USER_EMAIL", "user@legalai.vn")
     default_user_password: str = os.getenv("DEFAULT_USER_PASSWORD", "")
 
-    # Database: PostgreSQL (DATABASE_URL or SUPABASE_DB_URL) in production/Cloud, SQLite fallback locally
-    database_url: str = (
-        (os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DB_URL") or "").replace("postgres://", "postgresql://", 1)
-        or (
-            "sqlite:////tmp/legal_assistant.db"
-            if os.getenv("VERCEL")
-            else f"sqlite:///{(PROJECT_ROOT / 'data' / 'legal_assistant.db').as_posix()}"
-        )
-    )
+    # Database ứng dụng (users, history, saved, feedback, stats) tách biệt với Database truy xuất pháp luật
+    database_url: str = resolve_database_url()
+    legal_retrieval_db_url: str = (os.getenv("SUPABASE_DB_URL") or "").strip()
 
     # Vector DB (Qdrant): auto | remote | local (on Vercel use /tmp/qdrant_storage)
     qdrant_mode: str = os.getenv("QDRANT_MODE", "auto")

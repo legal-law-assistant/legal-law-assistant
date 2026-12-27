@@ -57,13 +57,37 @@ def test_question_bank_clean_parsing_no_toc_and_filters():
     assert all(q["domain"] == "LAO ĐỘNG" and q["difficulty"] == "Citation-focused" for q in f_body["items"])
 
 
+def _portal_auth_headers(tc: TestClient, role: str = "user") -> dict[str, str]:
+    from backend.app.core.config import get_settings
+
+    if role == "admin":
+        settings = get_settings()
+        r = tc.post(
+            "/api/auth/login",
+            json={"identifier": settings.default_admin_email, "password": settings.default_admin_password},
+        )
+        assert r.status_code == 200, r.text
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    email = "portal_test_user@example.com"
+    tc.post(
+        "/api/auth/register",
+        json={"username": "portal_test_user", "email": email, "password": "UserPass#1234", "full_name": "Portal User"},
+    )
+    r = tc.post("/api/auth/login", json={"identifier": email, "password": "UserPass#1234"})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
 def test_chat_7_steps_structured_output_conversations_feedback_and_saved():
     runtime_state.app_mode = "demo"
+    user_headers = _portal_auth_headers(client, "user")
 
     # Lượt 1
     r1 = client.post(
         "/api/chat",
         json={"question": "Hợp đồng miệng có giá trị pháp lý không?", "simulate_self_correction": True},
+        headers=user_headers,
     )
     assert r1.status_code == 200
     b1 = r1.json()
@@ -84,12 +108,16 @@ def test_chat_7_steps_structured_output_conversations_feedback_and_saved():
     r2 = client.post(
         "/api/chat",
         json={"question": "Khi nào hợp đồng bắt buộc phải công chứng?", "conversation_id": conv_id},
+        headers=user_headers,
     )
     assert r2.status_code == 200
     assert r2.json()["conversation_id"] == conv_id
 
+    # Guest bị chặn 401 khi đọc cuộc hội thoại
+    assert client.get(f"/api/chat/conversations/{conv_id}").status_code == 401
+
     # Lấy chi tiết cuộc hội thoại -> có đúng 2 lượt
-    conv_msgs = client.get(f"/api/chat/conversations/{conv_id}")
+    conv_msgs = client.get(f"/api/chat/conversations/{conv_id}", headers=user_headers)
     assert conv_msgs.status_code == 200
     assert len(conv_msgs.json()) == 2
 
@@ -97,6 +125,7 @@ def test_chat_7_steps_structured_output_conversations_feedback_and_saved():
     fb = client.post(
         f"/api/chat/{req1_id}/feedback",
         json={"rating": 5, "helpful": True, "comment": "Rất rõ ràng"},
+        headers=user_headers,
     )
     assert fb.status_code == 200
     assert fb.json()["rating"] == 5
@@ -111,19 +140,20 @@ def test_chat_7_steps_structured_output_conversations_feedback_and_saved():
             "subtitle": "DEMO",
             "content": b1["answer"],
         },
+        headers=user_headers,
     )
     assert sav.status_code == 201
     sav_id = sav.json()["id"]
-    assert any(it["id"] == sav_id for it in client.get("/api/saved?item_type=answer").json())
-    assert client.delete(f"/api/saved/{sav_id}").status_code == 200
+    assert any(it["id"] == sav_id for it in client.get("/api/saved?item_type=answer", headers=user_headers).json())
+    assert client.delete(f"/api/saved/{sav_id}", headers=user_headers).status_code == 200
 
-    # Agent logs đã ghi nhận lượt chạy
-    logs = client.get("/api/agent/logs?limit=10")
+    # Agent logs đã ghi nhận lượt chạy (yêu cầu quyền ADMIN)
+    logs = client.get("/api/agent/logs?limit=10", headers=_portal_auth_headers(client, "admin"))
     assert logs.status_code == 200
     assert any(lg["request_id"] == req1_id for lg in logs.json())
 
     # Xóa cuộc hội thoại dọn sạch dữ liệu test
-    del_conv = client.delete(f"/api/chat/conversations/{conv_id}")
+    del_conv = client.delete(f"/api/chat/conversations/{conv_id}", headers=user_headers)
     assert del_conv.status_code == 200
     assert del_conv.json()["deleted_messages"] == 2
 
@@ -154,6 +184,23 @@ def isolated_corpus_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     engine = create_engine(f"sqlite:///{db_file.as_posix()}", future=True, connect_args={"check_same_thread": False})
     Base.metadata.create_all(bind=engine)
     TestingSession = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+    from backend.app.core.config import get_settings
+    from backend.app.core.database import UserORM
+    from backend.app.core.security import hash_password
+    _s = get_settings()
+    with TestingSession() as seed_db:
+        seed_db.add(
+            UserORM(
+                id="ADMIN-TEST-PORTAL",
+                username="admin_portal",
+                email=_s.default_admin_email,
+                full_name="Test Admin",
+                password_hash=hash_password(_s.default_admin_password),
+                role="admin",
+                is_active=True,
+            )
+        )
+        seed_db.commit()
 
     retriever = QdrantLegalRetriever(
         qdrant_url="http://localhost:6333",
@@ -186,32 +233,32 @@ def isolated_corpus_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_citation_validator_edge_cases_and_document_crud(isolated_corpus_env: TestClient):
     tc = isolated_corpus_env
+    admin_headers = _portal_auth_headers(tc, "admin")
 
-    # 1. Tạo văn bản pháp luật qua API POST /api/legal-documents/create
-    create_resp = tc.post(
-        "/api/legal-documents/create",
-        json={
-            "filename": "bo_luat_lao_dong_test.json",
-            "title": "Bộ luật Lao động 2019",
-            "document_number": "45/2019/QH14",
-            "document_type": "Bộ luật",
-            "issuing_authority": "QUỐC HỘI",
-            "effective_date": "2021-01-01",
-            "status": "Đang áp dụng (dữ liệu kiểm thử)",
-            "content": (
-                "Điều 35. Quyền đơn phương chấm dứt hợp đồng lao động của người lao động\n"
-                "1. Người lao động có quyền đơn phương chấm dứt hợp đồng lao động nhưng phải báo trước cho người sử dụng lao động ít nhất 45 ngày nếu làm việc theo hợp đồng lao động không xác định thời hạn.\n"
-                "Điều 8. Các hành vi bị nghiêm cấm trong lĩnh vực lao động\n"
-                "1. Nghiêm cấm phân biệt đối xử trong lao động và cưỡng bức lao động."
-            ),
-        },
-    )
+    # 1. Tạo văn bản pháp luật qua API POST /api/legal-documents/create (Guest bị 401, ADMIN thành công 200)
+    payload_create = {
+        "filename": "bo_luat_lao_dong_test.json",
+        "title": "Bộ luật Lao động 2019",
+        "document_number": "45/2019/QH14",
+        "document_type": "Bộ luật",
+        "issuing_authority": "QUỐC HỘI",
+        "effective_date": "2021-01-01",
+        "status": "Đang áp dụng (dữ liệu kiểm thử)",
+        "content": (
+            "Điều 35. Quyền đơn phương chấm dứt hợp đồng lao động của người lao động\n"
+            "1. Người lao động có quyền đơn phương chấm dứt hợp đồng lao động nhưng phải báo trước cho người sử dụng lao động ít nhất 45 ngày nếu làm việc theo hợp đồng lao động không xác định thời hạn.\n"
+            "Điều 8. Các hành vi bị nghiêm cấm trong lĩnh vực lao động\n"
+            "1. Nghiêm cấm phân biệt đối xử trong lao động và cưỡng bức lao động."
+        ),
+    }
+    assert tc.post("/api/legal-documents/create", json=payload_create).status_code == 401
+    create_resp = tc.post("/api/legal-documents/create", json=payload_create, headers=admin_headers)
     assert create_resp.status_code == 200
     doc_id = create_resp.json()["document_id"]
     assert create_resp.json()["qdrant_sync_status"] == "synced"
 
     # 2. Chỉnh sửa metadata qua PUT /api/legal-documents/{id}
-    upd = tc.put(f"/api/legal-documents/{doc_id}", json={"source": "Cổng TTĐT Quốc hội"})
+    upd = tc.put(f"/api/legal-documents/{doc_id}", json={"source": "Cổng TTĐT Quốc hội"}, headers=admin_headers)
     assert upd.status_code == 200
     assert upd.json()["source"] == "Cổng TTĐT Quốc hội"
 
@@ -278,8 +325,9 @@ def test_citation_validator_edge_cases_and_document_crud(isolated_corpus_env: Te
     assert cv_contra.json()["validation_status"] == "FAIL"
     assert cv_contra.json()["support_status"] == "CONTRADICTED"
 
-    # 8. Re-ingest văn bản thành công
-    reing = tc.post(f"/api/legal-documents/{doc_id}/reingest")
+    # 8. Re-ingest văn bản thành công (Guest bị 401, ADMIN thành công 200)
+    assert tc.post(f"/api/legal-documents/{doc_id}/reingest").status_code == 401
+    reing = tc.post(f"/api/legal-documents/{doc_id}/reingest", headers=admin_headers)
     assert reing.status_code == 200
     assert reing.json()["qdrant_sync_status"] == "synced"
 
@@ -353,7 +401,9 @@ def test_folder_upload_auto_filters_and_converts_doc_docx_pdf(isolated_corpus_en
         ("files", ("kho_phap_luat/bang_tinh.xlsx", b"PK", "application/octet-stream")),
     ]
 
-    resp = tc.post("/api/legal-documents/upload-folder", files=files)
+    admin_headers = _portal_auth_headers(tc, "admin")
+    assert tc.post("/api/legal-documents/upload-folder", files=files).status_code == 401
+    resp = tc.post("/api/legal-documents/upload-folder", files=files, headers=admin_headers)
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["total_received"] == 8

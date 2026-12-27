@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
@@ -120,7 +120,86 @@ def _guard_write_access(current_user: UserORM | None) -> None:
 
 @router.get("/health", tags=["System"])
 def health_check() -> dict[str, str]:
-    return {"status": "ok"}
+    """Liveness probe — tương thích ngược với kiểm tra tiến trình FastAPI."""
+    return {"status": "ok", "service": "legal-assistant-backend"}
+
+
+@router.get("/health/ready", tags=["System"])
+def readiness_check(db: Session = Depends(get_db)) -> JSONResponse:
+    """
+    Readiness probe — kiểm tra thực tế Database ứng dụng, kho truy xuất (Supabase / Qdrant),
+    RAG, Agent và cấu hình LLM. Không bao giờ tiết lộ secret, URL hay thông tin nhạy cảm.
+    Không đánh lỗi toàn hệ thống khi Qdrant tắt nhưng Supabase Cloud hoạt động hợp lệ.
+    """
+    settings = get_settings()
+    checks: dict[str, str] = {}
+
+    # 1. Database ứng dụng
+    try:
+        db.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "unavailable"
+
+    # 2. Tích hợp Retrieval (Supabase hoặc Qdrant), RAG, Agent, trạng thái gọi LLM thực tế
+    supa_ok = False
+    qdrant_ok = False
+    rag_ok = False
+    agent_ok = False
+    llm_runtime_status = "unverified"
+    try:
+        from backend.services.team_bridge import get_integration_status as _get_int_status
+        import inspect as _inspect
+
+        info = (
+            _get_int_status(lightweight=True)
+            if "lightweight" in _inspect.signature(_get_int_status).parameters
+            else _get_int_status()
+        )
+        supa_ok = bool(info.get("supabase_connected"))
+        qdrant_ok = bool(info.get("qdrant_connected"))
+        rag_ok = bool(info.get("rag_module_connected") or supa_ok or qdrant_ok)
+        agent_ok = bool(info.get("agent_langgraph_connected"))
+        llm_runtime_status = str(info.get("llm_runtime_status") or "unverified")
+    except Exception:
+        pass
+
+    checks["supabase"] = "ok" if supa_ok else ("not_configured" if not (os.getenv("SUPABASE_DB_URL") or "").strip() else "unavailable")
+    checks["retrieval"] = "ok" if (supa_ok or qdrant_ok or rag_ok) else "unavailable"
+    checks["rag"] = "ok" if rag_ok else "unavailable"
+    checks["agent"] = "ok" if agent_ok else "degraded"
+
+    llm_has_key = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
+    if not llm_has_key:
+        checks["llm"] = "not_configured"
+    elif llm_runtime_status == "live":
+        checks["llm"] = "ok"
+    elif llm_runtime_status == "degraded":
+        checks["llm"] = "degraded"
+    else:
+        # Không báo ok/LIVE chỉ vì tồn tại API key khi chưa xác thực cuộc gọi thực tế
+        checks["llm"] = "configured"
+
+    is_live_mode = runtime_state.app_mode == "live"
+    if checks["database"] != "ok":
+        overall = "offline"
+        http_code = 503
+    elif checks["retrieval"] != "ok" or (is_live_mode and checks["llm"] == "not_configured"):
+        overall = "not_ready"
+        http_code = 503
+    elif is_live_mode and (checks["llm"] != "ok" or checks["agent"] != "ok"):
+        overall = "degraded"
+        http_code = 200
+    else:
+        overall = "ready"
+        http_code = 200
+
+    payload = {
+        "status": overall,
+        "mode": runtime_state.app_mode,
+        "checks": checks,
+    }
+    return JSONResponse(status_code=http_code, content=payload)
 
 
 @router.get("/api/status", response_model=SystemStatusResponse, tags=["System"])
@@ -132,12 +211,24 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
     supa_connected = False
     supa_docs = 0
     supa_chunks = 0
+    agent_connected = False
+    llm_runtime_status = "unverified"
+    llm_last_error: str | None = None
     try:
         from backend.services.team_bridge import get_integration_status as _get_int_status
-        _int = _get_int_status()
+        import inspect as _inspect
+
+        _int = (
+            _get_int_status(lightweight=True)
+            if "lightweight" in _inspect.signature(_get_int_status).parameters
+            else _get_int_status()
+        )
         supa_connected = bool(_int.get("supabase_connected"))
         supa_docs = int(_int.get("supabase_documents") or 0)
         supa_chunks = int(_int.get("supabase_chunks") or 0)
+        agent_connected = bool(_int.get("agent_langgraph_connected"))
+        llm_runtime_status = str(_int.get("llm_runtime_status") or "unverified")
+        llm_last_error = _int.get("llm_last_error")
     except Exception:
         pass
 
@@ -172,18 +263,37 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
         )
 
     llm_configured = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
-    llm_item = ServiceHealthItem(
-        name="LLM Tiếng Việt",
-        status="online" if llm_configured else ("demo" if mode == "demo" else "not_configured"),
-        detail=(
-            f"Đã cấu hình model {runtime_state.llm_model or settings.llm_model}"
-            if llm_configured
-            else "Chưa cấu hình GOOGLE_API_KEY / LLM_API_KEY trong biến môi trường"
-        ),
-    )
+    model_label = runtime_state.llm_model or settings.llm_model
+    if not llm_configured:
+        llm_st = "demo" if mode == "demo" else "not_configured"
+        llm_det = "Chưa cấu hình GOOGLE_API_KEY / LLM_API_KEY trong biến môi trường"
+    elif llm_runtime_status == "live":
+        llm_st = "online"
+        llm_det = f"Đã xác thực gọi LLM thực tế thành công ({model_label})"
+    elif llm_runtime_status == "degraded":
+        llm_st = "degraded"
+        llm_det = f"Đã cấu hình {model_label} nhưng lượt gọi gần nhất lỗi ({llm_last_error or 'LLMError'})"
+    else:
+        llm_st = "configured"
+        llm_det = f"Đã cấu hình khóa cho {model_label} (chưa xác thực cuộc gọi thực tế — chưa kết luận LIVE)"
+
+    llm_item = ServiceHealthItem(name="LLM Tiếng Việt", status=llm_st, detail=llm_det)  # type: ignore[arg-type]
 
     loaded_q, _, _ = data_service.get_categories()
     docs = legal_ingestion_service.list_documents(db)
+
+    if mode != "live":
+        agent_st = "demo"
+    elif not agent_connected:
+        agent_st = "degraded"
+    elif llm_st == "online" and (supa_connected or qdrant_has_vectors):
+        agent_st = "online"
+    elif llm_st == "degraded":
+        agent_st = "degraded"
+    elif llm_configured and (supa_connected or qdrant_has_vectors):
+        agent_st = "configured"
+    else:
+        agent_st = "degraded"
 
     return SystemStatusResponse(
         app_name=settings.app_name,
@@ -207,7 +317,7 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
         ),
         agent=ServiceHealthItem(
             name="LangGraph Agent",
-            status="online" if (mode == "live" and llm_configured and (supa_connected or qdrant_has_vectors)) else "demo",
+            status=agent_st,  # type: ignore[arg-type]
             detail=f"Luồng phân rã đa vấn đề + self-correction (tối đa {runtime_state.max_self_correction_attempts} lượt).",
         ),
         citation_validator=ServiceHealthItem(
@@ -255,13 +365,72 @@ def chat_endpoint(
 
 
 @router.post("/api/v1/ask", tags=["Legal Chat"])
-def ask_v1_endpoint(request: dict[str, Any] = Body(...)):
-    """Tương thích hợp đồng API v1 của nhánh feature/backend & feature/agent."""
-    from backend.schemas import AskRequest
+def ask_v1_endpoint(
+    request: dict[str, Any] = Body(...),
+    current_user: UserORM | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    """
+    Hợp đồng API chuẩn nhóm `POST /api/v1/ask` thống nhất lưu trữ lịch sử, hội thoại,
+    chống ghi trùng `request_id` và đồng bộ Admin Dashboard (không gọi Agent 2 lần).
+    """
+    import time as _time
+    from pydantic import ValidationError as _PydanticValidationError
+    from backend.schemas import AskRequest, AskResponse
     from backend.services.chat_service import answer_question
+    from backend.app.services.chat_service import (
+        find_existing_ask_v1_turn,
+        load_server_conversation_history,
+        persist_ask_v1_turn,
+    )
 
-    req = AskRequest.model_validate(request)
-    return answer_question(req)
+    try:
+        req = AskRequest.model_validate(request)
+    except _PydanticValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[{"loc": list(e.get("loc", ())), "msg": e.get("msg", "Dữ liệu không hợp lệ")} for e in exc.errors()],
+        ) from exc
+
+    # 1. Chống gửi trùng request_id -> trả kết quả đã lưu mà không gọi Agent lần 2
+    if req.request_id:
+        existing = find_existing_ask_v1_turn(db, req.request_id, current_user)
+        if existing is not None:
+            return AskResponse(**existing)
+
+    # 2. Nạp lịch sử hội thoại từ Database theo đúng (current_user.id, conversation_id)
+    #    Tuyệt đối KHÔNG tin tưởng history do client tự khai báo.
+    server_history = load_server_conversation_history(
+        db,
+        conversation_id=req.conversation_id,
+        current_user=current_user,
+        current_question=req.question,
+    )
+
+    # 3. Thực thi truy vấn 1 lần duy nhất
+    t0 = _time.perf_counter()
+    resp = answer_question(req, server_history=server_history)
+    elapsed_ms = int(round((_time.perf_counter() - t0) * 1000.0))
+
+    resp_dict = resp.model_dump()
+    if req.request_id:
+        resp_dict["request_id"] = req.request_id
+    if req.conversation_id:
+        resp_dict["conversation_id"] = req.conversation_id
+
+    # 3. Lưu thống nhất vào QueryHistoryORM, AgentRunLogORM, CitationRecordORM theo đúng user_id
+    try:
+        resp_dict = persist_ask_v1_turn(
+            db,
+            question=req.question,
+            ask_response=resp_dict,
+            current_user=current_user,
+            elapsed_ms=elapsed_ms,
+            as_of_date=req.as_of_date,
+        )
+    except Exception:
+        db.rollback()
+    return AskResponse(**resp_dict)
 
 
 @router.get("/api/chat/conversations", response_model=list[ConversationSummary], tags=["Legal Chat"])
@@ -1185,9 +1354,31 @@ def get_legal_document_chunks(
         search=search,
         article=article,
     )
-    if res is None:
+    if res is not None:
+        return res
+
+    # Fallback: tra cứu văn bản thật từ Supabase Cloud / kho tích hợp theo đúng document_id / so_hieu (không tạo giả)
+    import re as _re
+    from backend.app.schemas.legal import LegalChunk
+    from backend.services.team_bridge import get_document_chunks_from_cloud
+
+    cloud_res = get_document_chunks_from_cloud(
+        document_id=document_id,
+        article=article,
+        search=search,
+    )
+    if cloud_res is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy văn bản pháp luật.")
-    return res
+    return LegalDocumentChunksResponse(
+        document_id=cloud_res["document_id"],
+        version_id=cloud_res.get("version_id"),
+        version_number=int(cloud_res.get("version_number") or 1),
+        document_title=cloud_res["document_title"],
+        document_number=cloud_res.get("document_number"),
+        total_chunks=len(cloud_res["items"]),
+        needs_review=False,
+        items=[LegalChunk(**item) for item in cloud_res["items"]],
+    )
 
 
 @router.delete("/api/legal-documents/{document_id}", tags=["Legal Documents"])
