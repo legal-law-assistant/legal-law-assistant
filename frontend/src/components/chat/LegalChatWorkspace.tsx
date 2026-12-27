@@ -28,7 +28,14 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { clearAuthToken, legalApi, setAuthToken } from '../../services/api';
+import {
+  clearAuthToken,
+  deriveRuntimeHealthState,
+  hasStoredToken,
+  legalApi,
+  setAuthToken,
+  type RuntimeHealthState,
+} from '../../services/api';
 import type {
   ChatResponse,
   ConversationSummary,
@@ -147,12 +154,17 @@ export function LegalChatWorkspace({
   const [sampleQuestions, setSampleQuestions] = useState<QuestionItem[]>([]);
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
   const [backendOnline, setBackendOnline] = useState(true);
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('demo');
+  const [statusNote, setStatusNote] = useState<string>('');
 
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [sourceDocModal, setSourceDocModal] = useState<{
     docId: string;
     title: string;
+    versionId?: string | null;
+    chunkId?: string | null;
     article?: string | null;
+    highlightText?: string | null;
   } | null>(null);
 
   // User Auth Modal state
@@ -168,6 +180,29 @@ export function LegalChatWorkspace({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const convEpochRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const pendingRequestRef = useRef<{ requestId: string; fingerprint: string } | null>(null);
+
+  const ACTIVE_CONV_STORAGE_KEY = 'legal_ai_active_conversation_id';
+
+  function persistActiveConvId(cid: string | null) {
+    if (typeof window === 'undefined') return;
+    if (cid) {
+      window.sessionStorage.setItem(ACTIVE_CONV_STORAGE_KEY, cid);
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+    }
+  }
+
+  function cancelActiveRequest() {
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
+    setLoading(false);
+  }
 
   useEffect(() => {
     if (initialQuestion) {
@@ -182,22 +217,38 @@ export function LegalChatWorkspace({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [question]);
 
-  async function refreshUserAndConversations(searchVal = historySearch) {
-    const [statusRes, meRes, convRes, qRes] = await Promise.allSettled([
-      legalApi.getStatus(),
-      legalApi.getMe(),
-      legalApi.getConversations(searchVal || undefined),
-      legalApi.getQuestions('?page=1&page_size=10'),
+  async function refreshUserAndConversations(searchVal = historySearch, signal?: AbortSignal) {
+    const authenticated = hasStoredToken();
+    const [statusRes, meRes, convRes] = await Promise.allSettled([
+      legalApi.getStatus(signal),
+      authenticated ? legalApi.getMe() : Promise.resolve(null),
+      authenticated ? legalApi.getConversations(searchVal || undefined) : Promise.resolve([]),
     ]);
 
+    if (signal?.aborted) return;
+
     if (statusRes.status === 'fulfilled') {
+      const st = statusRes.value;
       setBackendOnline(true);
-      setAppMode(statusRes.value.app_mode);
-    } else {
+      setAppMode(st.app_mode);
+      const nextHealth = deriveRuntimeHealthState(st, true);
+      setRuntimeHealth(nextHealth);
+      if (nextHealth === 'degraded') {
+        const missing: string[] = [];
+        if (st.llm?.status !== 'online') missing.push(st.llm?.detail || 'LLM chưa cấu hình');
+        if (st.rag?.status !== 'online' && st.qdrant?.status !== 'online') missing.push('RAG/Vector chưa sẵn sàng');
+        if (st.database?.status !== 'online') missing.push('Database offline');
+        setStatusNote(missing.join(' · '));
+      } else {
+        setStatusNote('');
+      }
+    } else if (!signal?.aborted) {
       setBackendOnline(false);
+      setRuntimeHealth('offline');
+      setStatusNote('');
     }
 
-    if (meRes.status === 'fulfilled') {
+    if (meRes.status === 'fulfilled' && meRes.value) {
       setCurrentUser(meRes.value);
     } else {
       setCurrentUser(null);
@@ -207,49 +258,116 @@ export function LegalChatWorkspace({
       setConversations(convRes.value);
     }
 
-    if (qRes.status === 'fulfilled') {
-      setSampleQuestions(qRes.value.items || []);
+    // Lazy-load câu hỏi gợi ý thứ cấp sau khi khung chat đã sẵn sàng (không chặn tương tác)
+    if (sampleQuestions.length === 0) {
+      legalApi
+        .getQuestions('?page=1&page_size=10', signal)
+        .then((qRes) => {
+          if (!signal?.aborted) setSampleQuestions(qRes.items || []);
+        })
+        .catch(() => {});
     }
   }
 
   useEffect(() => {
-    refreshUserAndConversations();
+    const mountController = new AbortController();
+    refreshUserAndConversations(historySearch, mountController.signal).then(() => {
+      if (mountController.signal.aborted || typeof window === 'undefined' || initialResult) return;
+      const savedCid = window.sessionStorage.getItem(ACTIVE_CONV_STORAGE_KEY);
+      if (savedCid && hasStoredToken()) {
+        handleLoadConversation(savedCid);
+      }
+    });
+    return () => {
+      mountController.abort();
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function handleSubmit(overrideQuestion?: string) {
     const raw = (overrideQuestion ?? question).trim();
-    if (!raw || loading) return;
+    if (!raw || loading || inFlightRef.current) return;
+    if (raw.length > 2000) {
+      setError('Câu hỏi vượt quá giới hạn tối đa 2.000 ký tự. Vui lòng rút gọn và thử lại.');
+      return;
+    }
+
+    inFlightRef.current = true;
+    const requestEpoch = convEpochRef.current;
+    const targetConvId = conversationId;
+    const fingerprint = `${targetConvId || ''}|${asOfDate || ''}|${raw}`;
+    let requestId: string;
+    if (pendingRequestRef.current && pendingRequestRef.current.fingerprint === fingerprint) {
+      // Giữ nguyên request_id khi retry cùng một yêu cầu
+      requestId = pendingRequestRef.current.requestId;
+    } else {
+      requestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      pendingRequestRef.current = { requestId, fingerprint };
+    }
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
 
     setLoading(true);
     setError(null);
     try {
-      const res = await legalApi.chat(raw, conversationId, false, asOfDate || null);
-      setConversationId(res.conversation_id || conversationId);
+      const res = await legalApi.chat(raw, targetConvId, false, asOfDate || null, controller.signal, requestId);
+      // Bỏ qua phản hồi nếu người dùng đã chuyển hội thoại hoặc đăng xuất trong khi chờ
+      if (convEpochRef.current !== requestEpoch) return;
+      pendingRequestRef.current = null;
+      const resolvedCid = res.conversation_id || targetConvId;
+      setConversationId(resolvedCid);
+      persistActiveConvId(resolvedCid);
       setMessages((prev) => [...prev, res]);
       if (!overrideQuestion) setQuestion('');
-      refreshUserAndConversations();
+      // Chỉ cập nhật danh sách hội thoại (không gọi lại /api/status và /api/auth/me sau mỗi tin nhắn)
+      if (hasStoredToken()) {
+        legalApi.getConversations(historySearch || undefined).then(setConversations).catch(() => {});
+      }
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     } catch (err: any) {
+      if (convEpochRef.current !== requestEpoch) return;
+      if (err?.name === 'AbortError' || err?.isAborted) {
+        setError('Đã hủy yêu cầu tra cứu theo yêu cầu của bạn.');
+        return;
+      }
       setError(
         err.message ||
           'Không kết nối được máy chủ tra cứu. Vui lòng kiểm tra Backend FastAPI.'
       );
-      setBackendOnline(false);
+      if (err?.isNetworkError || (err?.status && err.status >= 500)) {
+        setBackendOnline(false);
+        setRuntimeHealth('offline');
+      }
     } finally {
-      setLoading(false);
+      inFlightRef.current = false;
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      if (convEpochRef.current === requestEpoch) {
+        setLoading(false);
+      }
     }
   }
 
   async function handleLoadConversation(cid: string) {
+    convEpochRef.current += 1;
+    cancelActiveRequest();
     try {
       const msgs = await legalApi.getConversationMessages(cid);
       setConversationId(cid);
+      persistActiveConvId(cid);
       setMessages(msgs);
       setMobileDrawerOpen(false);
       setError(null);
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     } catch (err: any) {
+      persistActiveConvId(null);
       setError(err.message || 'Không tải được cuộc hội thoại.');
     }
   }
@@ -259,7 +377,10 @@ export function LegalChatWorkspace({
       await legalApi.deleteConversation(cid);
       setConversations((prev) => prev.filter((c) => c.conversation_id !== cid));
       if (conversationId === cid) {
+        convEpochRef.current += 1;
+        cancelActiveRequest();
         setConversationId(null);
+        persistActiveConvId(null);
         setMessages([]);
       }
     } catch (err: any) {
@@ -288,6 +409,11 @@ export function LegalChatWorkspace({
       }
       setAuthModalOpen(false);
       setAuthPassword('');
+      convEpochRef.current += 1;
+      cancelActiveRequest();
+      setMessages([]);
+      setConversationId(null);
+      persistActiveConvId(null);
       await refreshUserAndConversations('');
     } catch (err: any) {
       setAuthError(err.message || 'Xác thực thất bại.');
@@ -297,6 +423,8 @@ export function LegalChatWorkspace({
   }
 
   async function handleLogout() {
+    convEpochRef.current += 1;
+    cancelActiveRequest();
     try {
       await legalApi.logout();
     } catch {
@@ -306,6 +434,8 @@ export function LegalChatWorkspace({
     setCurrentUser(null);
     setMessages([]);
     setConversationId(null);
+    setConversations([]);
+    persistActiveConvId(null);
     await refreshUserAndConversations('');
   }
 
@@ -315,8 +445,11 @@ export function LegalChatWorkspace({
         <button
           type="button"
           onClick={() => {
+            convEpochRef.current += 1;
+            cancelActiveRequest();
             setMessages([]);
             setConversationId(null);
+            persistActiveConvId(null);
             setError(null);
             setMobileDrawerOpen(false);
           }}
@@ -451,7 +584,7 @@ export function LegalChatWorkspace({
   );
 
   return (
-    <div className="h-screen w-full flex bg-white text-slate-900 overflow-hidden">
+    <div className="h-[100dvh] w-full flex bg-white text-slate-900 overflow-hidden">
       {/* Desktop Collapsible Sidebar */}
       {sidebarOpen && <aside className="hidden md:block w-72 shrink-0">{sidebarContent}</aside>}
 
@@ -494,24 +627,49 @@ export function LegalChatWorkspace({
               <div className="w-8 h-8 rounded-xl bg-[#0F2544] text-white flex items-center justify-center shrink-0">
                 <Scale className="w-4 h-4" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex items-center gap-2">
                 <span className="text-sm font-bold text-[#0F2544] truncate block">
                   Trợ lý Pháp luật AI
+                </span>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    runtimeHealth === 'live'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : runtimeHealth === 'degraded'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : runtimeHealth === 'demo'
+                          ? 'bg-slate-100 text-slate-700 border-slate-300'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                  title={statusNote || `Trạng thái hệ thống: ${runtimeHealth.toUpperCase()}`}
+                >
+                  {runtimeHealth.toUpperCase()}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <label className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
-              <Calendar className="w-3.5 h-3.5 text-[#0F2544]" />
+            <label className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+              <Calendar className="w-3.5 h-3.5 text-[#0F2544] shrink-0" />
               <span className="hidden lg:inline">Ngày hiệu lực:</span>
               <input
                 type="date"
+                aria-label="Ngày hiệu lực văn bản"
                 value={asOfDate}
                 onChange={(e) => setAsOfDate(e.target.value)}
-                className="bg-transparent text-xs text-slate-800 focus:outline-none"
+                className="bg-transparent text-xs text-slate-800 focus:outline-none w-[112px] sm:w-auto"
               />
+              {asOfDate && (
+                <button
+                  type="button"
+                  onClick={() => setAsOfDate('')}
+                  aria-label="Xóa ngày hiệu lực"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </label>
 
             {embeddedInWorld && onSwitchMode ? (
@@ -565,7 +723,16 @@ export function LegalChatWorkspace({
               </div>
             )}
 
-            {appMode === 'demo' && backendOnline && messages.length === 0 && (
+            {runtimeHealth === 'degraded' && backendOnline && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Hệ thống đang ở trạng thái <strong>DEGRADED</strong>: {statusNote || 'Một thành phần AI/CSDL chưa sẵn sàng đầy đủ.'}
+                </span>
+              </div>
+            )}
+
+            {runtimeHealth === 'demo' && backendOnline && messages.length === 0 && (
               <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-2.5 text-xs text-slate-600 flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>
@@ -575,8 +742,17 @@ export function LegalChatWorkspace({
             )}
 
             {error && (
-              <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-xs text-rose-800">
-                {error}
+              <div className="rounded-2xl bg-red-50 border border-red-200 p-3.5 text-xs font-medium text-red-800 flex flex-wrap items-center justify-between gap-2">
+                <span>{error}</span>
+                {question.trim() && !loading && (
+                  <button
+                    type="button"
+                    onClick={() => handleSubmit()}
+                    className="px-2.5 py-1 rounded-lg bg-red-700 text-white text-[11px] font-semibold hover:bg-red-800 shrink-0"
+                  >
+                    Thử lại
+                  </button>
+                )}
               </div>
             )}
 
@@ -652,7 +828,7 @@ export function LegalChatWorkspace({
                   <div key={m.request_id} className="space-y-4">
                     {/* User Message Bubble */}
                     <div className="flex justify-end">
-                      <div className="max-w-[85%] sm:max-w-[75%] rounded-3xl rounded-tr-md bg-[#0F2544] text-white px-4 py-3 text-[14px] sm:text-[15px] leading-relaxed shadow-sm">
+                      <div className="max-w-[88%] sm:max-w-[75%] rounded-3xl rounded-tr-md bg-[#0F2544] text-white px-4 py-3 text-[14px] sm:text-[15px] leading-relaxed shadow-sm break-words">
                         {m.question}
                       </div>
                     </div>
@@ -728,21 +904,36 @@ export function LegalChatWorkspace({
                                         {idx + 1}. {c.document_title || c.document_name}
                                         {c.document_number ? ` (${c.document_number})` : ''}
                                       </div>
-                                      {c.document_id && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setSourceDocModal({
-                                              docId: c.document_id!,
-                                              title: c.document_title || c.document_name,
-                                              article: c.article,
-                                            })
-                                          }
-                                          className="text-xs font-semibold text-[#2563EB] hover:underline"
-                                        >
-                                          Xem nguyên văn
-                                        </button>
-                                      )}
+                                      <div className="flex items-center gap-2">
+                                        {(c.document_id || c.document_number) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setSourceDocModal({
+                                                docId: (c.document_id || c.document_number)!,
+                                                title: c.document_title || c.document_name,
+                                                versionId: c.version_id ?? null,
+                                                chunkId: c.chunk_id ?? null,
+                                                article: c.article,
+                                                highlightText: c.quoted_text || c.evidence,
+                                              })
+                                            }
+                                            className="text-xs font-semibold text-[#2563EB] hover:underline"
+                                          >
+                                            Xem nguyên văn
+                                          </button>
+                                        )}
+                                        {c.source_url && /^https?:\/\//i.test(c.source_url) && (
+                                          <a
+                                            href={c.source_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-xs font-medium text-slate-500 hover:text-[#0F2544] underline"
+                                          >
+                                            Nguồn gốc
+                                          </a>
+                                        )}
+                                      </div>
                                     </div>
                                     <div className="flex flex-wrap gap-1.5 text-[11px] text-slate-600">
                                       {c.article && (
@@ -776,28 +967,46 @@ export function LegalChatWorkspace({
 
                         {/* D. Trạng thái kiểm chứng */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                               D. Kiểm chứng:
                             </span>
                             {isVerifiedPass ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                PASS · Đã xác minh căn cứ
+                                VALID · Đã xác minh căn cứ
+                              </span>
+                            ) : m.citation_status === 'NEEDS_REVIEW' ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                <ShieldAlert className="w-3.5 h-3.5" />
+                                PARTIALLY_VALID · Xác minh một phần
                               </span>
                             ) : isFail ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
                                 <XCircle className="w-3.5 h-3.5" />
-                                Không đạt kiểm chứng — Cần đối chiếu thêm
+                                INVALID · Không đạt kiểm chứng
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300">
                                 <ShieldAlert className="w-3.5 h-3.5" />
-                                Chưa đủ bằng chứng để xác minh{m.is_mock ? ' (Chế độ DEMO)' : ''}
+                                NOT_VALIDATED · Chưa đủ bằng chứng{m.is_mock ? ' (Chế độ DEMO)' : ''}
+                              </span>
+                            )}
+                            {m.as_of_date && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-blue-50 text-blue-700 border border-blue-200">
+                                <Calendar className="w-3 h-3" />
+                                Hiệu lực: {m.as_of_date}
                               </span>
                             )}
                           </div>
                         </div>
+                        {m.limitations && m.limitations.length > 0 && (
+                          <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                            {m.limitations.map((lim, i) => (
+                              <div key={i}>• {lim}</div>
+                            ))}
+                          </div>
+                        )}
                         <p className="text-[11px] text-slate-400 leading-snug">{m.disclaimer}</p>
                       </div>
                     </div>
@@ -811,9 +1020,16 @@ export function LegalChatWorkspace({
                 <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-[#0F2544] flex items-center justify-center shrink-0">
                   <Scale className="w-4 h-4 animate-pulse" />
                 </div>
-                <div className="px-4 py-3 rounded-2xl bg-[#F7F8FA] border border-slate-200 text-xs sm:text-sm text-slate-600 flex items-center gap-2.5">
+                <div className="px-4 py-3 rounded-2xl bg-[#F7F8FA] border border-slate-200 text-xs sm:text-sm text-slate-600 flex items-center gap-3">
                   <span className="w-4 h-4 rounded-full border-2 border-[#0F2544] border-t-transparent animate-spin shrink-0" />
                   <span>Đang tra cứu văn bản và kiểm chứng trích dẫn pháp lý...</span>
+                  <button
+                    type="button"
+                    onClick={cancelActiveRequest}
+                    className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    Hủy
+                  </button>
                 </div>
               </div>
             )}
@@ -829,6 +1045,7 @@ export function LegalChatWorkspace({
               <textarea
                 ref={textareaRef}
                 rows={1}
+                maxLength={2000}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={(e) => {
@@ -837,21 +1054,24 @@ export function LegalChatWorkspace({
                     handleSubmit();
                   }
                 }}
-                placeholder="Nhập câu hỏi pháp luật của bạn..."
+                placeholder="Nhập câu hỏi pháp luật của bạn (tối đa 2.000 ký tự)..."
                 className="flex-1 bg-transparent text-[14px] sm:text-[15px] text-slate-900 placeholder-slate-400 focus:outline-none resize-none py-1.5 leading-relaxed max-h-[180px]"
               />
               <button
                 type="button"
                 onClick={() => handleSubmit()}
-                disabled={loading || !question.trim()}
+                disabled={loading || !question.trim() || question.trim().length > 2000}
                 aria-label="Gửi câu hỏi"
                 className="w-9 h-9 rounded-full bg-[#0F2544] hover:bg-[#1E3A5F] text-white flex items-center justify-center shrink-0 disabled:opacity-35 transition"
               >
                 <ArrowUp className="w-4 h-4" />
               </button>
             </div>
-            <div className="text-[11px] text-slate-400 text-center mt-1.5">
-              Thông tin mang tính tham khảo tra cứu pháp luật Việt Nam, không thay thế tư vấn pháp lý chính thức.
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 mt-1.5 px-1">
+              <span>Thông tin mang tính tham khảo tra cứu pháp luật Việt Nam, không thay thế tư vấn pháp lý chính thức.</span>
+              <span className={question.length > 1900 ? 'text-amber-600 font-semibold shrink-0' : 'shrink-0'}>
+                {question.length}/2000
+              </span>
             </div>
           </div>
         </div>
@@ -969,7 +1189,10 @@ export function LegalChatWorkspace({
       <SourceDocumentModal
         documentId={sourceDocModal?.docId || null}
         documentTitle={sourceDocModal?.title}
+        versionId={sourceDocModal?.versionId}
+        chunkId={sourceDocModal?.chunkId}
         articleFilter={sourceDocModal?.article}
+        highlightText={sourceDocModal?.highlightText}
         onClose={() => setSourceDocModal(null)}
       />
     </div>

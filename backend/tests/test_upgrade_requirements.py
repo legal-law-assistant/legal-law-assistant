@@ -30,8 +30,13 @@ def _login(identifier: str, password: str) -> dict:
 def test_user_chat_everyday_and_underspecified_questions_from_dataset():
     runtime_state.app_mode = "demo"
 
-    dataset_path = Path("data/questions/questions_dataset.json")
-    assert dataset_path.exists()
+    dataset_candidates = [
+        Path("data/questions/questions_dataset.json"),
+        Path("backend/data_bundle/questions_dataset.json"),
+        Path("frontend/packaged_ui/data/questions_dataset.json"),
+    ]
+    dataset_path = next((p for p in dataset_candidates if p.exists()), None)
+    assert dataset_path is not None, "Không tìm thấy tệp questions_dataset.json thật của dự án"
     dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
     sample_q = dataset["questions"][0]["question"]
 

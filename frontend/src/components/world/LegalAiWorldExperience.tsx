@@ -28,7 +28,7 @@ import {
   type VideoId,
   type ZoneId,
 } from '../../data/worldData';
-import { legalApi } from '../../services/api';
+import { deriveRuntimeHealthState, legalApi, type RuntimeHealthState } from '../../services/api';
 import type {
   CitationReportResponse,
   CitationStatus,
@@ -42,6 +42,7 @@ import { Campus2DFallback } from './Campus2DFallback';
 import { PresentationOverlay } from './PresentationOverlay';
 import { SourceDocumentModal } from './SourceDocumentModal';
 import { VideoShowcaseModal } from './VideoShowcaseModal';
+import { JusticeStoryIntro } from './JusticeStoryIntro';
 import { ZoneInspectorDrawer } from './ZoneInspectorDrawer';
 
 const LegalCampus3D = dynamic(
@@ -83,6 +84,7 @@ export function LegalAiWorldExperience() {
   const [isLoadingData, setIsLoadingData] = useState(true);
   const [backendOnline, setBackendOnline] = useState(false);
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('offline');
   const [documents, setDocuments] = useState<LegalDocumentSummary[]>([]);
   const [totalChunks, setTotalChunks] = useState(0);
   const [questions, setQuestions] = useState<QuestionItem[]>([]);
@@ -91,7 +93,16 @@ export function LegalAiWorldExperience() {
   const [validatorStatus, setValidatorStatus] = useState<CitationStatus>('UNVERIFIED');
 
   // Modals & App handoff state
+  const [showStoryIntro, setShowStoryIntro] = useState(false);
   const [activeVideoId, setActiveVideoId] = useState<VideoId | null>(null);
+
+  useEffect(() => {
+    try {
+      if (!window.sessionStorage.getItem('legal_ai_story_seen')) {
+        setShowStoryIntro(true);
+      }
+    } catch {}
+  }, []);
   const [sourceDocModal, setSourceDocModal] = useState<{
     docId: string;
     title: string;
@@ -106,20 +117,27 @@ export function LegalAiWorldExperience() {
   const [presCountdown, setPresCountdown] = useState(PRESENTATION_CHAPTERS[0].durationSec);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    // Tải song song dữ liệu cốt lõi trước (status + documents), sau đó lazy-load câu hỏi & citation report
     Promise.allSettled([
-      legalApi.getStatus(),
-      legalApi.getLegalDocuments(),
+      legalApi.getStatus(signal),
+      legalApi.getLegalDocuments('', signal),
       legalApi.getAllQuestions(),
-      legalApi.getCitationReport(),
+      legalApi.getCitationReport(signal),
       legalApi.getTeamDataSummary(),
       legalApi.getQdrantDocuments(),
       legalApi.getTeamEvalQuestions(),
     ]).then(([statusRes, docsRes, qRes, citRes, summaryRes, qDocsRes, evalQRes]) => {
+      if (signal.aborted) return;
       if (statusRes.status === 'fulfilled') {
         setBackendOnline(true);
         setAppMode(statusRes.value.app_mode);
+        setRuntimeHealth(deriveRuntimeHealthState(statusRes.value, true));
       } else {
         setBackendOnline(false);
+        setRuntimeHealth('offline');
       }
       const localDocs = docsRes.status === 'fulfilled' ? docsRes.value.items || [] : [];
       const localChunks = docsRes.status === 'fulfilled' ? docsRes.value.total_chunks || 0 : 0;
@@ -176,6 +194,8 @@ export function LegalAiWorldExperience() {
       }
       setIsLoadingData(false);
     });
+
+    return () => controller.abort();
   }, []);
 
   const focusZone = useCallback(
@@ -419,20 +439,26 @@ export function LegalAiWorldExperience() {
           <div className="flex items-center gap-1.5 shrink-0">
             <span
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
-                backendOnline && appMode === 'live'
+                runtimeHealth === 'live'
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
                   : isLoadingData
                     ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40'
-                    : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                    : runtimeHealth === 'degraded'
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                      : runtimeHealth === 'demo'
+                        ? 'bg-blue-500/20 text-blue-200 border-blue-400/40'
+                        : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
               }`}
             >
               {isLoadingData
                 ? 'ĐANG KẾT NỐI...'
-                : backendOnline
-                  ? appMode === 'live'
-                    ? 'LIVE'
-                    : 'DEMO (API)'
-                  : 'OFFLINE (LỖI KẾT NỐI)'}
+                : runtimeHealth === 'live'
+                  ? 'LIVE'
+                  : runtimeHealth === 'degraded'
+                    ? 'DEGRADED'
+                    : runtimeHealth === 'demo'
+                      ? 'DEMO'
+                      : 'OFFLINE'}
             </span>
 
             <button
@@ -443,6 +469,16 @@ export function LegalAiWorldExperience() {
             >
               <Map className="w-3.5 h-3.5 text-[#22D3EE]" />
               <span className="hidden xl:inline">{rendererMode === '3d' ? 'Fallback 2D' : 'Chế độ 3D'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowStoryIntro(true)}
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 flex items-center gap-1.5"
+              title="Xem câu chuyện — The Journey of Justice"
+            >
+              <PlayCircle className="w-3.5 h-3.5 text-[#35D9F2]" />
+              <span className="hidden lg:inline">Xem câu chuyện</span>
             </button>
 
             <button
@@ -656,6 +692,18 @@ export function LegalAiWorldExperience() {
           onOpenVideo={(vid) => setActiveVideoId(vid)}
           onOpenLiveDemo={() => handleModeSwitch('app')}
           onExit={() => handleModeSwitch('explore')}
+        />
+      )}
+
+      {showStoryIntro && (
+        <JusticeStoryIntro
+          onComplete={() => {
+            try {
+              window.sessionStorage.setItem('legal_ai_story_seen', '1');
+            } catch {}
+            setShowStoryIntro(false);
+            focusZone('overview', false);
+          }}
         />
       )}
 

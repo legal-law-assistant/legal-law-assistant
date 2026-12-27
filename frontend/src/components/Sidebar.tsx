@@ -22,15 +22,15 @@ const USER_ITEMS = [
 
 const ADMIN_ITEMS = [
   { href: '/admin', label: 'Admin Dashboard', icon: Shield },
-  { href: '/documents', label: 'Quản lý văn bản & RAG', icon: FileText },
-  { href: '/citations', label: 'Citation Validator', icon: ShieldCheck },
-  { href: '/evaluation', label: 'Testing & Evaluation', icon: BarChart3 },
-  { href: '/settings', label: 'Cấu hình hệ thống', icon: Settings },
+  { href: '/admin/documents', label: 'Quản lý văn bản & RAG', icon: FileText },
+  { href: '/admin/citations', label: 'Citation Validator', icon: ShieldCheck },
+  { href: '/admin/evaluation', label: 'Testing & Evaluation', icon: BarChart3 },
+  { href: '/admin/settings', label: 'Cấu hình hệ thống', icon: Settings },
 ];
 
 export function Sidebar() {
   const pathname = usePathname();
-  const isAdminRoute = pathname.startsWith('/admin');
+  const isAdminRoute = pathname === '/admin' || pathname.startsWith('/admin/');
   const items = isAdminRoute ? ADMIN_ITEMS : USER_ITEMS;
 
   return (

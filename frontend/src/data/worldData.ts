@@ -2,7 +2,7 @@ export type ZoneId = 'overview' | 'discovery' | 'rag' | 'agent' | 'validator' | 
 
 export type AgentAnimationState = 'idle' | 'greeting' | 'pointing' | 'walking' | 'explaining';
 
-export type VideoId = 'video-01' | 'video-02' | 'video-03' | 'video-04' | 'video-05';
+export type VideoId = 'video-01' | 'video-02' | 'video-03' | 'video-04' | 'video-05' | 'video-06';
 
 export interface ZoneConfig {
   id: ZoneId;
@@ -585,6 +585,43 @@ export const VIDEOS: VideoShowcaseItem[] = [
         speaker: 'Full System',
         caption:
           'Trả về Tóm tắt vấn đề, Phân tích pháp lý, Căn cứ pháp lý bấm xem nguyên văn, Hướng xử lý tham khảo và Trạng thái kiểm chứng minh bạch.',
+      },
+    ],
+  },
+  {
+    id: 'video-06',
+    code: 'CHƯƠNG 06',
+    title: 'Tương lai Công lý Số — Justice Hall',
+    subtitle: 'Hành trình xây dựng trợ lý pháp luật thông minh, minh bạch và dễ tiếp cận cho mọi người',
+    zoneId: 'overview',
+    duration: '01:40',
+    videoSrc: null,
+    accentFrom: '#8B5CF6',
+    accentTo: '#D6B36A',
+    badge: 'THE JOURNEY OF JUSTICE',
+    summary:
+      'Tổng kết hành trình từ câu hỏi pháp luật đến câu trả lời có căn cứ Supabase và trích dẫn được kiểm chứng, mở ra tương lai phổ cập pháp luật minh bạch.',
+    beats: [
+      {
+        time: '00:00',
+        title: '01 · Biểu tượng Cân Công Lý',
+        speaker: 'Justice Hall',
+        caption:
+          'Mọi câu trả lời pháp lý đều đặt sự chính xác, minh bạch và trích dẫn văn bản gốc lên hàng đầu — không suy đoán, không bịa đặt.',
+      },
+      {
+        time: '00:35',
+        title: '02 · Hệ sinh thái Cloud 24/7',
+        speaker: 'Cloud Architecture',
+        caption:
+          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 65 văn bản / 6.632 chunks và Gemini 3.1 Flash Lite.',
+      },
+      {
+        time: '01:10',
+        title: '03 · Trải nghiệm ngay Legal AI Chat',
+        speaker: 'Call to Action',
+        caption:
+          'Bắt đầu đặt câu hỏi pháp luật thực tế ngay tại AI Chat Workspace hoặc tiếp tục khám phá từng phân khu trong Thế giới 3D.',
       },
     ],
   },

@@ -53,32 +53,60 @@ class LegalDataService:
             return candidates[0]
         return None
 
+    def _find_question_json(self) -> Path | None:
+        settings = get_settings()
+        repo_root = Path(__file__).resolve().parents[3]
+        candidates = [
+            settings.questions_dir / "questions_dataset.json",
+            repo_root / "backend" / "data_bundle" / "questions_dataset.json",
+            repo_root / "frontend" / "packaged_ui" / "data" / "questions_dataset.json",
+        ]
+        for path in candidates:
+            if path.exists() and path.is_file():
+                return path
+        return None
+
     def _load_questions_if_needed(self) -> tuple[bool, Path | None]:
         docx_path = self._find_question_docx()
-        if docx_path is None or not docx_path.exists():
-            self._cached_docx_mtime = None
-            self._cached_docx_path = None
-            self._categories = []
-            self._questions = []
-            return False, None
+        if docx_path is not None and docx_path.exists():
+            mtime = docx_path.stat().st_mtime
+            if self._cached_docx_path == docx_path and self._cached_docx_mtime == mtime:
+                return True, docx_path
 
-        mtime = docx_path.stat().st_mtime
-        if self._cached_docx_path == docx_path and self._cached_docx_mtime == mtime:
+            categories, questions = parse_legal_questions_docx(docx_path)
+            self._categories = categories
+            self._questions = questions
+            self._cached_docx_path = docx_path
+            self._cached_docx_mtime = mtime
+
+            # Tự động đồng bộ JSON dataset (chỉ là QUESTION DATASET, tuyệt đối không nạp vào Qdrant)
+            try:
+                export_questions_json(docx_path, docx_path.parent)
+            except Exception:
+                pass
+
             return True, docx_path
 
-        categories, questions = parse_legal_questions_docx(docx_path)
-        self._categories = categories
-        self._questions = questions
-        self._cached_docx_path = docx_path
-        self._cached_docx_mtime = mtime
+        json_path = self._find_question_json()
+        if json_path is not None and json_path.exists():
+            mtime = json_path.stat().st_mtime
+            if self._cached_docx_path == json_path and self._cached_docx_mtime == mtime:
+                return True, json_path
 
-        # Tự động đồng bộ JSON dataset (chỉ là QUESTION DATASET, tuyệt đối không nạp vào Qdrant)
-        try:
-            export_questions_json(docx_path, docx_path.parent)
-        except Exception:
-            pass
+            raw = json.loads(json_path.read_text(encoding="utf-8"))
+            raw_cats = raw.get("categories") or []
+            raw_qs = raw.get("questions") or []
+            self._categories = [QuestionCategory(**c) for c in raw_cats]
+            self._questions = [QuestionItem(**q) for q in raw_qs]
+            self._cached_docx_path = json_path
+            self._cached_docx_mtime = mtime
+            return True, json_path
 
-        return True, docx_path
+        self._cached_docx_mtime = None
+        self._cached_docx_path = None
+        self._categories = []
+        self._questions = []
+        return False, None
 
     def get_categories(self) -> tuple[bool, list[QuestionCategory], str | None]:
         loaded, path = self._load_questions_if_needed()
@@ -350,32 +378,55 @@ class LegalDataService:
         )
 
     def get_latest_evaluation(self, db: Session, current_mode: str) -> EvaluationResultsResponse:
+        from backend.app.schemas.legal import EvaluationSampleResult
+
         row = db.execute(select(EvaluationRunORM).order_by(desc(EvaluationRunORM.created_at)).limit(1)).scalar_one_or_none()
         if row is None:
             return EvaluationResultsResponse(
                 has_results=False,
                 run_id=None,
                 run_mode=current_mode,
-                is_mock=current_mode == "demo",
+                execution_status="not_run",
+                is_mock=False,
                 dataset_size=0,
+                evaluated_answerable_count=0,
+                refusal_case_count=0,
                 difficulty_splits=DIFFICULTY_SPLITS,
                 variants=[EvaluationVariantMetric(variant=v) for v in EVALUATION_VARIANTS],
+                samples=[],
                 note=(
-                    "Chưa có dữ liệu thực nghiệm đánh giá 4 phiên bản. "
-                    "Hệ thống giữ trống các chỉ số (N/A) theo nguyên tắc trung thực khoa học — tuyệt đối không bịa số liệu benchmark."
+                    "Chưa chạy phiên đánh giá nào. Nhấn 'Chạy Evaluation' để đánh giá thực tế Recall@5 "
+                    "trên bộ câu hỏi ground-truth (các chỉ số LLM chưa chạy sẽ giữ N/A, không bịa số liệu)."
                 ),
                 created_at=None,
             )
 
-        parsed = json.loads(row.results_json)
+        raw_parsed = json.loads(row.results_json or "[]")
+        if isinstance(raw_parsed, dict):
+            variants_raw = raw_parsed.get("variants") or []
+            samples_raw = raw_parsed.get("samples") or []
+            exec_status = str(raw_parsed.get("execution_status") or "partial_retrieval")
+            ans_cnt = int(raw_parsed.get("evaluated_answerable_count") or 0)
+            ref_cnt = int(raw_parsed.get("refusal_case_count") or 0)
+        else:
+            variants_raw = raw_parsed
+            samples_raw = []
+            exec_status = "config_only"
+            ans_cnt = 0
+            ref_cnt = 0
+
         return EvaluationResultsResponse(
-            has_results=True,
+            has_results=bool(samples_raw) or any(v.get("recall_at_k") is not None for v in variants_raw),
             run_id=row.id,
             run_mode=row.run_mode,
+            execution_status=exec_status,
             is_mock=row.is_mock,
             dataset_size=row.dataset_size,
+            evaluated_answerable_count=ans_cnt,
+            refusal_case_count=ref_cnt,
             difficulty_splits=DIFFICULTY_SPLITS,
-            variants=[EvaluationVariantMetric(**v) for v in parsed],
+            variants=[EvaluationVariantMetric(**v) for v in variants_raw],
+            samples=[EvaluationSampleResult(**s) for s in samples_raw],
             note=row.summary_note,
             created_at=row.created_at,
         )
@@ -386,31 +437,200 @@ class LegalDataService:
         payload: EvaluationRunRequest,
         current_mode: str,
     ) -> EvaluationResultsResponse:
-        loaded_q, _, _ = self.get_categories()
-        has_docs = db.query(LegalDocumentORM).count() > 0
+        """
+        Chạy đánh giá thực tế (Retrieval Recall@5 & Latency) trên bộ câu hỏi Ground-Truth thật
+        (`agent/data/eval_questions.json`) mà KHÔNG gọi hàng loạt LLM API trả phí.
+        - Chỉ tính Recall@5 trên các câu có đáp án (`is_answerable=True`).
+        - Tách riêng câu cần từ chối (`is_answerable=False` -> `REFUSAL_CASE`).
+        - Các chỉ số cần LLM (Answer Accuracy, Citation Accuracy, Hallucination Rate) giữ nguyên None (N/A).
+        """
+        import time as _time
+        from backend.app.schemas.legal import EvaluationSampleResult
+        from backend.services.team_bridge import (
+            get_team_catalog,
+            get_team_eval_questions,
+            retrieve_unified_real_evidence,
+        )
+
         run_id = f"EVAL-{uuid.uuid4().hex[:8].upper()}"
+        eval_questions = get_team_eval_questions()
+        if payload.difficulty_splits:
+            allowed = {s.lower() for s in payload.difficulty_splits}
+            filtered_qs = [q for q in eval_questions if str(q.get("category", "")).lower() in allowed]
+            if filtered_qs:
+                eval_questions = filtered_qs
+        selected = eval_questions[: max(1, min(int(payload.sample_size), len(eval_questions)))]
 
-        if current_mode == "live" and loaded_q and has_docs:
-            note = (
-                "Đã khởi tạo cấu hình đánh giá 4 phiên bản (Model A..D). "
-                "Để tính chính xác Answer Accuracy, Recall@K và Citation Support Rate, cần hoàn thiện Ground Truth được kiểm duyệt trong data/questions/benchmark_questions.json."
+        if not selected:
+            note = "Không tìm thấy bộ câu hỏi kiểm thử ground-truth khả dụng; không thể tính chỉ số."
+            variants = [EvaluationVariantMetric(variant=v) for v in EVALUATION_VARIANTS]
+            blob = {
+                "execution_status": "not_run",
+                "evaluated_answerable_count": 0,
+                "refusal_case_count": 0,
+                "variants": [v.model_dump() for v in variants],
+                "samples": [],
+            }
+            db.add(
+                EvaluationRunORM(
+                    id=run_id,
+                    run_mode=current_mode,
+                    is_mock=False,
+                    dataset_size=0,
+                    summary_note=note,
+                    results_json=json.dumps(blob, ensure_ascii=False),
+                    created_at=datetime.now(timezone.utc),
+                )
             )
-            is_mock = False
-        else:
-            note = (
-                "Không thể tạo số liệu thực nghiệm thật vì thiếu kho văn bản pháp luật nạp vào Qdrant hoặc hệ thống đang ở chế độ DEMO. "
-                "Hệ thống giữ trống các chỉ số (N/A) theo nguyên tắc trung thực khoa học — tuyệt đối không bịa số liệu benchmark."
-            )
-            is_mock = True
+            db.commit()
+            return self.get_latest_evaluation(db, current_mode)
 
-        variants = [EvaluationVariantMetric(variant=v) for v in EVALUATION_VARIANTS]
+        # Ánh xạ doc_code (DS01, GT01...) <-> so_hieu (91/2015/QH13...) từ legal_catalog.json (read-only)
+        code_to_so_hieu: dict[str, set[str]] = {}
+        for c in get_team_catalog():
+            dc = str(c.get("doc_code") or "").strip().lower()
+            sh = str(c.get("so_hieu") or c.get("document_number") or "").strip().lower()
+            if dc:
+                code_to_so_hieu.setdefault(dc, set()).add(dc)
+                if sh:
+                    code_to_so_hieu[dc].add(sh)
+
+        samples: list[EvaluationSampleResult] = []
+        answerable_hits = 0
+        answerable_total = 0
+        refusal_total = 0
+        latencies_ms: list[float] = []
+
+        for q in selected:
+            qid = str(q.get("id") or "")
+            q_text = str(q.get("question") or "")
+            is_ans = bool(q.get("is_answerable", True))
+            exp_codes = [str(x) for x in (q.get("expected_doc_codes") or [])]
+            exp_articles = [str(x) for x in (q.get("expected_articles") or [])]
+            expected_sources = exp_codes + [a for a in exp_articles if a not in exp_codes]
+
+            t0 = _time.perf_counter()
+            try:
+                hits = retrieve_unified_real_evidence(q_text, top_k=5)
+                elapsed_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+                latencies_ms.append(elapsed_ms)
+                retrieved_labels = [
+                    f"{h.get('doc_code') or h.get('document_number') or h.get('document_name', '')}"
+                    + (f" ({h['article']})" if h.get("article") else "")
+                    for h in hits
+                ]
+
+                if not is_ans:
+                    refusal_total += 1
+                    samples.append(
+                        EvaluationSampleResult(
+                            question_id=qid,
+                            question=q_text,
+                            category=str(q.get("category") or ""),
+                            domain=str(q.get("domain") or ""),
+                            is_answerable=False,
+                            expected_sources=["REFUSE_OUT_OF_SCOPE"],
+                            retrieved_sources=retrieved_labels,
+                            hit_at_5=None,
+                            status="REFUSAL_CASE",
+                            latency_ms=elapsed_ms,
+                        )
+                    )
+                    continue
+
+                answerable_total += 1
+                expected_tokens: set[str] = set()
+                for ec in exp_codes:
+                    ec_low = ec.strip().lower()
+                    expected_tokens.add(ec_low)
+                    expected_tokens |= code_to_so_hieu.get(ec_low, set())
+
+                matched = False
+                for h in hits:
+                    h_code = str(h.get("doc_code") or "").strip().lower()
+                    h_num = str(h.get("document_number") or "").strip().lower()
+                    h_name = str(h.get("document_name") or "").strip().lower()
+                    if any(tok and (tok == h_code or tok == h_num or tok in h_name) for tok in expected_tokens):
+                        matched = True
+                        break
+                if matched:
+                    answerable_hits += 1
+
+                samples.append(
+                    EvaluationSampleResult(
+                        question_id=qid,
+                        question=q_text,
+                        category=str(q.get("category") or ""),
+                        domain=str(q.get("domain") or ""),
+                        is_answerable=True,
+                        expected_sources=expected_sources,
+                        retrieved_sources=retrieved_labels,
+                        hit_at_5=matched,
+                        status="RETRIEVAL_HIT" if matched else "RETRIEVAL_MISS",
+                        latency_ms=elapsed_ms,
+                    )
+                )
+            except Exception as exc:
+                elapsed_ms = round((_time.perf_counter() - t0) * 1000.0, 2)
+                samples.append(
+                    EvaluationSampleResult(
+                        question_id=qid,
+                        question=q_text,
+                        category=str(q.get("category") or ""),
+                        domain=str(q.get("domain") or ""),
+                        is_answerable=is_ans,
+                        expected_sources=expected_sources,
+                        retrieved_sources=[],
+                        hit_at_5=False if is_ans else None,
+                        status=f"ERROR: {type(exc).__name__}",
+                        latency_ms=elapsed_ms,
+                    )
+                )
+
+        recall_at_5 = round(answerable_hits / answerable_total, 4) if answerable_total > 0 else None
+        avg_latency = round(sum(latencies_ms) / len(latencies_ms), 2) if latencies_ms else None
+
+        variants = []
+        rag_assigned = False
+        for v_name in EVALUATION_VARIANTS:
+            if not rag_assigned and ("rag" in v_name.lower()) and ("agent" not in v_name.lower()):
+                rag_assigned = True
+                variants.append(
+                    EvaluationVariantMetric(
+                        variant=v_name,
+                        recall_at_k=recall_at_5,
+                        answer_accuracy=None,
+                        citation_accuracy=None,
+                        citation_completeness=None,
+                        citation_support_rate=None,
+                        hallucination_rate=None,
+                        latency_ms=avg_latency,
+                        self_correction_rate=None,
+                    )
+                )
+            else:
+                variants.append(EvaluationVariantMetric(variant=v_name))
+
+        note = (
+            f"Đã chạy đánh giá truy xuất thực tế (Retrieval Recall@5) trên {len(samples)} câu ground-truth "
+            f"({answerable_total} câu có đáp án: {answerable_hits}/{answerable_total} đạt Recall@5, "
+            f"{refusal_total} câu ngoài phạm vi tách riêng). Các chỉ số cần LLM (Answer Accuracy, Citation Accuracy, "
+            "Hallucination Rate) giữ nguyên N/A để tránh gọi hàng loạt API trả phí và tuyệt đối không bịa số liệu."
+        )
+        blob = {
+            "execution_status": "partial_retrieval",
+            "evaluated_answerable_count": answerable_total,
+            "refusal_case_count": refusal_total,
+            "variants": [v.model_dump() for v in variants],
+            "samples": [s.model_dump() for s in samples],
+        }
         record = EvaluationRunORM(
             id=run_id,
             run_mode=current_mode,
-            is_mock=is_mock,
-            dataset_size=min(payload.sample_size, len(self._questions)) if loaded_q else 0,
+            is_mock=False,
+            dataset_size=len(samples),
             summary_note=note,
-            results_json=json.dumps([v.model_dump() for v in variants], ensure_ascii=False),
+            results_json=json.dumps(blob, ensure_ascii=False),
             created_at=datetime.now(timezone.utc),
         )
         db.add(record)

@@ -24,6 +24,31 @@ export function CameraRig({ cameraRequest, zoomDeltaRequest }: CameraRigProps) {
   const animatingRef = useRef(false);
   const goalPosRef = useRef(new THREE.Vector3(...cameraRequest.position));
   const goalTargetRef = useRef(new THREE.Vector3(...cameraRequest.target));
+  const keysRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) {
+        keysRef.current.add(k);
+        animatingRef.current = false;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysRef.current.delete(e.key.toLowerCase());
+    };
+    const onBlur = () => keysRef.current.clear();
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
 
   useEffect(() => {
     goalPosRef.current.set(...cameraRequest.position);
@@ -57,6 +82,26 @@ export function CameraRig({ cameraRequest, zoomDeltaRequest }: CameraRigProps) {
         camera.position.copy(goalPosRef.current);
         controls.target.copy(goalTargetRef.current);
         animatingRef.current = false;
+      }
+    }
+
+    const keys = keysRef.current;
+    if (keys.size > 0) {
+      const speed = 16 * Math.min(delta, 0.05);
+      const forward = new THREE.Vector3();
+      camera.getWorldDirection(forward);
+      forward.y = 0;
+      if (forward.lengthSq() > 0) forward.normalize();
+      const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+      const move = new THREE.Vector3();
+      if (keys.has('w') || keys.has('arrowup')) move.add(forward);
+      if (keys.has('s') || keys.has('arrowdown')) move.sub(forward);
+      if (keys.has('d') || keys.has('arrowright')) move.add(right);
+      if (keys.has('a') || keys.has('arrowleft')) move.sub(right);
+      if (move.lengthSq() > 0) {
+        move.normalize().multiplyScalar(speed);
+        camera.position.add(move);
+        controls.target.add(move);
       }
     }
 

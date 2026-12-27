@@ -125,7 +125,7 @@ export function AdminPortalView() {
       if (queryStatusFilter) qParams.set('citation_status', queryStatusFilter);
       const qs = qParams.toString() ? `?${qParams.toString()}` : '';
 
-      const [qList, aLogs, citList, citRep, uList, actLogs, sysCfg] = await Promise.all([
+      const [qList, aLogs, citList, citRep, uList, actLogs, sysCfg, teamSummary, integStatus] = await Promise.all([
         legalApi.getAdminQueries(qs).catch(() => []),
         legalApi.getAgentLogs().catch(() => []),
         legalApi.getCitations().catch(() => []),
@@ -133,7 +133,34 @@ export function AdminPortalView() {
         legalApi.getAdminUsers().catch(() => []),
         legalApi.getAdminActivityLogs(80).catch(() => []),
         legalApi.getAdminConfig().catch(() => null),
+        legalApi.getTeamDataSummary().catch(() => null),
+        legalApi.getIntegrationStatus().catch(() => null),
       ]);
+
+      const integ = integStatus as any;
+      const supaDocs = Number(teamSummary?.qdrant_corpus?.total_documents || 0);
+      const supaChunks = Number(teamSummary?.qdrant_corpus?.total_chunks || 0);
+      if (dash && (dash.total_documents || 0) === 0 && supaDocs > 0) {
+        setDashboard({
+          ...dash,
+          total_documents: supaDocs,
+          active_documents: supaDocs,
+          synced_documents: supaDocs,
+          total_chunks: supaChunks,
+          qdrant_connected: Boolean(integ?.supabase_connected ?? true),
+        });
+      }
+
+      const enrichedCfg =
+        sysCfg && integ
+          ? {
+              ...sysCfg,
+              llm_provider: integ.llm_provider || sysCfg.llm_provider,
+              llm_api_key_configured: Boolean(integ.llm_configured || sysCfg.llm_api_key_configured),
+              retrieval_mode: integ.retrieval_mode || sysCfg.retrieval_mode,
+              supabase_connected: Boolean(integ.supabase_connected),
+            }
+          : sysCfg;
 
       setQueries(qList);
       setAgentLogs(aLogs);
@@ -141,7 +168,7 @@ export function AdminPortalView() {
       setCitationReport(citRep);
       setUsers(uList);
       setActivityLogs(actLogs);
-      setSystemConfig(sysCfg);
+      setSystemConfig(enrichedCfg);
 
       if (qList.length > 0 && !selectedDetail) {
         const firstDet = await legalApi.getAdminQueryDetail(qList[0].id).catch(() => null);
