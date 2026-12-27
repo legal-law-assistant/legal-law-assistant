@@ -10,6 +10,7 @@ from typing import Any
 from agent.citation_validator import CitationValidator
 from agent.answer_guards import is_outside_supported_scope, scope_refusal
 from agent.exact_evidence import target_for, fetch_exact
+from agent.education_evidence import EDUCATION_KINDS, education_kind, education_issues, education_prompt
 from agent.evidence_priority import topic_hints
 from agent.llm_policy import stage_budget, MIN_ATTEMPT
 from agent.config import AgentConfig
@@ -372,7 +373,12 @@ class AgentNodes:
                   and not state.get("history_used") and not state.get("as_of_date"))
         targeted = False
         exact_plan = target_for(question, domains, not simple)
-        if exact_plan and exact_plan.kind == "traffic_signal" and not isinstance(self.llm, DeterministicLegalLLM):
+        if exact_plan and exact_plan.kind in EDUCATION_KINDS and not isinstance(self.llm, DeterministicLegalLLM):
+            # The two simple education intents have grounded article targets.
+            # Keep fallback RAG queries if read-only exact lookup is unavailable.
+            issues = education_issues(exact_plan.kind)
+            targeted = True
+        elif exact_plan and exact_plan.kind == "traffic_signal" and not isinstance(self.llm, DeterministicLegalLLM):
             issues = [LegalIssue(issue_id="target_traffic_signal", description="Mức phạt đúng phương tiện và hành vi",
                 domain="giao_thong", sub_query="Nghị định 168/2024/NĐ-CP Điều 7 điểm c khoản 7 không chấp hành hiệu lệnh của đèn tín hiệu giao thông xe mô tô xe gắn máy phạt tiền",
                 target_doc_codes=["GT06"], target_articles=["Điều 7"])]
@@ -683,6 +689,10 @@ class AgentNodes:
             "như căn cứ trực tiếp nếu chưa có nguồn riêng. Trả lời đủ các điều kiện cần thiết, "
             "không lặp lại nội dung và không chép nguyên cả văn bản."
         )
+        if not state.get("history_used") and not state.get("as_of_date"):
+            kind = education_kind(question)
+            if kind:
+                system_prompt += education_prompt(kind)
         exact_kinds = {(d.metadata or {}).get("agent_exact_kind") for d in documents}
         if exact_kinds == {"traffic_signal"}:
             system_prompt += (

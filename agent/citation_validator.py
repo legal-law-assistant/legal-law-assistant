@@ -23,6 +23,7 @@ from agent.answer_guards import (
     article_clause_pairs, clause_numbers, is_outside_supported_scope, money_amounts, requests_fine_amount,
 )
 from agent.exact_evidence import exact_claim_error
+from agent.education_evidence import education_kind, education_missing, leading_refusal
 from agent.schemas import (
     CitationItem,
     CitationStatus,
@@ -572,6 +573,15 @@ class CitationValidator:
                 suggested_queries=[question] if question else [],
             )
 
+        # An outright refusal cannot be made VALID by citing unrelated provisions.
+        # A later caveat in a substantive answer remains subject to normal checks.
+        if leading_refusal(gen_text):
+            return ValidationResult(is_valid=False, status="NOT_VALIDATED",
+                reason="Hệ thống từ chối trả lời; trích dẫn kèm theo không chứng minh đã trả lời câu hỏi.",
+                missing_aspects=["Cần câu trả lời trực tiếp có chứng cứ phù hợp."],
+                suggested_queries=[question] if question else [],
+                citation_accuracy=0.0, citation_completeness=0.0)
+
         # Nếu là câu trả lời từ chối trung thực ("Không đủ thông tin...") khi tài liệu không khớp
         if (is_refusal and not extract_article_refs(gen_text) and not extract_source_indices(gen_text)
                 and not extract_doc_numbers(gen_text) and not extract_doc_codes(gen_text) and not money_amounts(gen_text)):
@@ -748,6 +758,16 @@ class CitationValidator:
                 missing_required_answer = True
                 missing_aspects.append("Câu hỏi yêu cầu mức tiền phạt nhưng chưa có mức tiền được evidence hỗ trợ.")
                 suggested_queries.append(question + " mức tiền phạt cụ thể")
+
+        # Coverage gates only reject incomplete current-law standalone answers.
+        # They never grant VALID; normal semantic verification remains required.
+        if not as_of_date and not current_question:
+            education_gaps = education_missing(education_kind(question), claim_verifications, chunks)
+            if education_gaps:
+                missing_required_answer = True
+                missing_aspects.extend(education_gaps)
+                if question:
+                    suggested_queries.append(question)
 
         # A missing/malformed semantic verdict is not a positive verdict.
         semantic_unavailable = False
@@ -1436,6 +1456,8 @@ class CitationValidator:
         allowed_domains: Sequence[str] | None = None,
     ) -> list[CitationItem]:
         """Tạo danh sách CitationItem chuẩn hóa tương thích backend/schemas.py."""
+        if leading_refusal(generation):
+            return []
         chunks = _coerce_chunks(documents)
         if not chunks:
             return []
