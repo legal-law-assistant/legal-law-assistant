@@ -10,6 +10,8 @@ Kết hợp kiểm tra dựa trên luật (Rule-based verification) và kiểm t
 
 from __future__ import annotations
 
+from agent.conversation_context import eligible_at, normalize_as_of_date, temporal_label
+
 from functools import lru_cache
 import re
 from typing import Any, Sequence
@@ -529,9 +531,13 @@ class CitationValidator:
         question: str = "",
         strict_llm: bool = True,
         partial_answer: bool = False,
+        *,
+        as_of_date: str | None = None,
+        current_question: str | None = None,
     ) -> ValidationResult:
         """Đối chiếu câu trả lời với danh sách tài liệu nguồn và trả về ValidationResult."""
         chunks = _coerce_chunks(documents)
+        as_of_date = normalize_as_of_date(as_of_date)
         gen_text = (generation or "").strip()
 
         if not gen_text:
@@ -548,6 +554,12 @@ class CitationValidator:
         if question and is_outside_supported_scope(question):
             return ValidationResult(is_valid=False, status="NOT_VALIDATED",
                                     reason="Câu hỏi ngoài phạm vi dữ liệu pháp luật được hỗ trợ; không xác minh trích dẫn.")
+
+        # Reject, do not remove or renumber sources once a draft has source tags.
+        if as_of_date and (not chunks or any(not eligible_at(ch, as_of_date) for ch in chunks)):
+            return ValidationResult(is_valid=False, status="NOT_VALIDATED",
+                reason="Chưa xác minh được thời điểm hiệu lực của nguồn tại " + as_of_date,
+                missing_aspects=["Cần chứng cứ hiệu lực và phiên bản tương ứng."])
 
         # Trường hợp không có tài liệu truy xuất
         if not chunks:
@@ -723,14 +735,15 @@ class CitationValidator:
                     suggested_queries.append(" ".join(tokenize_vi(sentence)[:8]).strip())
 
         # 3. Kiểm tra thiếu văn bản sửa đổi/bổ sung 2026 (Amendment Awareness)
-        amendment_missing = self._check_missing_amendments(gen_text, question, chunks)
+        amendment_missing = self._check_missing_amendments(gen_text, question, chunks,
+            **({"as_of_date": as_of_date} if as_of_date else {}))
         for miss in amendment_missing:
             missing_aspects.append(miss["reason"])
             suggested_queries.append(miss["query"])
 
         # Check that the question's requested result was actually supplied.
         missing_required_answer = False
-        if question and requests_fine_amount(question):
+        if (current_question or question) and requests_fine_amount(current_question or question):
             if not set().union(*(money_amounts(c) for c in supported_claims)):
                 missing_required_answer = True
                 missing_aspects.append("Câu hỏi yêu cầu mức tiền phạt nhưng chưa có mức tiền được evidence hỗ trợ.")
@@ -743,8 +756,11 @@ class CitationValidator:
                            or missing_required_answer or not (src_indices or all_articles
                            or all_doc_codes or all_doc_numbers))
         if strict_llm and not rule_failed and not isinstance(self.llm, DeterministicLegalLLM):
-            llm_verdict = (self._run_llm_validation(gen_text, chunks, question=question, partial_answer=True)
-                           if partial_answer else self._run_llm_validation(gen_text, chunks, question=question))
+            temporal_kwargs = {"as_of_date": as_of_date} if as_of_date else {}
+            if current_question:
+                temporal_kwargs["current_question"] = current_question
+            llm_verdict = (self._run_llm_validation(gen_text, chunks, question=question, partial_answer=True, **temporal_kwargs)
+                           if partial_answer else self._run_llm_validation(gen_text, chunks, question=question, **temporal_kwargs))
             if (not llm_verdict or not isinstance(llm_verdict.get("is_valid"), bool)
                     or (partial_answer and (not isinstance(llm_verdict.get("unsupported_claims"), list)
                                            or not isinstance(llm_verdict.get("reason"), str)))):
@@ -1307,6 +1323,8 @@ class CitationValidator:
         generation: str,
         question: str,
         chunks: list[LegalDocumentChunk],
+        *,
+        as_of_date: str | None = None,
     ) -> list[dict[str, str]]:
         """Phát hiện trường hợp trích dẫn văn bản gốc nhưng bỏ sót văn bản sửa đổi năm 2026."""
         combined = normalize_vi(f"{question} {generation}")
@@ -1316,6 +1334,11 @@ class CitationValidator:
 
         missing: list[dict[str, str]] = []
         for rule in _AMENDMENT_HINTS:
+            # An amendment from a later issuance year cannot apply to the requested earlier year.
+            # Within the same year keep the existing conservative rule: no guessed effective date.
+            year = re.search(r"/((?:19|20)\d{2})/", rule["amending_name"])
+            if as_of_date and year and int(year.group(1)) > int(as_of_date[:4]):
+                continue
             base_doc = rule["base_doc"]
             amend_doc = rule["amending_doc"]
             amend_num = normalize_vi(rule["amending_name"])
@@ -1346,6 +1369,9 @@ class CitationValidator:
         chunks: list[LegalDocumentChunk],
         question: str = "",
         partial_answer: bool = False,
+        *,
+        as_of_date: str | None = None,
+        current_question: str | None = None,
     ) -> dict[str, Any] | None:
         """Gọi LLM kiểm tra đối chiếu ngữ nghĩa mức sâu (semantic entailment)."""
         docs_text = "\n\n".join(
@@ -1374,8 +1400,17 @@ class CitationValidator:
                 "Nếu chỉ có quy định chung không trả lời được phần nào của câu hỏi, hoặc thiếu "
                 "điều kiện quan trọng làm thay đổi ý nghĩa, trả is_valid=false."
             )
+        if as_of_date:
+            system_prompt += ("\nKiểm chứng theo as_of_date, chỉ chấp nhận chứng cứ và phiên bản có hiệu lực tại ngày đó. "
+                              "Ngày ban hành không chứng minh ngày hiệu lực. Không áp dụng hồi tố.")
+            docs_text += "\n\nMetadata thời điểm của từng nguồn:\n" + "\n".join(
+                f"Nguồn {i}: {temporal_label(ch)}" for i, ch in enumerate(chunks, 1))
+        if current_question:
+            system_prompt += "\nChỉ đánh giá yêu cầu của câu hỏi hiện tại; bối cảnh câu hỏi trước chỉ giúp hiểu tham chiếu, không phải yêu cầu trả lời lại hoặc căn cứ pháp luật."
         user_prompt = (
-            f"Câu hỏi cần giải quyết:\n{question}\n\n"
+            (("Thời điểm áp dụng pháp luật (as_of_date): " + as_of_date + "\n\n") if as_of_date else "")
+            + (("Câu hỏi hiện tại: " + current_question + "\n\n") if current_question else "")
+            + f"Câu hỏi cần giải quyết:\n{question}\n\n"
             f"Câu trả lời của hệ thống:\n{generation}\n\n"
             f"Các tài liệu nguồn:\n{docs_text}\n\n"
             "Hãy trả về JSON đánh giá."

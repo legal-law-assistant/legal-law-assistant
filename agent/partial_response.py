@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 from agent.answer_guards import is_clearly_non_legal
 from agent.schemas import ValidationResult
+from agent.conversation_context import validation_kwargs
 from agent.llm import DeterministicLegalLLM
 from agent.text_utils import extract_source_indices, normalize_vi, strip_markdown
 
@@ -49,14 +50,14 @@ def verified_partial(state, validator):
         return None
     original = "\n".join("- " + c for c in claims)
     # Preserve global amendment and requested-answer checks against ALL original evidence.
-    full_check = validator.validate(original, docs, question=question, strict_llm=False)
+    full_check = validator.validate(original, docs, question=question, strict_llm=False, **validation_kwargs(state))
     if not full_check.is_valid or not full_check.claim_verifications:
         return None
     mapping = {old_index: new_index for new_index, old_index in enumerate(order, 1)}
     compact_docs = [docs[i - 1] for i in order]
     compact = _TAG.sub(lambda m: f"[Nguồn {mapping[int(m.group(1))]}]", original)
     # A separate semantic verdict is required for the retained content. One batch call at most.
-    checked = validator.validate(compact, compact_docs, question=question, partial_answer=True)
+    checked = validator.validate(compact, compact_docs, question=question, partial_answer=True, **validation_kwargs(state))
     if not checked.is_valid or not checked.claim_verifications:
         return None
     items = validator.build_structured_citations(compact, compact_docs, checked,
