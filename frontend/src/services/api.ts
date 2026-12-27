@@ -144,21 +144,123 @@ export function clearAuthToken() {
   }
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export class ApiClientError extends Error {
+  status?: number;
+  isNetworkError?: boolean;
+  isTimeout?: boolean;
+  isAborted?: boolean;
+
+  constructor(
+    message: string,
+    opts?: { status?: number; isNetworkError?: boolean; isTimeout?: boolean; isAborted?: boolean }
+  ) {
+    super(message);
+    this.name = opts?.isAborted ? 'AbortError' : 'ApiClientError';
+    this.status = opts?.status;
+    this.isNetworkError = opts?.isNetworkError;
+    this.isTimeout = opts?.isTimeout;
+    this.isAborted = opts?.isAborted;
+  }
+}
+
+export function extractErrorMessage(payload: unknown, status: number): string {
+  const fallbackByStatus: Record<number, string> = {
+    400: 'Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin đã nhập.',
+    401: 'Phiên đăng nhập đã hết hạn hoặc bạn chưa đăng nhập. Vui lòng đăng nhập lại.',
+    403: 'Bạn không có quyền thực hiện thao tác này.',
+    404: 'Không tìm thấy dữ liệu hoặc văn bản pháp luật được yêu cầu.',
+    422: 'Dữ liệu nhập không đúng định dạng (kiểm tra độ dài tối đa 2.000 ký tự hoặc ngày YYYY-MM-DD).',
+    429: 'Hệ thống đang nhận quá nhiều yêu cầu. Vui lòng chờ vài giây rồi thử lại.',
+    500: 'Lỗi xử lý nội bộ trên máy chủ. Vui lòng thử lại sau.',
+    503: 'Dịch vụ tạm thời quá tải hoặc đang bảo trì. Vui lòng thử lại sau.',
+  };
+
+  if (payload && typeof payload === 'object') {
+    const detail = (payload as Record<string, unknown>).detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim();
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const parts = detail
+        .map((item) => {
+          if (typeof item === 'string') return item;
+          if (item && typeof item === 'object') {
+            const msg = (item as Record<string, unknown>).msg;
+            return typeof msg === 'string' ? msg : '';
+          }
+          return '';
+        })
+        .filter(Boolean);
+      if (parts.length > 0) return parts.join('; ');
+    }
+    const msg = (payload as Record<string, unknown>).message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  }
+  return fallbackByStatus[status] || `Lỗi máy chủ (HTTP ${status}). Vui lòng thử lại.`;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const token = getStoredToken();
   const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
   if (token) baseHeaders['Authorization'] = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: { ...baseHeaders, ...(init?.headers as Record<string, string> | undefined) },
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `API Error ${res.status}`);
+  const method = (init?.method || 'GET').toUpperCase();
+  // Không hạ timeout xuống 10s (bảo toàn ngân sách exact_evidence >=12s cho Agent/Gemini)
+  const timeoutMs = init?.timeoutMs ?? (method === 'POST' ? 90000 : 25000);
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const externalSignal = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new ApiClientError('Yêu cầu đã bị hủy.', { isAborted: true });
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  return res.json();
+
+  const timer =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: { ...baseHeaders, ...(init?.headers as Record<string, string> | undefined) },
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      throw new ApiClientError(extractErrorMessage(errBody, res.status), { status: res.status });
+    }
+    return await res.json();
+  } catch (err: any) {
+    if (err instanceof ApiClientError) throw err;
+    if (timedOut) {
+      throw new ApiClientError(
+        'Hết thời gian chờ phản hồi từ máy chủ. Bạn có thể bấm Thử lại.',
+        { isTimeout: true }
+      );
+    }
+    if (err?.name === 'AbortError' || externalSignal?.aborted) {
+      throw new ApiClientError('Yêu cầu đã bị hủy.', { isAborted: true });
+    }
+    throw new ApiClientError(
+      'Không thể kết nối tới máy chủ tra cứu (lỗi mạng). Vui lòng kiểm tra kết nối và thử lại.',
+      { isNetworkError: true }
+    );
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 export const legalApi = {

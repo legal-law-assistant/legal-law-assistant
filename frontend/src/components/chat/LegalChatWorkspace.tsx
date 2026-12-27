@@ -711,8 +711,17 @@ export function LegalChatWorkspace({
             )}
 
             {error && (
-              <div className="rounded-2xl bg-rose-50 border border-rose-200 p-3.5 text-xs text-rose-800">
-                {error}
+              <div className="rounded-2xl bg-red-50 border border-red-200 p-3.5 text-xs font-medium text-red-800 flex flex-wrap items-center justify-between gap-2">
+                <span>{error}</span>
+                {question.trim() && !loading && (
+                  <button
+                    type="button"
+                    onClick={() => handleSubmit()}
+                    className="px-2.5 py-1 rounded-lg bg-red-700 text-white text-[11px] font-semibold hover:bg-red-800 shrink-0"
+                  >
+                    Thử lại
+                  </button>
+                )}
               </div>
             )}
 
@@ -1005,6 +1014,7 @@ export function LegalChatWorkspace({
               <textarea
                 ref={textareaRef}
                 rows={1}
+                maxLength={2000}
                 value={question}
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={(e) => {
@@ -1013,21 +1023,24 @@ export function LegalChatWorkspace({
                     handleSubmit();
                   }
                 }}
-                placeholder="Nhập câu hỏi pháp luật của bạn..."
+                placeholder="Nhập câu hỏi pháp luật của bạn (tối đa 2.000 ký tự)..."
                 className="flex-1 bg-transparent text-[14px] sm:text-[15px] text-slate-900 placeholder-slate-400 focus:outline-none resize-none py-1.5 leading-relaxed max-h-[180px]"
               />
               <button
                 type="button"
                 onClick={() => handleSubmit()}
-                disabled={loading || !question.trim()}
+                disabled={loading || !question.trim() || question.trim().length > 2000}
                 aria-label="Gửi câu hỏi"
                 className="w-9 h-9 rounded-full bg-[#0F2544] hover:bg-[#1E3A5F] text-white flex items-center justify-center shrink-0 disabled:opacity-35 transition"
               >
                 <ArrowUp className="w-4 h-4" />
               </button>
             </div>
-            <div className="text-[11px] text-slate-400 text-center mt-1.5">
-              Thông tin mang tính tham khảo tra cứu pháp luật Việt Nam, không thay thế tư vấn pháp lý chính thức.
+            <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 mt-1.5 px-1">
+              <span>Thông tin mang tính tham khảo tra cứu pháp luật Việt Nam, không thay thế tư vấn pháp lý chính thức.</span>
+              <span className={question.length > 1900 ? 'text-amber-600 font-semibold shrink-0' : 'shrink-0'}>
+                {question.length}/2000
+              </span>
             </div>
           </div>
         </div>
