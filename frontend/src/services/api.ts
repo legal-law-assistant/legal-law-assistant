@@ -20,9 +20,16 @@ import type {
   UserProfile,
 } from '../types/legal';
 
-export const API_BASE =
+const DIRECT_API_BASE =
   (process.env.NEXT_PUBLIC_API_URL || '').replace(/\/+$/, '') ||
   'https://legal-law-assistant-api.vercel.app';
+
+export const API_BASE =
+  typeof window !== 'undefined' &&
+  window.location.hostname.endsWith('.vercel.app') &&
+  window.location.hostname !== 'legal-law-assistant-web.vercel.app'
+    ? '/backend-proxy'
+    : DIRECT_API_BASE;
 const TOKEN_KEY = 'legal_ai_access_token';
 
 function mapTeamCitationStatus(status?: TeamCitationStatus | string | null): CitationStatus {
