@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
@@ -12,6 +13,11 @@ import {
   ChevronRight,
   Sparkles,
 } from 'lucide-react';
+
+const JusticeStory3DStage = dynamic(
+  () => import('./JusticeStory3DStage').then((m) => m.JusticeStory3DStage),
+  { ssr: false }
+);
 
 export interface StoryCue {
   startSec: number;
@@ -385,11 +391,13 @@ export function JusticeStoryIntro({ onComplete }: JusticeStoryIntroProps) {
 
   return (
     <div className="fixed inset-0 z-50 flex flex-col justify-between bg-[#080B1E] text-[#F1F5FF] overflow-hidden select-none">
-      {/* Animated cinematic backdrop */}
-      <div
-        className={`absolute inset-0 bg-gradient-to-br ${chapter.gradient} transition-all duration-1000`}
+      {/* Real-time 3D Cinematic Film Stage (6 chapters, 5 animated 3D characters, camera dolly/pan) */}
+      <JusticeStory3DStage
+        chapterIndex={chapter.index}
+        elapsed={elapsed}
+        speaker={activeCue.speaker}
       />
-      <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_35%,rgba(53,217,242,0.18),transparent_55%)] pointer-events-none" />
+      <div className="absolute inset-0 bg-gradient-to-b from-[#080B1E]/70 via-transparent to-[#080B1E]/90 pointer-events-none" />
 
       {/* Top bar */}
       <div className="relative z-10 flex items-center justify-between px-4 sm:px-8 pt-4 pb-2">
