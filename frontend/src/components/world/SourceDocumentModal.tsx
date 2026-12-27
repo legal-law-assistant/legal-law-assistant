@@ -68,9 +68,9 @@ export function SourceDocumentModal({
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="fixed inset-0 z-50 bg-[#040B1A]/85 backdrop-blur-md flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-[#040B1A]/85 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-4"
     >
-      <div className="w-full max-w-3xl max-h-[85vh] glass-panel rounded-2xl border border-[#22D3EE]/40 flex flex-col overflow-hidden">
+      <div className="w-full max-w-3xl max-h-[90dvh] glass-panel rounded-2xl border border-[#22D3EE]/40 flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-blue-400/20 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <BookOpen className="w-5 h-5 text-[#22D3EE] shrink-0" />
@@ -153,7 +153,7 @@ export function SourceDocumentModal({
                           <span className="px-2 py-0.5 rounded bg-white/10 text-slate-200">{ch.clause}</span>
                         )}
                       </div>
-                      <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">{ch.content}</p>
+                      <p className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-words">{ch.content}</p>
                     </div>
                   );
                 })

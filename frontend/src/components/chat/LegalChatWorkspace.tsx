@@ -564,7 +564,7 @@ export function LegalChatWorkspace({
   );
 
   return (
-    <div className="h-screen w-full flex bg-white text-slate-900 overflow-hidden">
+    <div className="h-[100dvh] w-full flex bg-white text-slate-900 overflow-hidden">
       {/* Desktop Collapsible Sidebar */}
       {sidebarOpen && <aside className="hidden md:block w-72 shrink-0">{sidebarContent}</aside>}
 
@@ -808,7 +808,7 @@ export function LegalChatWorkspace({
                   <div key={m.request_id} className="space-y-4">
                     {/* User Message Bubble */}
                     <div className="flex justify-end">
-                      <div className="max-w-[85%] sm:max-w-[75%] rounded-3xl rounded-tr-md bg-[#0F2544] text-white px-4 py-3 text-[14px] sm:text-[15px] leading-relaxed shadow-sm">
+                      <div className="max-w-[88%] sm:max-w-[75%] rounded-3xl rounded-tr-md bg-[#0F2544] text-white px-4 py-3 text-[14px] sm:text-[15px] leading-relaxed shadow-sm break-words">
                         {m.question}
                       </div>
                     </div>
