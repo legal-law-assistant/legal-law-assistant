@@ -321,11 +321,18 @@ def ask_v1_endpoint(
     chống ghi trùng `request_id` và đồng bộ Admin Dashboard (không gọi Agent 2 lần).
     """
     import time as _time
+    from pydantic import ValidationError as _PydanticValidationError
     from backend.schemas import AskRequest, AskResponse
     from backend.services.chat_service import answer_question
     from backend.app.services.chat_service import find_existing_ask_v1_turn, persist_ask_v1_turn
 
-    req = AskRequest.model_validate(request)
+    try:
+        req = AskRequest.model_validate(request)
+    except _PydanticValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=[{"loc": list(e.get("loc", ())), "msg": e.get("msg", "Dữ liệu không hợp lệ")} for e in exc.errors()],
+        ) from exc
 
     # 1. Chống gửi trùng request_id -> trả kết quả đã lưu mà không gọi Agent lần 2
     if req.request_id:

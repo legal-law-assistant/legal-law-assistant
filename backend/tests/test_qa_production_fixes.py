@@ -378,3 +378,30 @@ def test_qa09_health_liveness_and_readiness_checks(monkeypatch):
         assert r_bad.json()["status"] == "not_ready"
     finally:
         runtime_state.app_mode = prev_mode
+
+
+def test_qa11_api_contract_question_limit_and_invalid_date():
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+
+    client = TestClient(app)
+
+    # 1. Câu hỏi vượt quá 2000 ký tự -> HTTP 422
+    too_long = client.post("/api/v1/ask", json={"question": "a" * 2001})
+    assert too_long.status_code == 422
+
+    # 2. Ngày hiệu lực sai định dạng -> HTTP 422
+    bad_date = client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "as_of_date": "31-02-2025"},
+    )
+    assert bad_date.status_code == 422
+
+    # 3. Xem nguyên văn cho văn bản không tồn tại -> HTTP 404 (không bịa dữ liệu)
+    not_found = client.get("/api/legal-documents/DOC-DOES-NOT-EXIST-999/chunks")
+    assert not_found.status_code == 404
+
+    # 4. Guest truy cập Admin / History / Conversations -> HTTP 401
+    assert client.get("/api/admin/dashboard").status_code == 401
+    assert client.get("/api/history").status_code == 401
+    assert client.get("/api/chat/conversations").status_code == 401
