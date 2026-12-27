@@ -132,6 +132,10 @@ function getStoredToken(): string {
   return window.localStorage.getItem(TOKEN_KEY) || '';
 }
 
+export function hasStoredToken(): boolean {
+  return Boolean(getStoredToken());
+}
+
 export function setAuthToken(token: string) {
   if (typeof window !== 'undefined') {
     window.localStorage.setItem(TOKEN_KEY, token);
@@ -279,7 +283,7 @@ export const legalApi = {
   getMe: () => apiFetch<UserProfile>('/api/auth/me'),
 
   // System & Stats
-  getStatus: () => apiFetch<SystemStatusResponse>('/api/status'),
+  getStatus: (signal?: AbortSignal) => apiFetch<SystemStatusResponse>('/api/status', { signal }),
   getStatistics: () => apiFetch<any>('/api/statistics'),
   getAdminDashboard: () => apiFetch<any>('/api/admin/dashboard'),
   getAdminUsers: () => apiFetch<UserProfile[]>('/api/admin/users'),
@@ -342,16 +346,17 @@ export const legalApi = {
   deleteSaved: (id: string) => apiFetch(`/api/saved/${id}`, { method: 'DELETE' }),
 
   // Questions & Legal Documents
-  getQuestions: (params = '') => apiFetch<QuestionsResponse>(`/api/questions${params}`),
-  getAllQuestions: async (): Promise<QuestionsResponse> => {
-    const first = await apiFetch<QuestionsResponse>('/api/questions?page=1&page_size=100');
+  getQuestions: (params = '', signal?: AbortSignal) =>
+    apiFetch<QuestionsResponse>(`/api/questions${params}`, { signal }),
+  getAllQuestions: async (signal?: AbortSignal): Promise<QuestionsResponse> => {
+    const first = await apiFetch<QuestionsResponse>('/api/questions?page=1&page_size=100', { signal });
     const total = first.total_questions || first.items.length;
     if (first.items.length >= total || first.items.length === 0) {
       return first;
     }
     const totalPages = Math.ceil(total / 100);
     const restPages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) =>
-      apiFetch<QuestionsResponse>(`/api/questions?page=${idx + 2}&page_size=100`)
+      apiFetch<QuestionsResponse>(`/api/questions?page=${idx + 2}&page_size=100`, { signal })
     );
     const rest = await Promise.all(restPages);
     const allItems = [...first.items, ...rest.flatMap((r) => r.items || [])];
@@ -364,7 +369,8 @@ export const legalApi = {
   },
   getCategories: () => apiFetch<any>('/api/questions/categories'),
   getDocuments: (params = '') => apiFetch<any>(`/api/documents${params}`),
-  getLegalDocuments: (params = '') => apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`),
+  getLegalDocuments: (params = '', signal?: AbortSignal) =>
+    apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`, { signal }),
   getLegalDocumentDetail: (documentId: string) =>
     apiFetch<LegalDocumentSummary & { chunks: any[] }>(
       `/api/legal-documents/${encodeURIComponent(documentId)}`
@@ -433,7 +439,8 @@ export const legalApi = {
     }),
   getCitations: (status?: string) =>
     apiFetch<any[]>(`/api/citations${status ? `?status=${status}` : ''}`),
-  getCitationReport: () => apiFetch<CitationReportResponse>('/api/citations/report'),
+  getCitationReport: (signal?: AbortSignal) =>
+    apiFetch<CitationReportResponse>('/api/citations/report', { signal }),
   getEvaluationResults: () => apiFetch<any>('/api/evaluation/results'),
   runEvaluation: (sampleSize = 60) =>
     apiFetch<any>('/api/evaluation/run', {

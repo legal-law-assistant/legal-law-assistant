@@ -31,6 +31,7 @@ import {
 import {
   clearAuthToken,
   deriveRuntimeHealthState,
+  hasStoredToken,
   legalApi,
   setAuthToken,
   type RuntimeHealthState,
@@ -214,13 +215,15 @@ export function LegalChatWorkspace({
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [question]);
 
-  async function refreshUserAndConversations(searchVal = historySearch) {
-    const [statusRes, meRes, convRes, qRes] = await Promise.allSettled([
-      legalApi.getStatus(),
-      legalApi.getMe(),
-      legalApi.getConversations(searchVal || undefined),
-      legalApi.getQuestions('?page=1&page_size=10'),
+  async function refreshUserAndConversations(searchVal = historySearch, signal?: AbortSignal) {
+    const authenticated = hasStoredToken();
+    const [statusRes, meRes, convRes] = await Promise.allSettled([
+      legalApi.getStatus(signal),
+      authenticated ? legalApi.getMe() : Promise.resolve(null),
+      authenticated ? legalApi.getConversations(searchVal || undefined) : Promise.resolve([]),
     ]);
+
+    if (signal?.aborted) return;
 
     if (statusRes.status === 'fulfilled') {
       const st = statusRes.value;
@@ -237,13 +240,13 @@ export function LegalChatWorkspace({
       } else {
         setStatusNote('');
       }
-    } else {
+    } else if (!signal?.aborted) {
       setBackendOnline(false);
       setRuntimeHealth('offline');
       setStatusNote('');
     }
 
-    if (meRes.status === 'fulfilled') {
+    if (meRes.status === 'fulfilled' && meRes.value) {
       setCurrentUser(meRes.value);
     } else {
       setCurrentUser(null);
@@ -253,20 +256,28 @@ export function LegalChatWorkspace({
       setConversations(convRes.value);
     }
 
-    if (qRes.status === 'fulfilled') {
-      setSampleQuestions(qRes.value.items || []);
+    // Lazy-load câu hỏi gợi ý thứ cấp sau khi khung chat đã sẵn sàng (không chặn tương tác)
+    if (sampleQuestions.length === 0) {
+      legalApi
+        .getQuestions('?page=1&page_size=10', signal)
+        .then((qRes) => {
+          if (!signal?.aborted) setSampleQuestions(qRes.items || []);
+        })
+        .catch(() => {});
     }
   }
 
   useEffect(() => {
-    refreshUserAndConversations().then(() => {
-      if (typeof window === 'undefined' || initialResult) return;
+    const mountController = new AbortController();
+    refreshUserAndConversations(historySearch, mountController.signal).then(() => {
+      if (mountController.signal.aborted || typeof window === 'undefined' || initialResult) return;
       const savedCid = window.sessionStorage.getItem(ACTIVE_CONV_STORAGE_KEY);
-      if (savedCid && window.localStorage.getItem('legal_ai_access_token')) {
+      if (savedCid && hasStoredToken()) {
         handleLoadConversation(savedCid);
       }
     });
     return () => {
+      mountController.abort();
       if (activeAbortRef.current) {
         activeAbortRef.current.abort();
       }

@@ -106,12 +106,15 @@ export function LegalAiWorldExperience() {
   const [presCountdown, setPresCountdown] = useState(PRESENTATION_CHAPTERS[0].durationSec);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
+    // Tải song song dữ liệu cốt lõi trước (status + documents), sau đó lazy-load câu hỏi & citation report
     Promise.allSettled([
-      legalApi.getStatus(),
-      legalApi.getLegalDocuments(),
-      legalApi.getAllQuestions(),
-      legalApi.getCitationReport(),
-    ]).then(([statusRes, docsRes, qRes, citRes]) => {
+      legalApi.getStatus(signal),
+      legalApi.getLegalDocuments('', signal),
+    ]).then(([statusRes, docsRes]) => {
+      if (signal.aborted) return;
       if (statusRes.status === 'fulfilled') {
         setBackendOnline(true);
         setAppMode(statusRes.value.app_mode);
@@ -124,14 +127,24 @@ export function LegalAiWorldExperience() {
         setDocuments(docsRes.value.items || []);
         setTotalChunks(docsRes.value.total_chunks || 0);
       }
-      if (qRes.status === 'fulfilled') {
-        setQuestions(qRes.value.items || []);
-        setTotalQuestions(qRes.value.total_questions || 0);
-      }
-      if (citRes.status === 'fulfilled') {
-        setCitationReport(citRes.value);
-      }
+
+      // Lazy-load dữ liệu thứ cấp không chặn tương tác trang chủ 3D
+      Promise.allSettled([
+        legalApi.getQuestions('?page=1&page_size=20', signal),
+        legalApi.getCitationReport(signal),
+      ]).then(([qRes, citRes]) => {
+        if (signal.aborted) return;
+        if (qRes.status === 'fulfilled') {
+          setQuestions(qRes.value.items || []);
+          setTotalQuestions(qRes.value.total_questions || qRes.value.items?.length || 0);
+        }
+        if (citRes.status === 'fulfilled') {
+          setCitationReport(citRes.value);
+        }
+      });
     });
+
+    return () => controller.abort();
   }, []);
 
   const focusZone = useCallback(
