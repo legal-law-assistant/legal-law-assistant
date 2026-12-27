@@ -469,9 +469,11 @@ def seed_default_users(db: Session) -> None:
         return
 
     now = datetime.now(timezone.utc)
+    admin_id = f"USR-ADMIN-{uuid.uuid5(uuid.NAMESPACE_DNS, settings.default_admin_email.lower()).hex[:6].upper()}"
+    user_id = f"USR-DEMO-{uuid.uuid5(uuid.NAMESPACE_DNS, settings.default_user_email.lower()).hex[:6].upper()}"
     db.add(
         UserORM(
-            id=f"USR-ADMIN-{uuid.uuid4().hex[:6].upper()}",
+            id=admin_id,
             username="admin",
             email=settings.default_admin_email.lower(),
             full_name="Quản trị viên hệ thống Legal AI",
@@ -483,7 +485,7 @@ def seed_default_users(db: Session) -> None:
     )
     db.add(
         UserORM(
-            id=f"USR-DEMO-{uuid.uuid4().hex[:6].upper()}",
+            id=user_id,
             username="sinhvien",
             email=settings.default_user_email.lower(),
             full_name="Người dùng tra cứu (Sinh viên)",

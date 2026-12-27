@@ -141,6 +141,10 @@ def _resolve_user_from_credentials(
 
     user_id = payload.get("sub")
     user = db.execute(select(UserORM).where(UserORM.id == user_id)).scalar_one_or_none()
+    if user is None and payload.get("email"):
+        user = db.execute(select(UserORM).where(UserORM.email == str(payload["email"]).lower())).scalar_one_or_none()
+    if user is None and payload.get("username"):
+        user = db.execute(select(UserORM).where(UserORM.username == str(payload["username"]))).scalar_one_or_none()
     if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
