@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -205,7 +206,9 @@ def find_existing_ask_v1_turn(
         "as_of_date": structured.get("as_of_date"),
         "app_mode": row.app_mode,
         "is_mock": bool(row.is_mock),
+        "retry_count": int((json.loads(row.self_correction_json or "{}")).get("attempts") or 0),
         "self_correction_attempts": int((json.loads(row.self_correction_json or "{}")).get("attempts") or 0),
+        "history_used": bool(structured.get("history_used", False)),
         "limitations": structured.get("limitations") or [],
     }
 
@@ -270,6 +273,7 @@ def persist_ask_v1_turn(
         "explanation": "",
         "limitations": ask_response.get("limitations") or [],
         "verification_label": str(ask_response.get("citation_status") or "NOT_VALIDATED"),
+        "history_used": bool(ask_response.get("history_used", False)),
     }
 
     db.add(
@@ -339,6 +343,25 @@ def process_chat(
     request: ChatRequest,
     current_user: UserORM | None = None,
 ) -> ChatResponse:
+    from fastapi import HTTPException
+    from backend.services.team_bridge import run_team_ask, validate_as_of_date
+
+    # Kiểm tra chặt định dạng as_of_date (trả HTTP 422 nếu sai định dạng, không âm thầm bỏ qua)
+    if request.as_of_date is not None and request.as_of_date.strip():
+        try:
+            normalized_as_of = validate_as_of_date(request.as_of_date)
+            request.as_of_date = normalized_as_of.isoformat() if normalized_as_of else None
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Chống ghi trùng lịch sử và chống gọi Agent 2 lần nếu retry cùng request_id
+    eff_req_id = (request.request_id or "").strip() or None
+    if eff_req_id:
+        existing_row = db.get(QueryHistoryORM, eff_req_id)
+        uid = current_user.id if current_user else None
+        if existing_row is not None and existing_row.user_id == uid:
+            return _row_to_chat_response(existing_row)
+
     settings = get_settings()
     mode = runtime_state.app_mode
     max_attempts = runtime_state.max_self_correction_attempts
@@ -349,43 +372,115 @@ def process_chat(
             request=request,
             max_attempts=max_attempts,
         )
+        if eff_req_id:
+            response.request_id = eff_req_id
         response.as_of_date = request.as_of_date
     else:
         retriever = legal_ingestion_service.get_retriever()
-        orchestrator = LegalAgentOrchestrator(
-            retriever=retriever,
-            validator=CitationValidator(),
-            llm_api_key=settings.llm_api_key,
-            llm_model=runtime_state.llm_model or settings.llm_model,
-            llm_base_url=settings.llm_base_url,
-            max_attempts=max_attempts,
-        )
-        try:
-            response = orchestrator.run_live(
+        local_qdrant_ready, _ = retriever.is_available()
+        if local_qdrant_ready:
+            orchestrator = LegalAgentOrchestrator(
+                retriever=retriever,
+                validator=CitationValidator(),
+                llm_api_key=settings.llm_api_key,
+                llm_model=runtime_state.llm_model or settings.llm_model,
+                llm_base_url=settings.llm_base_url,
+                max_attempts=max_attempts,
+            )
+            try:
+                response = orchestrator.run_live(
+                    question=request.question,
+                    conversation_id=request.conversation_id,
+                    as_of_date=request.as_of_date,
+                )
+                if eff_req_id:
+                    response.request_id = eff_req_id
+            except Exception as exc:
+                error_message = str(exc)
+                db.add(
+                    AgentRunLogORM(
+                        id=f"AGT-{uuid.uuid4().hex[:10].upper()}",
+                        request_id=eff_req_id or f"ERR-{uuid.uuid4().hex[:10].upper()}",
+                        conversation_id=request.conversation_id,
+                        user_id=current_user.id if current_user else None,
+                        question=request.question,
+                        stages_json="[]",
+                        overall_status="error",
+                        self_correction_attempts=0,
+                        error_message=error_message,
+                        latency_ms=0,
+                        is_mock=False,
+                        created_at=datetime.now(timezone.utc),
+                    )
+                )
+                db.commit()
+                raise
+        else:
+            # Thống nhất luồng /api/chat và /api/v1/ask trên Cloud/Supabase với server-side history + Agent b6fad0a
+            t0 = time.perf_counter()
+            server_history = load_server_conversation_history(
+                db,
+                conversation_id=request.conversation_id,
+                current_user=current_user,
+                current_question=request.question,
+            )
+            ask_res = run_team_ask(
                 question=request.question,
                 conversation_id=request.conversation_id,
                 as_of_date=request.as_of_date,
+                request_id=eff_req_id,
+                history=server_history,
             )
-        except Exception as exc:
-            error_message = str(exc)
-            db.add(
-                AgentRunLogORM(
-                    id=f"AGT-{uuid.uuid4().hex[:10].upper()}",
-                    request_id=f"ERR-{uuid.uuid4().hex[:10].upper()}",
-                    conversation_id=request.conversation_id,
-                    user_id=current_user.id if current_user else None,
-                    question=request.question,
-                    stages_json="[]",
-                    overall_status="error",
-                    self_correction_attempts=0,
-                    error_message=error_message,
-                    latency_ms=0,
-                    is_mock=False,
-                    created_at=datetime.now(timezone.utc),
+            elapsed_ms = int((time.perf_counter() - t0) * 1000)
+            internal_status = _map_team_status_to_internal(ask_res.get("citation_status"))
+            attempts = int(ask_res.get("retry_count") or ask_res.get("self_correction_attempts") or 0)
+            mapped_cits = []
+            for c in ask_res.get("citations") or []:
+                cd = c.model_dump() if hasattr(c, "model_dump") else dict(c)
+                c_status = _map_team_status_to_internal(cd.get("validation_status"))
+                mapped_cits.append(
+                    CitationItem(
+                        claim=request.question[:240],
+                        chunk_id=cd.get("chunk_id"),
+                        document_id=cd.get("document_id"),
+                        version_id=cd.get("version_id"),
+                        document_name=cd.get("document_name") or "Văn bản pháp luật",
+                        document_number=cd.get("document_number"),
+                        article=cd.get("article"),
+                        clause=cd.get("clause"),
+                        point=cd.get("point"),
+                        evidence=cd.get("excerpt") or "",
+                        quoted_text=cd.get("excerpt") or "",
+                        source_url=cd.get("url"),
+                        issue_date=cd.get("issue_date"),
+                        effective_date=cd.get("effective_date"),
+                        validation_status=c_status,  # type: ignore[arg-type]
+                        support_status="SUPPORTED" if c_status == "PASS" else ("UNSUPPORTED" if c_status == "FAIL" else "INSUFFICIENT_EVIDENCE"),
+                    )
                 )
+            response = ChatResponse(
+                request_id=str(ask_res.get("request_id") or eff_req_id or f"REQ-{uuid.uuid4().hex[:10].upper()}"),
+                conversation_id=str(ask_res.get("conversation_id") or request.conversation_id or f"CONV-{uuid.uuid4().hex[:10].upper()}"),
+                question=request.question,
+                as_of_date=ask_res.get("as_of_date") or request.as_of_date,
+                answer=str(ask_res.get("answer") or ""),
+                conclusion=str(ask_res.get("answer") or ""),
+                explanation="",
+                limitations=list(ask_res.get("limitations") or []),
+                citations=mapped_cits,
+                citation_status=internal_status,  # type: ignore[arg-type]
+                verification_label=str(ask_res.get("citation_status") or "NOT_VALIDATED"),
+                self_correction=SelfCorrectionInfo(
+                    attempts=attempts,
+                    performed=attempts > 0,
+                    max_attempts=max_attempts,
+                    steps=[],
+                ),
+                is_mock=bool(ask_res.get("is_mock", False)),
+                app_mode="live" if str(ask_res.get("app_mode") or "live") != "demo" else "demo",
+                processing_time_ms=elapsed_ms,
+                created_at=datetime.now(timezone.utc),
             )
-            db.commit()
-            raise
 
     response = enrich_chat_response(db, response)
 

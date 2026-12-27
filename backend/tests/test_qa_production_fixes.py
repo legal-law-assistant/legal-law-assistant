@@ -543,3 +543,102 @@ def test_agent_integration_legacy_and_b6fad0a_contract_plus_server_history(tmp_p
     )
     assert res_legacy_hist["citation_status"] == "NOT_VALIDATED"
     assert res_legacy_hist["citations"] == []
+
+
+def test_multiturn_3turns_isolation_retry_idempotency_and_relogin(tmp_path):
+    """Kiểm thử 3 lượt liên tiếp, chống lịch sử giả mạo từ client, cách ly 2 tài khoản, retry cùng request_id & đăng nhập lại."""
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.core.database import QueryHistoryORM, SessionLocal
+    from backend.app.services.chat_service import load_server_conversation_history, runtime_state
+    from backend.app.core.database import UserORM
+
+    client = TestClient(app)
+
+    def _register_and_login(email: str, password: str, name: str) -> str:
+        uname = email.split("@")[0][:32]
+        client.post(
+            "/api/auth/register",
+            json={"username": uname, "email": email, "password": password, "full_name": name},
+        )
+        r = client.post("/api/auth/login", json={"identifier": email, "password": password})
+        assert r.status_code == 200, r.text
+        return r.json()["access_token"]
+
+    u1_email = f"mt_u1_{tmp_path.name}@example.com"
+    u2_email = f"mt_u2_{tmp_path.name}@example.com"
+    t1 = _register_and_login(u1_email, "StrongPass#123", "User One")
+    t2 = _register_and_login(u2_email, "StrongPass#123", "User Two")
+    h1 = {"Authorization": f"Bearer {t1}"}
+    h2 = {"Authorization": f"Bearer {t2}"}
+
+    prev_mode = runtime_state.app_mode
+    runtime_state.app_mode = "demo"
+    try:
+        # 1. Invalid as_of_date trên /api/chat -> HTTP 422
+        bad = client.post("/api/chat", json={"question": "Vượt đèn đỏ bị phạt bao nhiêu?", "as_of_date": "31-12-2025"}, headers=h1)
+        assert bad.status_code == 422
+
+        # 2. Hội thoại 3 lượt liên tiếp + retry cùng request_id không ghi trùng
+        conv_id = f"CONV-3T-{tmp_path.name}"
+        r1 = client.post(
+            "/api/chat",
+            json={"question": "Lượt 1: Vượt đèn đỏ xe máy bị phạt bao nhiêu?", "conversation_id": conv_id, "request_id": f"REQ-C1-{tmp_path.name}"},
+            headers=h1,
+        )
+        assert r1.status_code == 200
+        # Retry cùng request_id -> trả bản ghi cũ, không tạo dòng thứ 2
+        r1_retry = client.post(
+            "/api/chat",
+            json={"question": "Lượt 1: Vượt đèn đỏ xe máy bị phạt bao nhiêu?", "conversation_id": conv_id, "request_id": f"REQ-C1-{tmp_path.name}"},
+            headers=h1,
+        )
+        assert r1_retry.status_code == 200
+        assert r1_retry.json()["request_id"] == r1.json()["request_id"]
+
+        r2 = client.post(
+            "/api/chat",
+            json={"question": "Lượt 2: Thế còn đi ngược chiều thì sao?", "conversation_id": conv_id},
+            headers=h1,
+        )
+        assert r2.status_code == 200
+        r3 = client.post(
+            "/api/chat",
+            json={
+                "question": "Lượt 3: Có bị trừ điểm giấy phép lái xe không?",
+                "conversation_id": conv_id,
+                "history": [{"role": "user", "content": "LỊCH SỬ GIẢ MẠO TỪ CLIENT"}],
+            },
+            headers=h1,
+        )
+        assert r3.status_code == 200
+
+        # Kiểm tra đúng 3 lượt trong DB (không trùng lượt 1) và server-side history KHÔNG chứa lịch sử giả mạo
+        with SessionLocal() as db:
+            u1 = db.query(UserORM).filter(UserORM.email == u1_email).first()
+            u2 = db.query(UserORM).filter(UserORM.email == u2_email).first()
+            rows = db.query(QueryHistoryORM).filter(QueryHistoryORM.conversation_id == conv_id).all()
+            assert len(rows) == 3
+
+            hist_u1 = load_server_conversation_history(db, conversation_id=conv_id, current_user=u1, current_question="Câu hỏi lượt 4?")
+            assert len(hist_u1) == 6  # 3 user + 3 assistant theo thứ tự thời gian
+            assert all("GIẢ MẠO" not in m["content"] for m in hist_u1)
+            assert hist_u1[0]["content"].startswith("Lượt 1:")
+            assert hist_u1[2]["content"].startswith("Lượt 2:")
+            assert hist_u1[4]["content"].startswith("Lượt 3:")
+
+            # Cách ly 2 tài khoản: User 2 KHÔNG đọc được history conversation của User 1
+            hist_u2 = load_server_conversation_history(db, conversation_id=conv_id, current_user=u2, current_question="Câu hỏi?")
+            assert hist_u2 == []
+
+        # API cách ly 2 tài khoản: User 2 gọi GET /api/chat/conversations/{conv_id} bị 403/404
+        leak = client.get(f"/api/chat/conversations/{conv_id}", headers=h2)
+        assert leak.status_code in {403, 404}
+
+        # Đăng nhập lại (mô phỏng F5 + re-login) -> vẫn còn đủ 3 lượt hội thoại
+        t1_relogin = _register_and_login(u1_email, "StrongPass#123", "User One")
+        msgs_after = client.get(f"/api/chat/conversations/{conv_id}", headers={"Authorization": f"Bearer {t1_relogin}"})
+        assert msgs_after.status_code == 200
+        assert len(msgs_after.json()) == 3
+    finally:
+        runtime_state.app_mode = prev_mode

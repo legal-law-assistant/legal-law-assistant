@@ -578,12 +578,10 @@ def get_document_chunks_from_cloud(
     supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
     if supa_url:
         try:
-            import psycopg2
-            from psycopg2.extras import RealDictCursor
-
-            conn = psycopg2.connect(supa_url, connect_timeout=10)
+            conn, cur_factory = _open_supabase_connection(supa_url, timeout=10)
             try:
-                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+                with cur:
                     cur.execute(
                         """
                         SELECT chunk_id, ten_van_ban, so_hieu, chuong, dieu, khoan, diem, noi_dung, file_goc
@@ -617,7 +615,7 @@ def get_document_chunks_from_cloud(
             finally:
                 conn.close()
         except Exception as exc:
-            logger.warning("Không thể đọc nguyên văn từ Supabase cho %s: %s", doc_key, exc)
+            logger.warning("Không thể đọc nguyên văn từ Supabase cho %s: %s", doc_key, type(exc).__name__)
 
     if not rows:
         # Tra cứu trong kho seed/Hiền thật đã nạp cục bộ (chỉ trả đúng văn bản có thật)
@@ -836,9 +834,6 @@ def _search_supabase_fts(
             return cached_rows
         _FTS_CACHE.pop(cache_key, None)
 
-    import psycopg2
-    from psycopg2.extras import RealDictCursor
-
     tokens = sorted(_tokenize(query), key=len, reverse=True)[:10]
     q_low = query.lower()
     expansions: list[str] = []
@@ -859,8 +854,9 @@ def _search_supabase_fts(
     for attempt in range(2):
         conn = None
         try:
-            conn = psycopg2.connect(supa_url, connect_timeout=10)
-            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            conn, cur_factory = _open_supabase_connection(supa_url, timeout=10)
+            cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+            with cur:
                 # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
                 fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
                 if eff_domain:
@@ -868,7 +864,7 @@ def _search_supabase_fts(
                         """
                         SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                               chuong, phan, ten_phan, trich_dan, noi_dung,
+                               chuong, phan, ten_phan, trich_dan, noi_dung, payload,
                                ts_rank(
                                  to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
                                  to_tsquery('simple', %s)
@@ -887,7 +883,7 @@ def _search_supabase_fts(
                         """
                         SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                               chuong, phan, ten_phan, trich_dan, noi_dung,
+                               chuong, phan, ten_phan, trich_dan, noi_dung, payload,
                                ts_rank(
                                  to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
                                  to_tsquery('simple', %s)
@@ -920,7 +916,7 @@ def _search_supabase_fts(
                                 """
                                 SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                        loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, noi_dung, 0.08 AS score
+                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
                                 FROM public.phap_luat_chunks
                                 WHERE linh_vuc = %s AND noi_dung ILIKE %s
                                 LIMIT 15;
@@ -932,7 +928,7 @@ def _search_supabase_fts(
                                 """
                                 SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                        loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, noi_dung, 0.08 AS score
+                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
                                 FROM public.phap_luat_chunks
                                 WHERE noi_dung ILIKE %s
                                 LIMIT 15;
@@ -954,7 +950,7 @@ def _search_supabase_fts(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                    loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, noi_dung, 0.25 AS score
+                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
                             FROM public.phap_luat_chunks
                             WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s)
                             LIMIT %s;
@@ -966,7 +962,7 @@ def _search_supabase_fts(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                    loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, noi_dung, 0.25 AS score
+                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
                             FROM public.phap_luat_chunks
                             WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s
                             LIMIT %s;
@@ -976,10 +972,11 @@ def _search_supabase_fts(
                     rows = [dict(r) for r in cur.fetchall()]
             last_exc = None
             break
-        except psycopg2.OperationalError as exc:
+        except Exception as exc:
             last_exc = exc
-            if attempt == 0:
+            if attempt == 0 and "OperationalError" in type(exc).__name__:
                 continue
+            break
         finally:
             if conn is not None:
                 try:
@@ -1051,6 +1048,25 @@ def _search_supabase_fts(
         return base + bonus
 
     rows.sort(key=_rerank_score, reverse=True)
+    # Hợp nhất các khóa metadata từ cột payload JSONB (nếu có) để hỗ trợ ngay khi Hiền bổ sung ngay_hieu_luc/version_date
+    for r in rows:
+        pl = r.get("payload")
+        if isinstance(pl, dict):
+            r.setdefault("metadata", {})
+            if isinstance(r["metadata"], dict):
+                for k in (
+                    "ngay_hieu_luc",
+                    "effective_date",
+                    "ngay_het_hieu_luc",
+                    "expiry_date",
+                    "version_id",
+                    "version_date",
+                    "ngay_hop_nhat",
+                    "la_vbhn",
+                    "tinh_trang_hieu_luc",
+                ):
+                    if pl.get(k) not in (None, ""):
+                        r["metadata"][k] = pl[k]
     if parsed_as_of is not None:
         rows = [r for r in rows if is_item_effective_on(r, parsed_as_of)]
     deduped: list[dict[str, Any]] = []
@@ -1617,12 +1633,10 @@ def get_qdrant_documents(domain: str | None = None) -> list[dict[str, Any]]:
         supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
         if supa_url:
             try:
-                import psycopg2
-                from psycopg2.extras import RealDictCursor
-
-                conn = psycopg2.connect(supa_url, connect_timeout=10)
+                conn, cur_factory = _open_supabase_connection(supa_url, timeout=10)
                 try:
-                    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+                    with cur:
                         cur.execute(
                             """
                             SELECT file_goc, linh_vuc,
