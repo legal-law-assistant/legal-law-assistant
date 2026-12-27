@@ -6,6 +6,7 @@ trong backend/schemas.py (AskResponse, Citation, CitationStatus).
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -112,11 +113,11 @@ class LegalDocumentChunk(BaseModel):
             else float(merged.get("diem_tuong_dong") or merged.get("score") or 0.0)
         )
         doc_code = str(merged.get("doc_code") or "")
-        if not doc_code and so_hieu:
+        if so_hieu and (not doc_code or not re.fullmatch(r"(?:DS|GT|GD|LD)\d+", doc_code)):
             try:
                 from agent.corpus import get_so_hieu_to_doc_code
 
-                doc_code = get_so_hieu_to_doc_code().get(str(so_hieu), "")
+                doc_code = get_so_hieu_to_doc_code().get(str(so_hieu), doc_code)
             except Exception:
                 doc_code = ""
 

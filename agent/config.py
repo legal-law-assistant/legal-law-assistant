@@ -59,7 +59,7 @@ class AgentConfig:
     top_k: int = 5
     per_issue_k: int = 3
     score_threshold: float = 0.12
-    max_retries: int = 2
+    max_retries: int = 1
     enable_amendment_expansion: bool = True
 
     catalog_path: Path = DATA_DIR / "legal_catalog.json"
@@ -73,8 +73,8 @@ class AgentConfig:
         provider: ProviderType = (
             raw_provider if raw_provider in {"auto", "gemini", "openai", "mock"} else "auto"
         )
-        llm_api_key = os.getenv("LLM_API_KEY") or None
-        google_api_key = os.getenv("GOOGLE_API_KEY") or None
+        llm_api_key = (os.getenv("LLM_API_KEY") or "").strip() or None
+        google_api_key = (os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY") or "").strip() or None
         openai_api_key = os.getenv("OPENAI_API_KEY") or None
 
         qdrant_url = os.getenv("QDRANT_URL") or None
@@ -90,7 +90,7 @@ class AgentConfig:
             google_api_key=google_api_key,
             openai_api_key=openai_api_key,
             openai_base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-            llm_model=os.getenv("LLM_MODEL") or None,
+            llm_model=(os.getenv("LLM_MODEL") or "").strip() or None,
             embedding_model=os.getenv("EMBEDDING_MODEL") or None,
             temperature=_parse_float(os.getenv("LLM_TEMPERATURE"), 0.0),
             timeout_seconds=_parse_float(os.getenv("LLM_TIMEOUT_SECONDS"), 30.0),
@@ -103,7 +103,7 @@ class AgentConfig:
             top_k=_parse_int(os.getenv("AGENT_TOP_K"), 5),
             per_issue_k=_parse_int(os.getenv("AGENT_PER_ISSUE_K"), 3),
             score_threshold=_parse_float(os.getenv("AGENT_SCORE_THRESHOLD"), 0.12),
-            max_retries=_parse_int(os.getenv("AGENT_MAX_RETRIES"), 2),
+            max_retries=max(0, min(1, _parse_int(os.getenv("AGENT_MAX_RETRIES"), 1))),
         )
 
     def resolve_provider(self) -> Literal["gemini", "openai", "mock"]:
@@ -134,7 +134,7 @@ class AgentConfig:
 
     def resolve_model_name(self, provider: Literal["gemini", "openai", "mock"]) -> str:
         if self.llm_model:
-            return self.llm_model
+            return self.llm_model.strip().removeprefix("models/") if provider == "gemini" else self.llm_model.strip()
         if provider == "gemini":
             return "gemini-2.5-flash"
         if provider == "openai":

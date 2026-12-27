@@ -51,13 +51,13 @@ const WALKWAYS: Array<{ from: [number, number]; to: [number, number]; width?: nu
 ];
 
 const CONDUITS: Array<{ from: [number, number, number]; to: [number, number, number]; color: string }> = [
-  { from: [0, 0.35, 0], to: [-15, 0.35, -9], color: '#2563EB' },
-  { from: [0, 0.35, 0], to: [15, 0.35, -9], color: '#22D3EE' },
+  { from: [0, 0.35, 0], to: [-15, 0.35, -9], color: '#8B5CF6' },
+  { from: [0, 0.35, 0], to: [15, 0.35, -9], color: '#35D9F2' },
   { from: [0, 0.35, 0], to: [15, 0.35, 11], color: '#38BDF8' },
-  { from: [0, 0.35, 0], to: [-15, 0.35, 11], color: '#D4AF37' },
-  { from: [0, 0.35, 0], to: [0, 0.35, -18], color: '#22D3EE' },
-  { from: [15, 0.45, -9], to: [15, 0.45, 11], color: '#22D3EE' },
-  { from: [15, 0.45, 11], to: [-15, 0.45, 11], color: '#D4AF37' },
+  { from: [0, 0.35, 0], to: [-15, 0.35, 11], color: '#D6B36A' },
+  { from: [0, 0.35, 0], to: [0, 0.35, -18], color: '#35D9F2' },
+  { from: [15, 0.45, -9], to: [15, 0.45, 11], color: '#35D9F2' },
+  { from: [15, 0.45, 11], to: [-15, 0.45, 11], color: '#D6B36A' },
 ];
 
 export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
@@ -117,19 +117,19 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
       {/* Campus Ground Plane & Grid Rings */}
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]} receiveShadow>
         <circleGeometry args={[48, 64]} />
-        <meshStandardMaterial color="#07132B" roughness={0.85} metalness={0.2} />
+        <meshStandardMaterial color="#100C2A" roughness={0.85} metalness={0.2} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]}>
         <ringGeometry args={[10.5, 10.78, 64]} />
-        <meshBasicMaterial color="#22D3EE" transparent opacity={0.34} />
+        <meshBasicMaterial color="#35D9F2" transparent opacity={0.34} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]}>
         <ringGeometry args={[21.5, 21.82, 64]} />
-        <meshBasicMaterial color="#2563EB" transparent opacity={0.25} />
+        <meshBasicMaterial color="#8B5CF6" transparent opacity={0.25} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.005, 0]}>
         <ringGeometry args={[32.0, 32.25, 64]} />
-        <meshBasicMaterial color="#D4AF37" transparent opacity={0.18} />
+        <meshBasicMaterial color="#D6B36A" transparent opacity={0.18} />
       </mesh>
 
       {/* Architectural Stone Walkways connecting Citadel to 5 Zones */}
@@ -137,15 +137,15 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
         <group key={idx} position={[w.midX, 0.02, w.midZ]} rotation={[0, w.angle, 0]}>
           <mesh receiveShadow>
             <boxGeometry args={[w.width, 0.05, w.len]} />
-            <meshStandardMaterial color="#0F2544" roughness={0.6} metalness={0.25} />
+            <meshStandardMaterial color="#21123F" roughness={0.6} metalness={0.25} />
           </mesh>
           <mesh position={[-w.width / 2 + 0.06, 0.03, 0]}>
             <boxGeometry args={[0.06, 0.02, w.len]} />
-            <meshBasicMaterial color="#22D3EE" transparent opacity={0.55} />
+            <meshBasicMaterial color="#35D9F2" transparent opacity={0.55} />
           </mesh>
           <mesh position={[w.width / 2 - 0.06, 0.03, 0]}>
             <boxGeometry args={[0.06, 0.02, w.len]} />
-            <meshBasicMaterial color="#22D3EE" transparent opacity={0.55} />
+            <meshBasicMaterial color="#35D9F2" transparent opacity={0.55} />
           </mesh>
         </group>
       ))}
@@ -168,11 +168,11 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
         {/* Stepped Plaza Base + Bronze Drum (Trống đồng) Heritage Rings */}
         <mesh position={[0, 0.25, 0]} receiveShadow castShadow>
           <cylinderGeometry args={[6.4, 7.0, 0.5, 36]} />
-          <meshStandardMaterial color="#0F2544" roughness={0.45} metalness={0.35} />
+          <meshStandardMaterial color="#21123F" roughness={0.45} metalness={0.35} />
         </mesh>
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.52, 0]}>
           <ringGeometry args={[5.35, 5.75, 48]} />
-          <meshStandardMaterial color="#D4AF37" metalness={0.85} roughness={0.25} />
+          <meshStandardMaterial color="#D6B36A" metalness={0.85} roughness={0.25} />
         </mesh>
         <mesh position={[0, 0.64, 0]} receiveShadow castShadow>
           <cylinderGeometry args={[4.75, 5.2, 0.36, 36]} />
@@ -180,7 +180,7 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
         </mesh>
         <mesh position={[0, 0.87, 0]}>
           <cylinderGeometry args={[4.8, 4.8, 0.08, 36]} />
-          <meshStandardMaterial color="#D4AF37" metalness={0.88} roughness={0.22} />
+          <meshStandardMaterial color="#D6B36A" metalness={0.88} roughness={0.22} />
         </mesh>
 
         {/* Stylized 8-Petal Lotus Base inside Citadel */}
@@ -211,7 +211,7 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
               </mesh>
               <mesh position={[0, 1.48, 0]}>
                 <cylinderGeometry args={[0.34, 0.26, 0.18, 14]} />
-                <meshStandardMaterial color="#D4AF37" metalness={0.82} roughness={0.28} />
+                <meshStandardMaterial color="#D6B36A" metalness={0.82} roughness={0.28} />
               </mesh>
             </group>
           );
@@ -220,17 +220,17 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
         {/* Upper Dome & Glowing AI Core */}
         <mesh position={[0, 3.85, 0]} castShadow>
           <cylinderGeometry args={[3.95, 4.15, 0.32, 36]} />
-          <meshStandardMaterial color="#0F2544" roughness={0.3} metalness={0.5} />
+          <meshStandardMaterial color="#21123F" roughness={0.3} metalness={0.5} />
         </mesh>
         <mesh position={[0, 4.04, 0]}>
           <cylinderGeometry args={[2.9, 3.5, 0.24, 36]} />
-          <meshStandardMaterial color="#1E3A8A" roughness={0.28} metalness={0.45} />
+          <meshStandardMaterial color="#4C1D95" roughness={0.28} metalness={0.45} />
         </mesh>
         <mesh position={[0, 2.25, 0]}>
           <cylinderGeometry args={[1.18, 1.18, 2.5, 24]} />
           <meshStandardMaterial
-            color="#22D3EE"
-            emissive="#22D3EE"
+            color="#35D9F2"
+            emissive="#35D9F2"
             emissiveIntensity={active ? 1.15 : 0.7}
             transparent
             opacity={0.35}
@@ -238,31 +238,31 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
         </mesh>
         <mesh ref={ringRef} rotation={[Math.PI / 2, 0, 0]} position={[0, 4.2, 0]}>
           <torusGeometry args={[2.55, 0.08, 12, 48]} />
-          <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={0.85} />
+          <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={0.85} />
         </mesh>
 
         {/* Floating Bronze-Gold Scales of Justice */}
         <group ref={scalesRef} position={[0, 5.55, 0]}>
           <mesh>
             <cylinderGeometry args={[0.09, 0.14, 1.9, 12]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.88} roughness={0.22} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.88} roughness={0.22} />
           </mesh>
           <mesh position={[0, 0.68, 0]} rotation={[0, 0, Math.PI / 2]}>
             <cylinderGeometry args={[0.06, 0.06, 2.35, 12]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.88} roughness={0.22} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.88} roughness={0.22} />
           </mesh>
           <mesh position={[-1.08, 0.05, 0]}>
             <coneGeometry args={[0.44, 0.22, 18]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.88} roughness={0.22} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.88} roughness={0.22} />
           </mesh>
           <mesh position={[1.08, 0.05, 0]}>
             <coneGeometry args={[0.44, 0.22, 18]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.88} roughness={0.22} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.88} roughness={0.22} />
           </mesh>
           {/* Top Star Beacon */}
           <mesh position={[0, 1.08, 0]}>
             <octahedronGeometry args={[0.24, 0]} />
-            <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={1.5} />
+            <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={1.5} />
           </mesh>
         </group>
 
@@ -275,13 +275,13 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
             }}
             className={`px-3.5 py-1.5 rounded-full border backdrop-blur-md transition whitespace-nowrap flex items-center gap-2 ${
               active
-                ? 'bg-[#0A1D42]/95 border-[#D4AF37] text-white shadow-goldGlow'
-                : 'bg-[#06122B]/85 border-[#22D3EE]/45 text-slate-100 hover:border-[#D4AF37]'
+                ? 'bg-[#160E33]/95 border-[#D6B36A] text-white shadow-goldGlow'
+                : 'bg-[#100C2A]/85 border-[#35D9F2]/45 text-slate-100 hover:border-[#D6B36A]'
             }`}
           >
-            <span className="w-2 h-2 rounded-full bg-[#D4AF37]" />
+            <span className="w-2 h-2 rounded-full bg-[#D6B36A]" />
             <span className="text-left leading-tight">
-              <span className="block text-[9px] font-bold tracking-wider text-[#F3E5AB]">
+              <span className="block text-[9px] font-bold tracking-wider text-[#F4DDA8]">
                 PHÁP LUẬT VIỆT NAM
               </span>
               <span className="block text-[11px] font-bold">LEGAL AI CITADEL · TRUNG TÂM</span>
@@ -295,11 +295,11 @@ export function LegalCitadel({ active, onSelect }: LegalCitadelProps) {
         <group key={idx} position={pos}>
           <mesh position={[0, 0.4, 0]} castShadow>
             <cylinderGeometry args={[0.1, 0.13, 0.8, 8]} />
-            <meshStandardMaterial color="#0F2544" metalness={0.6} roughness={0.3} />
+            <meshStandardMaterial color="#21123F" metalness={0.6} roughness={0.3} />
           </mesh>
           <mesh position={[0, 0.86, 0]}>
             <sphereGeometry args={[0.12, 10, 10]} />
-            <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={1.2} />
+            <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={1.2} />
           </mesh>
         </group>
       ))}

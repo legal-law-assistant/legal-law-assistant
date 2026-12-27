@@ -1373,6 +1373,29 @@ def retrieve_unified_real_evidence(
     return unique
 
 
+_LEGAL_SCOPE_KEYWORDS = (
+    "luật", "nghị định", "thông tư", "nghị quyết", "bộ luật", "điều ", "khoản ",
+    "hợp đồng", "xử phạt", "bị phạt", "mức phạt", "phạt tiền", "phạt nguội",
+    "quy định", "bồi thường", "nghỉ hưu", "giao thông", "lái xe", "điều khiển xe",
+    "rượu bia", "nồng độ cồn", "mũ bảo hiểm", "tốc độ", "bằng lái", "giấy phép lái xe",
+    "tước bằng", "trừ điểm", "vượt đèn", "đèn đỏ", "tín hiệu", "xe máy", "mô tô", "ô tô",
+    "lao động", "dân sự", "giáo dục", "giáo viên", "nhà giáo", "học sinh", "sinh viên",
+    "vi phạm", "quyền", "nghĩa vụ", "tòa án", "khiếu nại", "khởi kiện", "hành chính",
+    "bảo hiểm", "lương", "phụ cấp", "thôi việc", "nghỉ việc", "chấm dứt", "sa thải",
+    "thai sản", "thừa kế", "hôn nhân", "ly hôn", "tranh chấp", "tài sản", "đất đai",
+)
+
+
+def _is_in_legal_scope(question: str) -> bool:
+    """Chặn câu hỏi ngoài phạm vi pháp luật trước khi truy xuất."""
+    q = (question or "").strip().lower()
+    if not q:
+        return False
+    if _detect_legal_domain(q) is not None:
+        return True
+    return any(kw in q for kw in _LEGAL_SCOPE_KEYWORDS)
+
+
 def run_team_ask(
     question: str,
     conversation_id: str | None = None,
@@ -1482,6 +1505,25 @@ def run_team_ask(
                 )
             logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
 
+        if not _is_in_legal_scope(question):
+            return {
+                "answer": (
+                    "Câu hỏi nằm ngoài phạm vi tra cứu pháp luật Việt Nam (Lao động, Giao thông, Dân sự, Giáo dục). "
+                    "Hệ thống không truy xuất văn bản không liên quan."
+                ),
+                "citations": [],
+                "citation_status": "NOT_VALIDATED",
+                "request_id": eff_request_id,
+                "conversation_id": eff_conversation_id,
+                "as_of_date": normalized_as_of,
+                "app_mode": "degraded" if has_llm_key else runtime_app_mode,
+                "is_mock": False,
+                "retry_count": 0,
+                "self_correction_attempts": 0,
+                "history_used": False,
+                "limitations": limitations,
+            }
+
         hits = retrieve_unified_real_evidence(question, top_k=4, as_of_date=normalized_as_of)
         if not hits:
             if normalized_as_of:
@@ -1586,7 +1628,6 @@ def run_team_ask(
         }
     finally:
         _CURRENT_AS_OF_DATE.reset(token)
-
 
 def _embed_query_hf_api(query: str) -> list[float]:
     """Tạo vector truy vấn BAAI/bge-m3 (1024-dim, L2-normalized) qua Hugging Face Inference API."""

@@ -118,22 +118,22 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
         onClick={(e) => {
           if (e.target === e.currentTarget) onClose();
         }}
-        className="fixed inset-0 z-50 bg-[#040B1A]/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
+        className="fixed inset-0 z-50 bg-[#080B1E]/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-6"
       >
         <motion.div
           initial={{ scale: 0.96, opacity: 0, y: 12 }}
           animate={{ scale: 1, opacity: 1, y: 0 }}
           exit={{ scale: 0.96, opacity: 0 }}
-          className="w-full max-w-5xl max-h-[94vh] overflow-y-auto glass-panel rounded-2xl border border-[#22D3EE]/35"
+          className="w-full max-w-5xl max-h-[94vh] overflow-y-auto glass-panel rounded-2xl border border-[#35D9F2]/35"
         >
           {/* Header */}
           <div className="px-5 py-4 border-b border-blue-400/20 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-[#22D3EE] border border-cyan-400/40">
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/20 text-[#35D9F2] border border-cyan-400/40">
                   {video.code}
                 </span>
-                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#D4AF37]/20 text-[#F3E5AB] border border-[#D4AF37]/45">
+                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-[#D6B36A]/20 text-[#F4DDA8] border border-[#D6B36A]/45">
                   {video.videoSrc ? 'VIDEO SẴN SÀNG' : video.badge}
                 </span>
                 <span className="text-[11px] text-slate-400">Thời lượng dự kiến: {video.duration}</span>
@@ -153,9 +153,9 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
           {/* Stage Player: Real MP4 when available, honest VIDEO COMING SOON storyboard otherwise */}
           <div
             ref={stageRef}
-            className="relative aspect-video overflow-hidden bg-[#050E22] flex flex-col justify-between"
+            className="relative aspect-video overflow-hidden bg-[#080B1E] flex flex-col justify-between"
             style={{
-              background: `radial-gradient(circle at 25% 25%, ${video.accentTo}55 0%, transparent 50%), linear-gradient(135deg, ${video.accentFrom} 0%, #050E22 100%)`,
+              background: `radial-gradient(circle at 25% 25%, ${video.accentTo}55 0%, transparent 50%), linear-gradient(135deg, ${video.accentFrom} 0%, #080B1E 100%)`,
             }}
           >
             {video.videoSrc ? (
@@ -176,22 +176,22 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
             ) : (
               <>
                 <div className="relative z-10 p-5 flex items-center justify-between gap-2">
-                  <div className="px-3 py-1.5 rounded-xl bg-[#050E22]/80 border border-cyan-400/35 text-xs font-bold text-[#22D3EE] flex items-center gap-2">
+                  <div className="px-3 py-1.5 rounded-xl bg-[#080B1E]/80 border border-cyan-400/35 text-xs font-bold text-[#35D9F2] flex items-center gap-2">
                     <Film className="w-4 h-4" />
                     <span>{currentBeat.title}</span>
                   </div>
-                  <div className="px-3 py-1.5 rounded-xl bg-[#D4AF37]/20 border border-[#D4AF37]/60 text-[11px] font-extrabold tracking-wider text-[#F3E5AB]">
+                  <div className="px-3 py-1.5 rounded-xl bg-[#D6B36A]/20 border border-[#D6B36A]/60 text-[11px] font-extrabold tracking-wider text-[#F4DDA8]">
                     VIDEO COMING SOON
                   </div>
                 </div>
 
                 {/* Custom Visual Thumbnail & Storyboard Stage */}
                 <div className="relative z-10 px-6 sm:px-12 flex flex-col items-center text-center my-auto space-y-4">
-                  <div className="w-20 h-20 rounded-2xl bg-[#0A1D42]/90 border border-[#22D3EE]/50 flex items-center justify-center shadow-cyanGlow">
-                    <HeroIcon className={`w-10 h-10 text-[#22D3EE] ${playing ? 'animate-pulse' : ''}`} />
+                  <div className="w-20 h-20 rounded-2xl bg-[#160E33]/90 border border-[#35D9F2]/50 flex items-center justify-center shadow-cyanGlow">
+                    <HeroIcon className={`w-10 h-10 text-[#35D9F2] ${playing ? 'animate-pulse' : ''}`} />
                   </div>
                   <div className="max-w-2xl space-y-2">
-                    <div className="text-xs font-bold uppercase tracking-widest text-[#D4AF37]">
+                    <div className="text-xs font-bold uppercase tracking-widest text-[#D6B36A]">
                       {video.subtitle}
                     </div>
                     <p className="text-sm sm:text-base text-slate-200 leading-relaxed">{video.summary}</p>
@@ -206,19 +206,19 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
             {/* Vietnamese Subtitles Overlay */}
             <div className="relative z-10 px-4 pb-16 flex justify-center mt-auto">
               {showSubtitles && (
-                <div className="max-w-3xl w-full px-4 py-2.5 rounded-xl bg-[#040B1A]/90 border border-cyan-400/35 text-center text-xs sm:text-sm text-white shadow-xl">
-                  <span className="text-[#22D3EE] font-bold mr-1.5">[{currentBeat.speaker}]:</span>
+                <div className="max-w-3xl w-full px-4 py-2.5 rounded-xl bg-[#080B1E]/90 border border-cyan-400/35 text-center text-xs sm:text-sm text-white shadow-xl">
+                  <span className="text-[#35D9F2] font-bold mr-1.5">[{currentBeat.speaker}]:</span>
                   <span>{currentBeat.caption}</span>
                 </div>
               )}
             </div>
 
             {/* Controls Bar */}
-            <div className="relative z-20 px-4 py-3 bg-gradient-to-t from-[#040B1A] via-[#040B1A]/90 to-transparent flex items-center gap-3">
+            <div className="relative z-20 px-4 py-3 bg-gradient-to-t from-[#080B1E] via-[#080B1E]/90 to-transparent flex items-center gap-3">
               <button
                 type="button"
                 onClick={handlePlayPause}
-                className="p-2 rounded-xl bg-[#22D3EE] hover:bg-cyan-300 text-[#050E22] font-bold transition"
+                className="p-2 rounded-xl bg-[#35D9F2] hover:bg-cyan-300 text-[#080B1E] font-bold transition"
                 title={playing ? 'Tạm dừng' : 'Phát'}
               >
                 {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
@@ -236,7 +236,7 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
                     videoElRef.current.currentTime = (val / 100) * videoElRef.current.duration;
                   }
                 }}
-                className="flex-1 accent-[#22D3EE] cursor-pointer"
+                className="flex-1 accent-[#35D9F2] cursor-pointer"
                 aria-label="Tiến độ video"
               />
 
@@ -283,11 +283,11 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
                     }}
                     className={`text-left p-3 rounded-xl border transition ${
                       active
-                        ? 'bg-[#2563EB]/25 border-[#22D3EE] text-white'
-                        : 'bg-[#06122B]/80 border-blue-400/20 text-slate-300 hover:border-blue-400/50'
+                        ? 'bg-[#8B5CF6]/25 border-[#35D9F2] text-white'
+                        : 'bg-[#100C2A]/80 border-blue-400/20 text-slate-300 hover:border-blue-400/50'
                     }`}
                   >
-                    <div className="text-[10px] font-bold text-[#22D3EE]">
+                    <div className="text-[10px] font-bold text-[#35D9F2]">
                       {b.time} · {b.speaker}
                     </div>
                     <div className="text-xs font-semibold mt-0.5">{b.title}</div>
@@ -311,8 +311,8 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
                       onClick={() => onSelectVideo(item.id)}
                       className={`p-2.5 rounded-xl text-left border transition ${
                         active
-                          ? 'bg-[#2563EB]/30 border-[#22D3EE] text-white'
-                          : 'bg-[#06122B]/70 border-blue-400/20 text-slate-300 hover:border-blue-400/50'
+                          ? 'bg-[#8B5CF6]/30 border-[#35D9F2] text-white'
+                          : 'bg-[#100C2A]/70 border-blue-400/20 text-slate-300 hover:border-blue-400/50'
                       }`}
                     >
                       <div
