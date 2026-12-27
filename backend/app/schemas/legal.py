@@ -100,6 +100,15 @@ class ChatRequest(BaseModel):
         default=None,
         description="Thời điểm hiệu lực pháp lý cần tra cứu (ISO YYYY-MM-DD, tùy chọn)",
     )
+    request_id: str | None = Field(
+        default=None,
+        max_length=80,
+        description="Mã định danh chống gửi trùng yêu cầu (tùy chọn)",
+    )
+    history: list[dict[str, str]] | None = Field(
+        default=None,
+        description="Trường tùy chọn (Backend luôn ưu tiên lịch sử đã lưu trên server theo tài khoản)",
+    )
     simulate_self_correction: bool = Field(
         default=False,
         description="Trong DEMO mode, cho phép mô phỏng quy trình FAIL -> tự điều chỉnh -> kiểm tra lại",

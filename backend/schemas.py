@@ -5,6 +5,28 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 
+# 0. Tin nhắn lịch sử hội thoại (chỉ chấp nhận user và assistant)
+class HistoryMessage(BaseModel):
+    role: Literal["user", "assistant"] = Field(
+        ...,
+        description="Vai trò tin nhắn trong hội thoại (chỉ user hoặc assistant)",
+    )
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=1200,
+        description="Nội dung tin nhắn (tối đa 1.200 ký tự)",
+    )
+
+    @field_validator("content")
+    @classmethod
+    def validate_content(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            raise ValueError("Nội dung lịch sử không được để trống.")
+        return clean[:1200]
+
+
 # 1. Schema cho câu hỏi gửi lên Backend
 class AskRequest(BaseModel):
     question: str = Field(
@@ -25,6 +47,12 @@ class AskRequest(BaseModel):
     as_of_date: str | None = Field(
         default=None,
         description="Ngày hiệu lực áp dụng (định dạng YYYY-MM-DD), nếu có",
+    )
+
+    history: list[HistoryMessage] | None = Field(
+        default=None,
+        max_length=12,
+        description="Lịch sử hội thoại tùy chọn (Backend luôn ưu tiên lịch sử lưu trên server theo tài khoản)",
     )
 
     request_id: str | None = Field(
@@ -180,6 +208,16 @@ class AskResponse(BaseModel):
     self_correction_attempts: int = Field(
         default=0,
         description="Số lần tự kiểm chứng/sửa lỗi thực tế của Agent",
+    )
+
+    retry_count: int = Field(
+        default=0,
+        description="Số lượt retry thực tế từ Agent",
+    )
+
+    history_used: bool = Field(
+        default=False,
+        description="Đánh dấu Agent có sử dụng ngữ cảnh lịch sử hội thoại hay không",
     )
 
     limitations: list[str] = Field(

@@ -324,7 +324,11 @@ def ask_v1_endpoint(
     from pydantic import ValidationError as _PydanticValidationError
     from backend.schemas import AskRequest, AskResponse
     from backend.services.chat_service import answer_question
-    from backend.app.services.chat_service import find_existing_ask_v1_turn, persist_ask_v1_turn
+    from backend.app.services.chat_service import (
+        find_existing_ask_v1_turn,
+        load_server_conversation_history,
+        persist_ask_v1_turn,
+    )
 
     try:
         req = AskRequest.model_validate(request)
@@ -340,9 +344,18 @@ def ask_v1_endpoint(
         if existing is not None:
             return AskResponse(**existing)
 
-    # 2. Thực thi truy vấn 1 lần duy nhất
+    # 2. Nạp lịch sử hội thoại từ Database theo đúng (current_user.id, conversation_id)
+    #    Tuyệt đối KHÔNG tin tưởng history do client tự khai báo.
+    server_history = load_server_conversation_history(
+        db,
+        conversation_id=req.conversation_id,
+        current_user=current_user,
+        current_question=req.question,
+    )
+
+    # 3. Thực thi truy vấn 1 lần duy nhất
     t0 = _time.perf_counter()
-    resp = answer_question(req)
+    resp = answer_question(req, server_history=server_history)
     elapsed_ms = int(round((_time.perf_counter() - t0) * 1000.0))
 
     resp_dict = resp.model_dump()

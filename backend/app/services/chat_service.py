@@ -54,6 +54,93 @@ class RuntimeState:
 runtime_state = RuntimeState()
 
 
+MAX_HISTORY_MESSAGES = 12
+MAX_HISTORY_MESSAGE_CHARS = 1200
+MAX_HISTORY_CONTEXT_CHARS = 3000
+
+
+def sanitize_history_messages(
+    raw_history: list[dict] | None,
+    *,
+    current_question: str | None = None,
+) -> list[dict[str, str]]:
+    """
+    Chuẩn hóa lịch sử hội thoại theo đúng hợp đồng Agent b6fad0a:
+    - Chỉ cho phép role 'user' và 'assistant' (từ chối system/developer/tool).
+    - Giữ đúng thứ tự thời gian, tối đa 12 messages, 1.200 ký tự/message, 3.000 ký tự tổng context.
+    - Không đưa câu hỏi hiện tại vào history hai lần.
+    """
+    if not raw_history:
+        return []
+    cleaned: list[dict[str, str]] = []
+    for item in raw_history:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or "").strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        cleaned.append({"role": role, "content": content[:MAX_HISTORY_MESSAGE_CHARS]})
+
+    # Loại bỏ trường hợp câu hỏi hiện tại đã lỡ nằm ở cuối lịch sử
+    cur_norm = (current_question or "").strip()
+    if cur_norm and cleaned and cleaned[-1]["role"] == "user" and cleaned[-1]["content"].strip() == cur_norm:
+        cleaned.pop()
+
+    # Cắt từ cuối lên để giữ các lượt gần nhất trong giới hạn 12 messages & 3.000 ký tự
+    bounded_rev: list[dict[str, str]] = []
+    total_chars = 0
+    for msg in reversed(cleaned[-MAX_HISTORY_MESSAGES:]):
+        msg_len = len(msg["content"])
+        if total_chars + msg_len > MAX_HISTORY_CONTEXT_CHARS:
+            remaining = MAX_HISTORY_CONTEXT_CHARS - total_chars
+            if remaining >= 40:
+                bounded_rev.append({"role": msg["role"], "content": msg["content"][:remaining]})
+            break
+        bounded_rev.append(msg)
+        total_chars += msg_len
+    bounded_rev.reverse()
+    return bounded_rev
+
+
+def load_server_conversation_history(
+    db: Session,
+    *,
+    conversation_id: str | None,
+    current_user: UserORM | None,
+    current_question: str | None = None,
+) -> list[dict[str, str]]:
+    """
+    Lấy lịch sử hội thoại ĐÁNG TIN CẬY từ Database theo đúng (user_id, conversation_id):
+    - Không bao giờ tin tưởng history client gửi lên.
+    - Không bao giờ đọc chéo lịch sử giữa các tài khoản hoặc lịch sử của Guest chưa xác thực.
+    - Sắp xếp tăng dần theo thời gian (created_at ASC).
+    """
+    if not conversation_id or not conversation_id.strip() or current_user is None:
+        return []
+    rows = (
+        db.execute(
+            select(QueryHistoryORM)
+            .where(
+                QueryHistoryORM.conversation_id == conversation_id.strip(),
+                QueryHistoryORM.user_id == current_user.id,
+            )
+            .order_by(QueryHistoryORM.created_at.asc())
+        )
+        .scalars()
+        .all()
+    )
+    turns: list[dict[str, str]] = []
+    for row in rows:
+        if row.question and row.question.strip():
+            turns.append({"role": "user", "content": row.question.strip()})
+        if row.answer and row.answer.strip():
+            turns.append({"role": "assistant", "content": row.answer.strip()})
+    return sanitize_history_messages(turns, current_question=current_question)
+
+
 def _map_team_status_to_internal(status_val: str | None) -> str:
     up = str(status_val or "").upper()
     if up == "VALID":

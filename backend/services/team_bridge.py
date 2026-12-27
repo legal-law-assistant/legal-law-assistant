@@ -361,16 +361,17 @@ def _map_qdrant_hit(hit: dict[str, Any], index: int, fallback_domain: str | None
 
 
 def _get_cached_agent() -> Any:
-    """Khởi tạo và cache singleton LangGraph LegalAssistantAgent."""
+    """Khởi tạo và cache singleton LangGraph LegalAssistantAgent (tương thích cả Agent cũ và Agent b6fad0a)."""
     if "agent" in _CACHE:
         return _CACHE["agent"]
     from agent.runner import LegalAssistantAgent  # type: ignore
 
     agent = LegalAssistantAgent(
-        retriever=lambda q, top_k=5, filters=None: retrieve_unified_real_evidence(
+        retriever=lambda q, top_k=5, filters=None, as_of_date=None: retrieve_unified_real_evidence(
             q,
             top_k=top_k,
             filters=filters,
+            as_of_date=as_of_date,
         )
     )
     _CACHE["agent"] = agent
@@ -383,29 +384,9 @@ _FTS_CACHE_TTL_SEC = 300.0
 _CORPUS_VERSION = os.getenv("LEGAL_CORPUS_VERSION", "v1")
 _CURRENT_AS_OF_DATE: ContextVar[str | None] = ContextVar("_CURRENT_AS_OF_DATE", default=None)
 
-# Bảng tra cứu ngày hiệu lực thực tế cho các bộ luật/nghị định cốt lõi khi metadata chunk chỉ có ngày ban hành
-_KNOWN_EFFECTIVE_DATES: dict[str, tuple[str, str | None]] = {
-    # so_hieu_lower: (effective_date, expiry_date)
-    "91/2015/qh13": ("2017-01-01", None),
-    "45/2019/qh14": ("2021-01-01", None),
-    "43/2019/qh14": ("2020-07-01", None),
-    "36/2024/qh15": ("2025-01-01", None),
-    "168/2024/nđ-cp": ("2025-01-01", None),
-    "100/2019/nđ-cp": ("2020-01-01", "2024-12-31"),
-    "123/2021/nđ-cp": ("2022-01-01", "2024-12-31"),
-    "135/2020/nđ-cp": ("2021-01-01", None),
-    "145/2020/nđ-cp": ("2021-02-01", None),
-    "12/2022/nđ-cp": ("2022-01-17", None),
-    "04/2021/nđ-cp": ("2021-03-10", None),
-    "127/2021/nđ-cp": ("2022-01-01", None),
-    "52/2014/qh13": ("2015-01-01", None),
-    "15/2023/qh15": ("2024-01-01", None),
-    "23/2008/qh12": ("2009-07-01", "2024-12-31"),
-}
-
 
 def parse_legal_date(raw: Any) -> date | None:
-    """Phân tích ngày theo YYYY-MM-DD, DD/MM/YYYY hoặc DD-MM-YYYY."""
+    """Phân tích ngày theo YYYY-MM-DD, DD/MM/YYYY hoặc DD-MM-YYYY (không suy đoán ngày thiếu)."""
     if raw is None:
         return None
     if isinstance(raw, datetime):
@@ -420,12 +401,6 @@ def parse_legal_date(raw: Any) -> date | None:
             return datetime.strptime(s[:10], fmt).date()
         except ValueError:
             continue
-    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
-    if m:
-        try:
-            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        except ValueError:
-            return None
     return None
 
 
@@ -440,58 +415,95 @@ def validate_as_of_date(as_of_date: str | None) -> date | None:
         raise ValueError("Ngày hiệu lực không hợp lệ. Vui lòng dùng định dạng YYYY-MM-DD.") from exc
 
 
+def _collect_meta_layers(item: dict[str, Any]) -> list[dict[str, Any]]:
+    layers = [item]
+    for key in ("metadata", "payload"):
+        sub = item.get(key)
+        if isinstance(sub, dict):
+            layers.append(sub)
+            for k2 in ("metadata", "payload"):
+                sub2 = sub.get(k2)
+                if isinstance(sub2, dict) and sub2 not in layers:
+                    layers.append(sub2)
+    return layers
+
+
+def _pick_first_meta(layers: list[dict[str, Any]], keys: tuple[str, ...]) -> Any:
+    for layer in layers:
+        for k in keys:
+            val = layer.get(k)
+            if val is not None and str(val).strip() != "":
+                return val
+    return None
+
+
 def resolve_item_dates(item: dict[str, Any]) -> tuple[date | None, date | None, date | None]:
     """
-    Phân biệt rõ (issue_date, effective_date, expiry_date) cho một văn bản/chunk.
-    Ưu tiên trường hiệu lực tường minh; không đồng nhất mù quáng ngày ban hành với ngày hiệu lực.
+    Trích xuất (issue_date, effective_date, expiry_date) CHỈ từ metadata thực tế của văn bản/chunk.
+    - TUYỆT ĐỐI KHÔNG lấy `ngay_ban_hanh` thay cho `ngay_hieu_luc`.
+    - TUYỆT ĐỐI KHÔNG dùng bảng hardcode hay suy đoán ngày còn thiếu.
     """
-    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
-    issue_d = parse_legal_date(
-        item.get("issue_date")
-        or item.get("ngay_ban_hanh")
-        or meta.get("issue_date")
-        or meta.get("ngay_ban_hanh")
-    )
+    layers = _collect_meta_layers(item)
+    issue_d = parse_legal_date(_pick_first_meta(layers, ("issue_date", "ngay_ban_hanh", "issued_date")))
     eff_d = parse_legal_date(
-        item.get("effective_date")
-        or item.get("ngay_hieu_luc")
-        or meta.get("effective_date")
-        or meta.get("ngay_hieu_luc")
+        _pick_first_meta(layers, ("effective_date", "ngay_hieu_luc", "valid_from", "version_effective_date"))
     )
     exp_d = parse_legal_date(
-        item.get("expiry_date")
-        or item.get("ngay_het_hieu_luc")
-        or meta.get("expiry_date")
-        or meta.get("ngay_het_hieu_luc")
+        _pick_first_meta(layers, ("expiry_date", "ngay_het_hieu_luc", "valid_to", "expiration_date"))
     )
-    so_hieu = str(item.get("document_number") or item.get("so_hieu") or item.get("doc_code") or "").strip().lower()
-    if so_hieu in _KNOWN_EFFECTIVE_DATES:
-        k_eff, k_exp = _KNOWN_EFFECTIVE_DATES[so_hieu]
-        if eff_d is None:
-            eff_d = parse_legal_date(k_eff)
-        if exp_d is None and k_exp:
-            exp_d = parse_legal_date(k_exp)
-    # Trích năm từ số hiệu (vd: 168/2024/NĐ-CP) để phát hiện văn bản chắc chắn chưa ban hành trước ngày hỏi
-    if issue_d is None and eff_d is None and so_hieu:
-        ym = re.search(r"/((?:19|20)\d{2})/", so_hieu)
-        if ym:
-            issue_d = date(int(ym.group(1)), 1, 1)
     return issue_d, eff_d, exp_d
 
 
 def is_item_effective_on(item: dict[str, Any], as_of: date) -> bool:
-    """Kiểm tra văn bản/chunk có đang có hiệu lực tại ngày `as_of` hay không."""
+    """
+    Kiểm tra bảo thủ (fail-closed) xem văn bản/chunk có bằng chứng hiệu lực tại ngày `as_of` hay không:
+    - Bắt buộc có `ngay_hieu_luc` / `effective_date` tường minh (KHÔNG thay bằng ngày ban hành).
+    - Nếu là văn bản hợp nhất (`la_vbhn` / VBHN), bắt buộc có `version_date` / `ngay_hop_nhat` <= `as_of`.
+    - Nếu trạng thái ghi hết hiệu lực/bãi bỏ mà thiếu `ngay_het_hieu_luc` -> fail-closed (False).
+    - Năm số hiệu văn bản lớn hơn năm `as_of` -> False.
+    """
+    layers = _collect_meta_layers(item)
     issue_d, eff_d, exp_d = resolve_item_dates(item)
-    if eff_d is not None:
-        if as_of < eff_d:
-            return False
-        if exp_d is not None and as_of > exp_d:
-            return False
-        return True
-    if issue_d is not None and as_of < issue_d:
+
+    # 1. Fail-closed khi thiếu ngày hiệu lực tường minh
+    if eff_d is None:
+        return False
+    if as_of < eff_d:
         return False
     if exp_d is not None and as_of > exp_d:
         return False
+    if issue_d is not None and as_of < issue_d:
+        return False
+
+    # 2. Kiểm tra phiên bản / ngày hợp nhất (version_date / ngay_hop_nhat)
+    ver_d = parse_legal_date(
+        _pick_first_meta(layers, ("version_date", "ngay_hop_nhat", "consolidation_date", "consolidated_on"))
+    )
+    is_vbhn = str(_pick_first_meta(layers, ("la_vbhn", "is_consolidated")) or "").lower() in {"true", "1"}
+    if not is_vbhn:
+        doc_hint = " ".join(
+            str(_pick_first_meta(layers, (k,)) or "").lower()
+            for k in ("source_file", "file_goc", "document_name", "document_number", "so_hieu")
+        )
+        is_vbhn = "vbhn" in doc_hint or "văn bản hợp nhất" in doc_hint
+    if is_vbhn and ver_d is None:
+        return False
+    if ver_d is not None and as_of < ver_d:
+        return False
+
+    # 3. Kiểm tra tình trạng hiệu lực bất định (hết hiệu lực một phần / bãi bỏ không rõ ngày kết thúc)
+    status_str = str(_pick_first_meta(layers, ("tinh_trang_hieu_luc", "legal_status", "status")) or "").lower()
+    if "hết hiệu lực một phần" in status_str or "superseded in part" in status_str:
+        return False
+    if exp_d is None and any(tok in status_str for tok in ("hết hiệu lực", "bãi bỏ", "ngừng sử dụng", "expired", "repealed")):
+        return False
+
+    # 4. Năm trong số hiệu văn bản (vd 168/2024/NĐ-CP) không thể lớn hơn năm as_of
+    so_hieu = str(_pick_first_meta(layers, ("document_number", "so_hieu")) or "")
+    ym = re.search(r"/((?:19|20)\d{2})/", so_hieu)
+    if ym and int(ym.group(1)) > as_of.year:
+        return False
+
     return True
 
 
@@ -1243,22 +1255,33 @@ def run_team_ask(
     question: str,
     conversation_id: str | None = None,
     as_of_date: str | None = None,
+    history: list[dict[str, str]] | None = None,
+    request_id: str | None = None,
+    agent_override: Any = None,
 ) -> dict[str, Any]:
     """
     Thực thi truy vấn theo hợp đồng API `POST /api/v1/ask` (`AskResponse`) dùng 100% dữ liệu thật:
-    1. Kiểm tra định dạng `as_of_date` (YYYY-MM-DD) và truyền xuống toàn bộ luồng truy xuất qua ContextVar.
-    2. Nếu LangGraph Agent của Ánh (`agent.runner.LegalAssistantAgent`) đã cài đặt, gọi singleton kèm retriever dữ liệu thật.
-    3. Nếu chưa cài gói `langgraph` hoặc Agent lỗi, tự thực thi truy xuất dữ liệu thật (Hiền + Ánh) có lọc hiệu lực ngày và đối chiếu qua `CitationValidator`.
+    1. Kiểm tra định dạng `as_of_date` (YYYY-MM-DD) và chuẩn hóa `history` (server-side, chỉ user/assistant).
+    2. Tự phát hiện năng lực Agent (tương thích cả Agent cũ và Agent `b6fad0a` có `as_of_date` & `history`):
+       - Nếu Agent hỗ trợ `as_of_date`/`history` -> truyền trực tiếp sang `agent.ask_backend(...)`.
+       - Nếu Agent cũ chưa hỗ trợ `as_of_date` mà người dùng yêu cầu ngày cụ thể -> giữ đường lọc fail-closed an toàn,
+         không trả quy định hiện hành thay cho ngày lịch sử khi thiếu metadata hiệu lực.
+    3. Bảo toàn `request_id`, `conversation_id`, citation metadata, `retry_count` thực tế và Citation Validator.
     """
+    import inspect as _inspect
+
     parsed_as_of = validate_as_of_date(as_of_date)
     normalized_as_of = parsed_as_of.isoformat() if parsed_as_of else None
-    request_id = str(uuid4())
-    eff_conversation_id = conversation_id or f"CONV-{uuid4().hex[:10].upper()}"
+    eff_request_id = (request_id or "").strip() or str(uuid4())
+    eff_conversation_id = (conversation_id or "").strip() or f"CONV-{uuid4().hex[:10].upper()}"
+    safe_history = [
+        {"role": str(m["role"]).lower(), "content": str(m["content"]).strip()[:1200]}
+        for m in (history or [])
+        if isinstance(m, dict)
+        and str(m.get("role") or "").lower() in {"user", "assistant"}
+        and str(m.get("content") or "").strip()
+    ][-12:]
     limitations: list[str] = []
-    if conversation_id:
-        limitations.append(
-            "Agent hiện tại xử lý truy vấn độc lập theo từng câu hỏi; nếu hỏi nối tiếp, vui lòng nêu rõ ngữ cảnh pháp lý."
-        )
 
     has_llm_key = bool((os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
     has_cloud_store = bool((os.getenv("SUPABASE_DB_URL") or os.getenv("QDRANT_URL") or "").strip())
@@ -1269,44 +1292,90 @@ def run_team_ask(
     token = _CURRENT_AS_OF_DATE.set(normalized_as_of)
     try:
         try:
-            agent = _get_cached_agent()
-            agent_resp = agent.ask_backend(
-                question=question,
-                conversation_id=eff_conversation_id,
-                request_id=request_id,
-            )
-            if isinstance(agent_resp, dict):
-                agent_resp.setdefault("conversation_id", eff_conversation_id)
-                agent_resp.setdefault("as_of_date", normalized_as_of)
-                agent_resp.setdefault("app_mode", runtime_app_mode)
-                agent_resp.setdefault("is_mock", not has_llm_key)
-                agent_resp.setdefault("self_correction_attempts", int(agent_resp.get("retry_count") or 0))
-                existing_lim = list(agent_resp.get("limitations") or [])
-                for lim in limitations:
-                    if lim not in existing_lim:
-                        existing_lim.append(lim)
-                agent_resp["limitations"] = existing_lim
-                return agent_resp
+            agent = agent_override if agent_override is not None else _get_cached_agent()
+            sig_params = _inspect.signature(agent.ask_backend).parameters
+            supports_as_of = "as_of_date" in sig_params
+            supports_history = "history" in sig_params
+
+            if not supports_history and safe_history:
+                limitations.append(
+                    "Phiên bản Agent hiện cài đặt chưa hỗ trợ ngữ cảnh nhiều lượt; câu hỏi đang được xử lý độc lập."
+                )
+
+            # Nếu Agent cũ chưa hỗ trợ as_of_date và người dùng hỏi ngày cụ thể, chỉ gọi Agent khi có chứng cứ đã xác minh thời điểm
+            can_invoke_agent = True
+            if normalized_as_of and not supports_as_of:
+                dated_hits = retrieve_unified_real_evidence(question, top_k=4, as_of_date=normalized_as_of)
+                if not dated_hits:
+                    can_invoke_agent = False
+                    limitations.append(
+                        f"Không có văn bản mang metadata ngày hiệu lực đầy đủ để xác minh quy định tại ngày {normalized_as_of}."
+                    )
+
+            if can_invoke_agent:
+                call_kwargs: dict[str, Any] = {
+                    "question": question,
+                    "conversation_id": eff_conversation_id,
+                    "request_id": eff_request_id,
+                }
+                if supports_as_of:
+                    call_kwargs["as_of_date"] = normalized_as_of
+                if supports_history:
+                    call_kwargs["history"] = safe_history
+
+                agent_resp = agent.ask_backend(**call_kwargs)
+                if isinstance(agent_resp, dict):
+                    actual_retry = int(
+                        agent_resp.get("retry_count")
+                        or agent_resp.get("self_correction_attempts")
+                        or 0
+                    )
+                    agent_resp["request_id"] = agent_resp.get("request_id") or eff_request_id
+                    agent_resp.setdefault("conversation_id", eff_conversation_id)
+                    agent_resp.setdefault("as_of_date", normalized_as_of)
+                    agent_resp.setdefault("app_mode", runtime_app_mode)
+                    agent_resp.setdefault("is_mock", not has_llm_key)
+                    agent_resp["retry_count"] = actual_retry
+                    agent_resp["self_correction_attempts"] = actual_retry
+                    agent_resp.setdefault("history_used", bool(supports_history and safe_history))
+                    existing_lim = list(agent_resp.get("limitations") or [])
+                    for lim in limitations:
+                        if lim not in existing_lim:
+                            existing_lim.append(lim)
+                    agent_resp["limitations"] = existing_lim
+                    return agent_resp
         except Exception as exc:
             logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
             limitations.append(f"LangGraph Agent không khả dụng cục bộ ({type(exc).__name__}); đang đối chiếu trực tiếp nguồn văn bản thật.")
 
         hits = retrieve_unified_real_evidence(question, top_k=4, as_of_date=normalized_as_of)
         if not hits:
-            date_note = f" có hiệu lực tại ngày {normalized_as_of}" if normalized_as_of else ""
-            return {
-                "answer": (
-                    f"Không tìm thấy quy định pháp luật{date_note} khớp trực tiếp trong kho văn bản thật "
+            if normalized_as_of:
+                limitations.append(
+                    f"Thiếu bằng chứng metadata ngày hiệu lực (ngay_hieu_luc / phiên bản lịch sử) cho ngày {normalized_as_of}. "
+                    "Hệ thống không trả quy định hiện hành thay cho ngày lịch sử đã chọn."
+                )
+                answer_msg = (
+                    f"Chưa đủ căn cứ thời điểm hiệu lực để xác minh quy định áp dụng tại ngày {normalized_as_of}. "
+                    "Các văn bản hiện có trong cơ sở dữ liệu thiếu metadata ngày hiệu lực tương ứng hoặc không còn/chưa có hiệu lực tại thời điểm này."
+                )
+            else:
+                answer_msg = (
+                    "Không tìm thấy quy định pháp luật khớp trực tiếp trong kho văn bản thật "
                     "cho câu hỏi này. Hệ thống không tự suy diễn."
-                ),
+                )
+            return {
+                "answer": answer_msg,
                 "citations": [],
                 "citation_status": "NOT_VALIDATED",
-                "request_id": request_id,
+                "request_id": eff_request_id,
                 "conversation_id": eff_conversation_id,
                 "as_of_date": normalized_as_of,
                 "app_mode": "degraded" if has_llm_key else runtime_app_mode,
                 "is_mock": False,
+                "retry_count": 0,
                 "self_correction_attempts": 0,
+                "history_used": False,
                 "limitations": limitations,
             }
 
@@ -1371,12 +1440,14 @@ def run_team_ask(
             "answer": answer,
             "citations": citations,
             "citation_status": overall_status,
-            "request_id": request_id,
+            "request_id": eff_request_id,
             "conversation_id": eff_conversation_id,
             "as_of_date": normalized_as_of,
             "app_mode": "degraded" if runtime_app_mode == "live" else runtime_app_mode,
             "is_mock": False,
+            "retry_count": 0,
             "self_correction_attempts": 0,
+            "history_used": False,
             "limitations": limitations,
         }
     finally:
