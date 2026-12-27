@@ -236,21 +236,23 @@ def _matches_as_of_date(
     expiry_date_str: str | None,
     legal_status: str | None,
 ) -> bool:
-    """Kiểm tra văn bản có hiệu lực tại thời điểm `as_of` hay không dựa trên dữ liệu đã lưu."""
+    """Kiểm tra văn bản có hiệu lực tại thời điểm `as_of` theo nguyên tắc fail-closed (thiếu ngày hiệu lực -> False)."""
     eff_norm = normalize_date_str(effective_date_str)
     exp_norm = normalize_date_str(expiry_date_str)
-    if eff_norm:
-        eff_dt = date.fromisoformat(eff_norm)
-        if as_of < eff_dt:
-            return False
+    if not eff_norm:
+        return False
+    eff_dt = date.fromisoformat(eff_norm)
+    if as_of < eff_dt:
+        return False
     if exp_norm:
         exp_dt = date.fromisoformat(exp_norm)
         if as_of > exp_dt:
             return False
-    # Nếu không có ngày hết hiệu lực nhưng trạng thái ghi nhận "Ngừng sử dụng" thì bỏ qua
-    if not eff_norm and not exp_norm and legal_status:
+    if legal_status:
         low = legal_status.lower()
-        if "ngừng sử dụng" in low:
+        if "hết hiệu lực một phần" in low:
+            return False
+        if not exp_norm and any(tok in low for tok in ("hết hiệu lực", "bãi bỏ", "ngừng sử dụng")):
             return False
     return True
 

@@ -34,7 +34,7 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
           </mesh>
           <mesh position={[0, 0.62, 0]}>
             <torusGeometry args={[0.16, 0.04, 8, 16, Math.PI]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.8} roughness={0.25} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.8} roughness={0.25} />
           </mesh>
         </group>
       );
@@ -60,7 +60,7 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
           </mesh>
           <mesh position={[0.14, 0.36, 0.08]} castShadow>
             <torusGeometry args={[0.22, 0.06, 10, 24]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.7} roughness={0.25} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.7} roughness={0.25} />
           </mesh>
         </group>
       );
@@ -69,11 +69,11 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
         <group rotation={[0, 0, 0.22]}>
           <mesh position={[0, 0.38, 0]} castShadow>
             <cylinderGeometry args={[0.16, 0.16, 0.72, 16]} />
-            <meshStandardMaterial color="#F3E5AB" roughness={0.4} />
+            <meshStandardMaterial color="#F4DDA8" roughness={0.4} />
           </mesh>
           <mesh position={[0, 0.38, 0]}>
             <torusGeometry args={[0.18, 0.04, 8, 20]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.8} roughness={0.2} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.8} roughness={0.2} />
           </mesh>
         </group>
       );
@@ -107,7 +107,7 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
           </mesh>
           <mesh position={[0.22, 0.44, 0.1]} rotation={[0, 0, -0.45]} castShadow>
             <cylinderGeometry args={[0.04, 0.015, 0.65, 10]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.8} roughness={0.2} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.8} roughness={0.2} />
           </mesh>
         </group>
       );
@@ -129,7 +129,7 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
         <group>
           <mesh position={[0, 0.2, 0]} castShadow>
             <cylinderGeometry args={[0.28, 0.32, 0.12, 18]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.75} roughness={0.3} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.75} roughness={0.3} />
           </mesh>
           <mesh position={[0, 0.46, 0]} castShadow>
             <cylinderGeometry args={[0.11, 0.14, 0.44, 14]} />
@@ -142,7 +142,7 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
         <group rotation={[0, 0, -0.35]}>
           <mesh position={[0, 0.45, 0]} rotation={[0, 0, Math.PI / 2]} castShadow>
             <cylinderGeometry args={[0.13, 0.13, 0.54, 14]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.75} roughness={0.25} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.75} roughness={0.25} />
           </mesh>
           <mesh position={[0, 0.16, 0]} castShadow>
             <cylinderGeometry args={[0.045, 0.055, 0.58, 10]} />
@@ -155,11 +155,11 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
         <group>
           <mesh position={[0, 0.38, 0]} castShadow>
             <boxGeometry args={[0.52, 0.62, 0.16]} />
-            <meshStandardMaterial color="#1E3A8A" roughness={0.35} />
+            <meshStandardMaterial color="#4C1D95" roughness={0.35} />
           </mesh>
           <mesh position={[0, 0.54, 0.09]}>
             <boxGeometry args={[0.38, 0.15, 0.03]} />
-            <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={0.9} />
+            <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={0.9} />
           </mesh>
         </group>
       );
@@ -205,13 +205,13 @@ function ZoneLabel({
         }}
         className={`px-3 py-1.5 rounded-full border backdrop-blur-md transition whitespace-nowrap flex items-center gap-2 ${
           active
-            ? 'bg-[#0A1D42]/95 border-[#22D3EE] text-white shadow-cyanGlow'
-            : 'bg-[#06122B]/85 border-blue-400/40 text-slate-100 hover:border-[#22D3EE]'
+            ? 'bg-[#160E33]/95 border-[#35D9F2] text-white shadow-cyanGlow'
+            : 'bg-[#100C2A]/85 border-blue-400/40 text-slate-100 hover:border-[#35D9F2]'
         }`}
       >
         <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: color }} />
         <span className="text-left leading-tight">
-          <span className="block text-[9px] font-bold tracking-wider text-[#22D3EE]">{code}</span>
+          <span className="block text-[9px] font-bold tracking-wider text-[#35D9F2]">{code}</span>
           <span className="block text-[11px] font-bold">{title}</span>
         </span>
       </button>
@@ -307,22 +307,22 @@ export function Zones3D({
       >
         <mesh position={[0, 0.14, 0]} receiveShadow>
           <cylinderGeometry args={[6.1, 6.4, 0.28, 36]} />
-          <meshStandardMaterial color="#0A1D42" roughness={0.45} metalness={0.3} />
+          <meshStandardMaterial color="#160E33" roughness={0.45} metalness={0.3} />
         </mesh>
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.3, 0]}>
           <ringGeometry args={[4.4, 4.9, 48]} />
-          <meshBasicMaterial color="#2563EB" transparent opacity={0.45} />
+          <meshBasicMaterial color="#8B5CF6" transparent opacity={0.45} />
         </mesh>
 
         {/* Central Discovery Monument */}
         <mesh position={[0, 0.95, 0]} castShadow>
           <cylinderGeometry args={[0.9, 1.2, 1.5, 16]} />
-          <meshStandardMaterial color="#0F2544" metalness={0.4} roughness={0.35} />
+          <meshStandardMaterial color="#21123F" metalness={0.4} roughness={0.35} />
         </mesh>
         <Float speed={2.2} floatIntensity={0.35}>
           <mesh position={[0, 2.35, 0]}>
             <icosahedronGeometry args={[0.62, 0]} />
-            <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={0.85} wireframe />
+            <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={0.85} wireframe />
           </mesh>
         </Float>
 
@@ -337,7 +337,7 @@ export function Zones3D({
                   [0, 0.75, 0],
                   [local[0], 0.55, local[2]],
                 ]}
-                color={isSelected ? '#22D3EE' : '#2563EB'}
+                color={isSelected ? '#35D9F2' : '#8B5CF6'}
                 lineWidth={isSelected ? 1.8 : 0.9}
                 transparent
                 opacity={isSelected ? 0.85 : 0.3}
@@ -361,7 +361,7 @@ export function Zones3D({
                 <mesh position={[0, 0.42, 0]} castShadow receiveShadow>
                   <cylinderGeometry args={[0.56, 0.68, 0.56, 16]} />
                   <meshStandardMaterial
-                    color={isSelected ? '#1D4ED8' : '#0F2544'}
+                    color={isSelected ? '#6366F1' : '#21123F'}
                     emissive={isSelected || isHovered ? domain.color : '#000000'}
                     emissiveIntensity={isSelected ? 0.55 : isHovered ? 0.3 : 0}
                     roughness={0.35}
@@ -374,7 +374,7 @@ export function Zones3D({
                 {isSelected && (
                   <mesh position={[0, 1.5, 0]}>
                     <cylinderGeometry args={[0.04, 0.48, 1.6, 16, 1, true]} />
-                    <meshBasicMaterial color="#22D3EE" transparent opacity={0.18} side={THREE.DoubleSide} />
+                    <meshBasicMaterial color="#35D9F2" transparent opacity={0.18} side={THREE.DoubleSide} />
                   </mesh>
                 )}
                 <group position={[0, 0.72, 0]} scale={isSelected || isHovered ? 1.12 : 1}>
@@ -382,7 +382,7 @@ export function Zones3D({
                 </group>
                 {(isSelected || isHovered) && (
                   <Html position={[0, 1.85, 0]} center distanceFactor={24}>
-                    <div className="px-2.5 py-1 rounded-lg bg-[#06122B]/95 border border-[#22D3EE]/70 text-[10px] font-bold text-white whitespace-nowrap shadow-cyanGlow">
+                    <div className="px-2.5 py-1 rounded-lg bg-[#100C2A]/95 border border-[#35D9F2]/70 text-[10px] font-bold text-white whitespace-nowrap shadow-cyanGlow">
                       {domain.name}
                     </div>
                   </Html>
@@ -402,7 +402,7 @@ export function Zones3D({
         >
           <mesh castShadow>
             <boxGeometry args={[2.9, 1.5, 0.14]} />
-            <meshStandardMaterial color="#06122B" emissive="#2563EB" emissiveIntensity={0.45} />
+            <meshStandardMaterial color="#100C2A" emissive="#8B5CF6" emissiveIntensity={0.45} />
           </mesh>
           <Html position={[0, 0, 0.12]} center distanceFactor={26}>
             <button
@@ -411,7 +411,7 @@ export function Zones3D({
                 e.stopPropagation();
                 onOpenVideo('video-01');
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#050E22]/90 border border-[#22D3EE]/60 text-[10px] font-bold text-[#22D3EE] hover:bg-[#2563EB]/40 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-lg bg-[#080B1E]/90 border border-[#35D9F2]/60 text-[10px] font-bold text-[#35D9F2] hover:bg-[#8B5CF6]/40 whitespace-nowrap"
             >
               ▶ VIDEO 01 · Giới thiệu
             </button>
@@ -447,7 +447,7 @@ export function Zones3D({
       >
         <mesh position={[0, 0.16, 0]} receiveShadow>
           <boxGeometry args={[9.2, 0.32, 7.6]} />
-          <meshStandardMaterial color="#0A1D42" roughness={0.4} metalness={0.35} />
+          <meshStandardMaterial color="#160E33" roughness={0.4} metalness={0.35} />
         </mesh>
 
         {/* Glass Library Roof & Twin Bookshelf Towers */}
@@ -455,12 +455,12 @@ export function Zones3D({
           <group key={idx} position={[x, 1.8, -0.5]}>
             <mesh castShadow>
               <boxGeometry args={[1.6, 3.0, 3.8]} />
-              <meshStandardMaterial color="#0F2544" roughness={0.3} metalness={0.4} />
+              <meshStandardMaterial color="#21123F" roughness={0.3} metalness={0.4} />
             </mesh>
             {[0.6, 1.4, 2.2].map((y, row) => (
               <mesh key={row} position={[0, y - 1.4, 1.95]}>
                 <boxGeometry args={[1.3, 0.22, 0.08]} />
-                <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={0.85} />
+                <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={0.85} />
               </mesh>
             ))}
           </group>
@@ -470,7 +470,7 @@ export function Zones3D({
         <mesh ref={ragCubeRef} position={[0, 3.15, 0.2]} castShadow>
           <boxGeometry args={[1.45, 1.45, 1.45]} />
           <meshStandardMaterial
-            color="#22D3EE"
+            color="#35D9F2"
             emissive="#0891B2"
             emissiveIntensity={0.9}
             transparent
@@ -484,7 +484,7 @@ export function Zones3D({
           <Float key={i} speed={2 + i * 0.4} floatIntensity={0.35}>
             <mesh position={[x, 1.55 + (i % 2) * 0.35, 1.8]} rotation={[0.1, (i - 1) * 0.2, 0]}>
               <boxGeometry args={[0.75, 1.0, 0.08]} />
-              <meshStandardMaterial color="#F8FAFC" emissive="#3B82F6" emissiveIntensity={0.28} />
+              <meshStandardMaterial color="#F8FAFC" emissive="#A78BFA" emissiveIntensity={0.28} />
             </mesh>
           </Float>
         ))}
@@ -499,7 +499,7 @@ export function Zones3D({
         >
           <mesh>
             <boxGeometry args={[3.4, 1.8, 0.16]} />
-            <meshStandardMaterial color="#06122B" emissive="#0EA5E9" emissiveIntensity={0.5} />
+            <meshStandardMaterial color="#100C2A" emissive="#0EA5E9" emissiveIntensity={0.5} />
           </mesh>
           <Html position={[0, 0, 0.14]} center distanceFactor={26}>
             <button
@@ -508,7 +508,7 @@ export function Zones3D({
                 e.stopPropagation();
                 onOpenVideo('video-02');
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#050E22]/90 border border-[#22D3EE]/70 text-[10px] font-bold text-[#22D3EE] hover:bg-cyan-500/25 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-lg bg-[#080B1E]/90 border border-[#35D9F2]/70 text-[10px] font-bold text-[#35D9F2] hover:bg-cyan-500/25 whitespace-nowrap"
             >
               ▶ VIDEO 02 · RAG Retrieval
             </button>
@@ -517,7 +517,7 @@ export function Zones3D({
 
         {activeZone === 'rag' && (
           <Html position={[0, 3.85, 2.3]} center distanceFactor={28}>
-            <div className="px-3 py-1.5 rounded-xl bg-[#050E22]/95 border border-[#22D3EE]/60 text-[10px] font-semibold text-cyan-100 whitespace-nowrap shadow-cyanGlow">
+            <div className="px-3 py-1.5 rounded-xl bg-[#080B1E]/95 border border-[#35D9F2]/60 text-[10px] font-semibold text-cyan-100 whitespace-nowrap shadow-cyanGlow">
               Question → Query → Embedding → Qdrant Search → Legal Chunks
             </div>
           </Html>
@@ -552,21 +552,21 @@ export function Zones3D({
       >
         <mesh position={[0, 0.16, 0]} receiveShadow>
           <cylinderGeometry args={[5.4, 5.8, 0.32, 32]} />
-          <meshStandardMaterial color="#0A1D42" roughness={0.4} metalness={0.4} />
+          <meshStandardMaterial color="#160E33" roughness={0.4} metalness={0.4} />
         </mesh>
 
         {/* Central Neural Core */}
         <mesh ref={agentCoreRef} position={[0, 2.6, 0]}>
           <octahedronGeometry args={[1.05, 0]} />
-          <meshStandardMaterial color="#38BDF8" emissive="#22D3EE" emissiveIntensity={1.15} roughness={0.15} />
+          <meshStandardMaterial color="#38BDF8" emissive="#35D9F2" emissiveIntensity={1.15} roughness={0.15} />
         </mesh>
         <mesh ref={agentRing1Ref} position={[0, 2.6, 0]} rotation={[Math.PI / 3, 0, 0]}>
           <torusGeometry args={[1.85, 0.06, 12, 42]} />
-          <meshStandardMaterial color="#22D3EE" emissive="#22D3EE" emissiveIntensity={0.85} />
+          <meshStandardMaterial color="#35D9F2" emissive="#35D9F2" emissiveIntensity={0.85} />
         </mesh>
         <mesh ref={agentRing2Ref} position={[0, 2.6, 0]} rotation={[-Math.PI / 3, Math.PI / 4, 0]}>
           <torusGeometry args={[2.25, 0.05, 12, 42]} />
-          <meshStandardMaterial color="#D4AF37" emissive="#D4AF37" emissiveIntensity={0.65} />
+          <meshStandardMaterial color="#D6B36A" emissive="#D6B36A" emissiveIntensity={0.65} />
         </mesh>
 
         {/* 4 Connected Analysis Branch Nodes */}
@@ -595,7 +595,7 @@ export function Zones3D({
               </mesh>
               <mesh position={[bx, 0.72, bz]} castShadow>
                 <cylinderGeometry args={[0.38, 0.48, 1.1, 12]} />
-                <meshStandardMaterial color="#0F2544" metalness={0.4} />
+                <meshStandardMaterial color="#21123F" metalness={0.4} />
               </mesh>
               <mesh
                 position={[bx, 1.55, bz]}
@@ -614,7 +614,7 @@ export function Zones3D({
               </mesh>
               {(activeZone === 'agent' || isNodeHovered) && (
                 <Html position={[bx, 2.35, bz]} center distanceFactor={25}>
-                  <div className="px-2 py-1 rounded-lg bg-[#06122B]/95 border border-cyan-400/50 text-[10px] font-bold text-white whitespace-nowrap shadow-cyanGlow">
+                  <div className="px-2 py-1 rounded-lg bg-[#100C2A]/95 border border-cyan-400/50 text-[10px] font-bold text-white whitespace-nowrap shadow-cyanGlow">
                     {idx + 1}. {br.title}
                   </div>
                 </Html>
@@ -633,7 +633,7 @@ export function Zones3D({
         >
           <mesh>
             <boxGeometry args={[2.8, 1.45, 0.14]} />
-            <meshStandardMaterial color="#06122B" emissive="#38BDF8" emissiveIntensity={0.45} />
+            <meshStandardMaterial color="#100C2A" emissive="#38BDF8" emissiveIntensity={0.45} />
           </mesh>
           <Html position={[0, 0, 0.12]} center distanceFactor={26}>
             <button
@@ -642,7 +642,7 @@ export function Zones3D({
                 e.stopPropagation();
                 onOpenVideo('video-03');
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#050E22]/90 border border-[#38BDF8]/70 text-[10px] font-bold text-[#38BDF8] hover:bg-blue-500/25 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-lg bg-[#080B1E]/90 border border-[#38BDF8]/70 text-[10px] font-bold text-[#38BDF8] hover:bg-blue-500/25 whitespace-nowrap"
             >
               ▶ VIDEO 03 · AI Agent
             </button>
@@ -678,17 +678,17 @@ export function Zones3D({
       >
         <mesh position={[0, 0.16, 0]} receiveShadow>
           <cylinderGeometry args={[5.4, 5.8, 0.32, 8]} />
-          <meshStandardMaterial color="#0A1D42" roughness={0.4} metalness={0.45} />
+          <meshStandardMaterial color="#160E33" roughness={0.4} metalness={0.45} />
         </mesh>
 
         {/* Dual Holographic Comparison Screens (Claim vs Evidence) */}
         <mesh position={[-2.15, 1.9, -0.4]} rotation={[0, 0.38, 0]}>
           <boxGeometry args={[2.1, 2.3, 0.12]} />
-          <meshStandardMaterial color="#0F2544" emissive="#2563EB" emissiveIntensity={0.48} />
+          <meshStandardMaterial color="#21123F" emissive="#8B5CF6" emissiveIntensity={0.48} />
         </mesh>
         <mesh position={[2.15, 1.9, -0.4]} rotation={[0, -0.38, 0]}>
           <boxGeometry args={[2.1, 2.3, 0.12]} />
-          <meshStandardMaterial color="#0F2544" emissive="#D4AF37" emissiveIntensity={0.42} />
+          <meshStandardMaterial color="#21123F" emissive="#D6B36A" emissiveIntensity={0.42} />
         </mesh>
 
         {/* Comparison Data Flows from Screens to Protective Shield */}
@@ -698,7 +698,7 @@ export function Zones3D({
             [0, 2.75, 0.3],
             [1.35, 2.25, -0.1],
           ]}
-          color="#22D3EE"
+          color="#35D9F2"
           lineWidth={2}
         />
 
@@ -719,13 +719,13 @@ export function Zones3D({
         {/* Central Protective Gold Shield */}
         <mesh ref={shieldRef} position={[0, 2.75, 0.3]} castShadow>
           <cylinderGeometry args={[1.15, 0.65, 1.95, 6]} />
-          <meshStandardMaterial color="#D4AF37" metalness={0.85} roughness={0.22} />
+          <meshStandardMaterial color="#D6B36A" metalness={0.85} roughness={0.22} />
         </mesh>
 
         {/* Scanning Plane */}
         <mesh ref={scannerRef} rotation={[-Math.PI / 2, 0, 0]} position={[0, 2.0, 0.3]}>
           <ringGeometry args={[1.25, 1.45, 32]} />
-          <meshBasicMaterial color="#22D3EE" transparent opacity={0.78} side={THREE.DoubleSide} />
+          <meshBasicMaterial color="#35D9F2" transparent opacity={0.78} side={THREE.DoubleSide} />
         </mesh>
 
         {/* Live Status Beacon */}
@@ -748,7 +748,7 @@ export function Zones3D({
         >
           <mesh>
             <boxGeometry args={[2.7, 1.4, 0.14]} />
-            <meshStandardMaterial color="#06122B" emissive="#D4AF37" emissiveIntensity={0.42} />
+            <meshStandardMaterial color="#100C2A" emissive="#D6B36A" emissiveIntensity={0.42} />
           </mesh>
           <Html position={[0, 0, 0.12]} center distanceFactor={26}>
             <button
@@ -757,7 +757,7 @@ export function Zones3D({
                 e.stopPropagation();
                 onOpenVideo('video-04');
               }}
-              className="px-2.5 py-1 rounded-lg bg-[#050E22]/90 border border-[#D4AF37]/70 text-[10px] font-bold text-[#F3E5AB] hover:bg-amber-500/20 whitespace-nowrap"
+              className="px-2.5 py-1 rounded-lg bg-[#080B1E]/90 border border-[#D6B36A]/70 text-[10px] font-bold text-[#F4DDA8] hover:bg-amber-500/20 whitespace-nowrap"
             >
               ▶ VIDEO 04 · Validator
             </button>
@@ -793,18 +793,18 @@ export function Zones3D({
       >
         <mesh position={[0, 0.2, 0]} receiveShadow>
           <cylinderGeometry args={[6.4, 6.9, 0.4, 40]} />
-          <meshStandardMaterial color="#0F2544" roughness={0.35} metalness={0.4} />
+          <meshStandardMaterial color="#21123F" roughness={0.35} metalness={0.4} />
         </mesh>
         <mesh position={[0, 0.48, 0]} receiveShadow>
           <cylinderGeometry args={[4.6, 5.0, 0.24, 40]} />
-          <meshStandardMaterial color="#1E3A8A" roughness={0.35} />
+          <meshStandardMaterial color="#4C1D95" roughness={0.35} />
         </mesh>
 
         {/* Grand Presentation Screen */}
         <group position={[0, 2.95, -2.5]}>
           <mesh castShadow>
             <boxGeometry args={[6.8, 3.6, 0.28]} />
-            <meshStandardMaterial color="#06122B" metalness={0.65} roughness={0.3} />
+            <meshStandardMaterial color="#100C2A" metalness={0.65} roughness={0.3} />
           </mesh>
           <mesh
             position={[0, 0, 0.16]}
@@ -814,7 +814,7 @@ export function Zones3D({
             }}
           >
             <planeGeometry args={[6.3, 3.15]} />
-            <meshStandardMaterial color="#0EA5E9" emissive="#2563EB" emissiveIntensity={0.65} />
+            <meshStandardMaterial color="#0EA5E9" emissive="#8B5CF6" emissiveIntensity={0.65} />
           </mesh>
           <Html position={[0, 0, 0.22]} center distanceFactor={28}>
             <button
@@ -823,9 +823,9 @@ export function Zones3D({
                 e.stopPropagation();
                 onOpenVideo('video-05');
               }}
-              className="px-4 py-2 rounded-xl bg-[#050E22]/90 border border-[#22D3EE]/75 text-center shadow-cyanGlow hover:bg-[#0A1D42] transition"
+              className="px-4 py-2 rounded-xl bg-[#080B1E]/90 border border-[#35D9F2]/75 text-center shadow-cyanGlow hover:bg-[#160E33] transition"
             >
-              <span className="block text-[9px] font-bold uppercase tracking-widest text-[#D4AF37]">
+              <span className="block text-[9px] font-bold uppercase tracking-widest text-[#D6B36A]">
                 SÂN KHẤU TRÌNH DIỄN HỆ THỐNG
               </span>
               <span className="block text-xs font-extrabold text-white mt-0.5">
@@ -835,16 +835,16 @@ export function Zones3D({
           </Html>
           <mesh position={[0, 1.95, 0]}>
             <boxGeometry args={[7.0, 0.14, 0.34]} />
-            <meshStandardMaterial color="#D4AF37" metalness={0.85} roughness={0.25} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.85} roughness={0.25} />
           </mesh>
         </group>
 
         {/* Orbiting RAG · Agent · Validator Satellite Pillars */}
         <group ref={arenaPillarsRef} position={[0, 1.1, 0]}>
           {[
-            { angle: 0, color: '#22D3EE', label: 'RAG' },
-            { angle: (Math.PI * 2) / 3, color: '#3B82F6', label: 'AGENT' },
-            { angle: (Math.PI * 4) / 3, color: '#D4AF37', label: 'VALIDATOR' },
+            { angle: 0, color: '#35D9F2', label: 'RAG' },
+            { angle: (Math.PI * 2) / 3, color: '#A78BFA', label: 'AGENT' },
+            { angle: (Math.PI * 4) / 3, color: '#D6B36A', label: 'VALIDATOR' },
           ].map((sat, idx) => (
             <group key={idx} position={[Math.cos(sat.angle) * 3.8, 0.65, Math.sin(sat.angle) * 3.8]}>
               <mesh castShadow>
@@ -853,7 +853,7 @@ export function Zones3D({
               </mesh>
               {activeZone === 'arena' && (
                 <Html position={[0, 0.85, 0]} center distanceFactor={26}>
-                  <span className="px-2 py-0.5 rounded bg-[#050E22]/90 border border-white/20 text-[9px] font-bold text-white">
+                  <span className="px-2 py-0.5 rounded bg-[#080B1E]/90 border border-white/20 text-[9px] font-bold text-white">
                     {sat.label}
                   </span>
                 </Html>

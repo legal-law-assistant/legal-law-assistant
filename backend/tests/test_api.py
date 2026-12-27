@@ -12,10 +12,34 @@ from backend.app.services.chat_service import runtime_state
 client = TestClient(app)
 
 
+def _auth_headers_for(role: str = "user") -> dict[str, str]:
+    from backend.app.core.config import get_settings
+
+    if role == "admin":
+        settings = get_settings()
+        r = client.post(
+            "/api/auth/login",
+            json={"identifier": settings.default_admin_email, "password": settings.default_admin_password},
+        )
+        assert r.status_code == 200, r.text
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    email = "test_api_user@example.com"
+    client.post(
+        "/api/auth/register",
+        json={"username": "test_api_user", "email": email, "password": "UserPass#1234", "full_name": "Test API User"},
+    )
+    r = client.post("/api/auth/login", json={"identifier": email, "password": "UserPass#1234"})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
 def test_health_returns_200():
     resp = client.get("/health")
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok"}
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["service"] == "legal-assistant-backend"
 
 
 def test_system_status_endpoint():
@@ -35,6 +59,10 @@ def test_chat_rejects_blank_question():
 
 def test_chat_demo_mode_schema_and_history_lifecycle():
     runtime_state.app_mode = "demo"
+    # Guest truy cập /api/history vẫn bị chặn 401
+    assert client.get("/api/history").status_code == 401
+
+    headers = _auth_headers_for("user")
     resp = client.post(
         "/api/chat",
         json={
@@ -42,6 +70,7 @@ def test_chat_demo_mode_schema_and_history_lifecycle():
             "conversation_id": None,
             "simulate_self_correction": True,
         },
+        headers=headers,
     )
     assert resp.status_code == 200
     body = resp.json()
@@ -54,11 +83,11 @@ def test_chat_demo_mode_schema_and_history_lifecycle():
     assert isinstance(body["citations"], list) and len(body["citations"]) >= 1
 
     req_id = body["request_id"]
-    hist_list = client.get("/api/history")
+    hist_list = client.get("/api/history", headers=headers)
     assert hist_list.status_code == 200
     assert any(item["id"] == req_id for item in hist_list.json())
 
-    detail = client.get(f"/api/history/{req_id}")
+    detail = client.get(f"/api/history/{req_id}", headers=headers)
     assert detail.status_code == 200
     assert detail.json()["question"] == "Sinh viên có được nghỉ học tạm thời không?"
 
@@ -66,9 +95,9 @@ def test_chat_demo_mode_schema_and_history_lifecycle():
     assert citations.status_code == 200
     assert any(c["request_id"] == req_id for c in citations.json())
 
-    deleted = client.delete(f"/api/history/{req_id}")
+    deleted = client.delete(f"/api/history/{req_id}", headers=headers)
     assert deleted.status_code == 200
-    assert client.get(f"/api/history/{req_id}").status_code == 404
+    assert client.get(f"/api/history/{req_id}", headers=headers).status_code == 404
 
 
 def test_chat_live_mode_does_not_fabricate_pass_without_qdrant_or_llm():
@@ -125,8 +154,23 @@ def test_citation_validator_rule_based_logic():
 
 
 def test_docx_upload_parser_rejects_non_docx():
-    resp = client.post(
+    # Guest bị chặn 401, USER thường bị chặn 403, ADMIN nhận 400 khi file không phải .docx
+    guest_resp = client.post(
         "/api/questions/upload",
         files={"file": ("test.txt", b"hello", "text/plain")},
     )
-    assert resp.status_code == 400
+    assert guest_resp.status_code == 401
+
+    user_resp = client.post(
+        "/api/questions/upload",
+        files={"file": ("test.txt", b"hello", "text/plain")},
+        headers=_auth_headers_for("user"),
+    )
+    assert user_resp.status_code == 403
+
+    admin_resp = client.post(
+        "/api/questions/upload",
+        files={"file": ("test.txt", b"hello", "text/plain")},
+        headers=_auth_headers_for("admin"),
+    )
+    assert admin_resp.status_code == 400

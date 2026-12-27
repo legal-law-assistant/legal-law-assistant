@@ -52,30 +52,44 @@ function mapTeamAskToChatResponse(
   elapsedMs: number
 ): ChatResponse {
   const mappedCitations = (res.citations || []).map((c) => ({
+    document_id: c.document_id ?? null,
+    version_id: c.version_id ?? null,
+    chunk_id: c.chunk_id ?? null,
     document_name: c.document_name,
     document_number: c.document_number ?? null,
     article: c.article ?? null,
     clause: c.clause ?? null,
     point: c.point ?? null,
+    issue_date: c.issue_date ?? null,
+    effective_date: c.effective_date ?? null,
     evidence: c.excerpt || '',
     quoted_text: c.excerpt || null,
     source_url: c.url ?? null,
     validation_status: mapTeamCitationStatus(c.validation_status),
   }));
   const mappedStatus = mapTeamCitationStatus(res.citation_status);
+  const actualMode = res.app_mode === 'live' ? 'live' : 'demo';
+  const actualIsMock = typeof res.is_mock === 'boolean' ? res.is_mock : actualMode !== 'live';
+  const actualAttempts = typeof res.self_correction_attempts === 'number' ? res.self_correction_attempts : 0;
   return {
     request_id: res.request_id,
-    conversation_id: conversationId,
+    conversation_id: res.conversation_id ?? conversationId,
     question,
+    as_of_date: res.as_of_date ?? null,
     answer: res.answer,
     conclusion: res.answer,
     explanation: '',
-    limitations: [],
+    limitations: res.limitations || [],
     analysis: [],
     citations: mappedCitations,
     citation_status: mappedStatus,
     verification_label: res.citation_status || 'NOT_VALIDATED',
-    self_correction: { attempts: 0, performed: false, max_attempts: 0, steps: [] },
+    self_correction: {
+      attempts: actualAttempts,
+      performed: actualAttempts > 0,
+      max_attempts: actualAttempts,
+      steps: [],
+    },
     processing_status: {
       current_step: 1,
       total_steps: 1,
@@ -92,15 +106,34 @@ function mapTeamAskToChatResponse(
       ],
     },
     disclaimer: 'Thông tin chỉ mang tính tham khảo; đối chiếu văn bản gốc khi áp dụng.',
-    is_mock: false,
-    app_mode: 'live',
+    is_mock: actualIsMock,
+    app_mode: actualMode,
     processing_time_ms: elapsedMs,
   };
+}
+
+export type RuntimeHealthState = 'live' | 'degraded' | 'demo' | 'offline';
+
+export function deriveRuntimeHealthState(
+  status: SystemStatusResponse | null | undefined,
+  backendOnline: boolean
+): RuntimeHealthState {
+  if (!backendOnline || !status) return 'offline';
+  if (status.app_mode !== 'live') return 'demo';
+  const dbOk = status.database?.status === 'online';
+  const ragOk = status.rag?.status === 'online' || status.qdrant?.status === 'online';
+  const llmOk = status.llm?.status === 'online';
+  if (dbOk && ragOk && llmOk) return 'live';
+  return 'degraded';
 }
 
 function getStoredToken(): string {
   if (typeof window === 'undefined') return '';
   return window.localStorage.getItem(TOKEN_KEY) || '';
+}
+
+export function hasStoredToken(): boolean {
+  return Boolean(getStoredToken());
 }
 
 export function setAuthToken(token: string) {
@@ -115,21 +148,123 @@ export function clearAuthToken() {
   }
 }
 
-export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export class ApiClientError extends Error {
+  status?: number;
+  isNetworkError?: boolean;
+  isTimeout?: boolean;
+  isAborted?: boolean;
+
+  constructor(
+    message: string,
+    opts?: { status?: number; isNetworkError?: boolean; isTimeout?: boolean; isAborted?: boolean }
+  ) {
+    super(message);
+    this.name = opts?.isAborted ? 'AbortError' : 'ApiClientError';
+    this.status = opts?.status;
+    this.isNetworkError = opts?.isNetworkError;
+    this.isTimeout = opts?.isTimeout;
+    this.isAborted = opts?.isAborted;
+  }
+}
+
+export function extractErrorMessage(payload: unknown, status: number): string {
+  const fallbackByStatus: Record<number, string> = {
+    400: 'Yêu cầu không hợp lệ. Vui lòng kiểm tra lại thông tin đã nhập.',
+    401: 'Phiên đăng nhập đã hết hạn hoặc bạn chưa đăng nhập. Vui lòng đăng nhập lại.',
+    403: 'Bạn không có quyền thực hiện thao tác này.',
+    404: 'Không tìm thấy dữ liệu hoặc văn bản pháp luật được yêu cầu.',
+    422: 'Dữ liệu nhập không đúng định dạng (kiểm tra độ dài tối đa 2.000 ký tự hoặc ngày YYYY-MM-DD).',
+    429: 'Hệ thống đang nhận quá nhiều yêu cầu. Vui lòng chờ vài giây rồi thử lại.',
+    500: 'Lỗi xử lý nội bộ trên máy chủ. Vui lòng thử lại sau.',
+    503: 'Dịch vụ tạm thời quá tải hoặc đang bảo trì. Vui lòng thử lại sau.',
+  };
+
+  if (payload && typeof payload === 'object') {
+    const detail = (payload as Record<string, unknown>).detail;
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim();
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const parts = detail
+        .map((item) => {
+          if (typeof item === 'string') return item;
+          if (item && typeof item === 'object') {
+            const msg = (item as Record<string, unknown>).msg;
+            return typeof msg === 'string' ? msg : '';
+          }
+          return '';
+        })
+        .filter(Boolean);
+      if (parts.length > 0) return parts.join('; ');
+    }
+    const msg = (payload as Record<string, unknown>).message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  }
+  return fallbackByStatus[status] || `Lỗi máy chủ (HTTP ${status}). Vui lòng thử lại.`;
+}
+
+export async function apiFetch<T>(
+  path: string,
+  init?: RequestInit & { timeoutMs?: number }
+): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const token = getStoredToken();
   const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
   if (token) baseHeaders['Authorization'] = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers: { ...baseHeaders, ...(init?.headers as Record<string, string> | undefined) },
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({}));
-    throw new Error(err.detail || `API Error ${res.status}`);
+  const method = (init?.method || 'GET').toUpperCase();
+  // Không hạ timeout xuống 10s (bảo toàn ngân sách exact_evidence >=12s cho Agent/Gemini)
+  const timeoutMs = init?.timeoutMs ?? (method === 'POST' ? 90000 : 25000);
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const externalSignal = init?.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      throw new ApiClientError('Yêu cầu đã bị hủy.', { isAborted: true });
+    }
+    externalSignal.addEventListener('abort', onExternalAbort, { once: true });
   }
-  return res.json();
+
+  const timer =
+    typeof window !== 'undefined'
+      ? window.setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
+
+  try {
+    const res = await fetch(`${API_BASE}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: { ...baseHeaders, ...(init?.headers as Record<string, string> | undefined) },
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      throw new ApiClientError(extractErrorMessage(errBody, res.status), { status: res.status });
+    }
+    return await res.json();
+  } catch (err: any) {
+    if (err instanceof ApiClientError) throw err;
+    if (timedOut) {
+      throw new ApiClientError(
+        'Hết thời gian chờ phản hồi từ máy chủ. Bạn có thể bấm Thử lại.',
+        { isTimeout: true }
+      );
+    }
+    if (err?.name === 'AbortError' || externalSignal?.aborted) {
+      throw new ApiClientError('Yêu cầu đã bị hủy.', { isAborted: true });
+    }
+    throw new ApiClientError(
+      'Không thể kết nối tới máy chủ tra cứu (lỗi mạng). Vui lòng kiểm tra kết nối và thử lại.',
+      { isNetworkError: true }
+    );
+  } finally {
+    if (timer !== null) window.clearTimeout(timer);
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+  }
 }
 
 export const legalApi = {
@@ -148,7 +283,7 @@ export const legalApi = {
   getMe: () => apiFetch<UserProfile>('/api/auth/me'),
 
   // System & Stats
-  getStatus: () => apiFetch<SystemStatusResponse>('/api/status'),
+  getStatus: (signal?: AbortSignal) => apiFetch<SystemStatusResponse>('/api/status', { signal }),
   getStatistics: () => apiFetch<any>('/api/statistics'),
   getAdminDashboard: () => apiFetch<any>('/api/admin/dashboard'),
   getAdminUsers: () => apiFetch<UserProfile[]>('/api/admin/users'),
@@ -159,25 +294,46 @@ export const legalApi = {
   getAdminQueryDetail: (requestId: string) =>
     apiFetch<AdminQueryDetailResponse>(`/api/admin/queries/${encodeURIComponent(requestId)}`),
 
-  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator)
+  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator + lưu lịch sử & as_of_date)
   chat: async (
     question: string,
     conversationId: string | null = null,
     _simulateSelfCorrection = false,
-    _asOfDate: string | null = null
+    asOfDate: string | null = null,
+    signal?: AbortSignal,
+    requestId?: string | null
   ): Promise<ChatResponse> => {
+    const cleanDate = asOfDate?.trim() || null;
+    if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error('Ngày hiệu lực không hợp lệ. Vui lòng chọn đúng định dạng YYYY-MM-DD.');
+    }
+    const effectiveRequestId =
+      requestId?.trim() ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const res = await apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         question,
         conversation_id: conversationId || null,
+        as_of_date: cleanDate,
+        request_id: effectiveRequestId,
       }),
     });
     const elapsed = Math.round(
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started
     );
-    return mapTeamAskToChatResponse(res, question, conversationId, elapsed);
+    const mapped = mapTeamAskToChatResponse(res, question, res.conversation_id ?? conversationId, elapsed);
+    if ((res as any).history_saved === false) {
+      mapped.limitations = [
+        ...(mapped.limitations || []),
+        (res as any).history_save_error || 'Không thể lưu lịch sử vào cơ sở dữ liệu.',
+      ];
+    }
+    return mapped;
   },
   getConversations: (search?: string) =>
     !getStoredToken()
@@ -204,16 +360,17 @@ export const legalApi = {
   deleteSaved: (id: string) => apiFetch(`/api/saved/${id}`, { method: 'DELETE' }),
 
   // Questions & Legal Documents
-  getQuestions: (params = '') => apiFetch<QuestionsResponse>(`/api/questions${params}`),
-  getAllQuestions: async (): Promise<QuestionsResponse> => {
-    const first = await apiFetch<QuestionsResponse>('/api/questions?page=1&page_size=100');
+  getQuestions: (params = '', signal?: AbortSignal) =>
+    apiFetch<QuestionsResponse>(`/api/questions${params}`, { signal }),
+  getAllQuestions: async (signal?: AbortSignal): Promise<QuestionsResponse> => {
+    const first = await apiFetch<QuestionsResponse>('/api/questions?page=1&page_size=100', { signal });
     const total = first.total_questions || first.items.length;
     if (first.items.length >= total || first.items.length === 0) {
       return first;
     }
     const totalPages = Math.ceil(total / 100);
     const restPages = Array.from({ length: Math.max(0, totalPages - 1) }, (_, idx) =>
-      apiFetch<QuestionsResponse>(`/api/questions?page=${idx + 2}&page_size=100`)
+      apiFetch<QuestionsResponse>(`/api/questions?page=${idx + 2}&page_size=100`, { signal })
     );
     const rest = await Promise.all(restPages);
     const allItems = [...first.items, ...rest.flatMap((r) => r.items || [])];
@@ -226,7 +383,8 @@ export const legalApi = {
   },
   getCategories: () => apiFetch<any>('/api/questions/categories'),
   getDocuments: (params = '') => apiFetch<any>(`/api/documents${params}`),
-  getLegalDocuments: (params = '') => apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`),
+  getLegalDocuments: (params = '', signal?: AbortSignal) =>
+    apiFetch<LegalDocumentListResponse>(`/api/legal-documents${params}`, { signal }),
   getLegalDocumentDetail: (documentId: string) =>
     apiFetch<LegalDocumentSummary & { chunks: any[] }>(
       `/api/legal-documents/${encodeURIComponent(documentId)}`
@@ -295,7 +453,8 @@ export const legalApi = {
     }),
   getCitations: (status?: string) =>
     apiFetch<any[]>(`/api/citations${status ? `?status=${status}` : ''}`),
-  getCitationReport: () => apiFetch<CitationReportResponse>('/api/citations/report'),
+  getCitationReport: (signal?: AbortSignal) =>
+    apiFetch<CitationReportResponse>('/api/citations/report', { signal }),
   getEvaluationResults: () => apiFetch<any>('/api/evaluation/results'),
   runEvaluation: (sampleSize = 60) =>
     apiFetch<any>('/api/evaluation/run', {
@@ -305,10 +464,14 @@ export const legalApi = {
 
   // Các endpoint chuẩn nhóm & health
   getHealth: () => apiFetch<{ status: string; service: string }>('/health'),
-  askV1: (question: string, conversationId: string | null = null) =>
+  askV1: (question: string, conversationId: string | null = null, asOfDate: string | null = null) =>
     apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
-      body: JSON.stringify({ question, conversation_id: conversationId }),
+      body: JSON.stringify({
+        question,
+        conversation_id: conversationId,
+        as_of_date: asOfDate || null,
+      }),
     }),
   getIntegrationStatus: () => apiFetch<TeamIntegrationStatus>('/api/v1/integration-status'),
   getQdrantDocuments: (domain?: string) =>

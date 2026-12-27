@@ -110,6 +110,7 @@ def tokenize_vi(text: str, keep_stopwords: bool = False) -> list[str]:
 
 def extract_article_refs(text: str) -> list[str]:
     """Trích xuất danh sách Điều luật chuẩn hóa (vd: 'Điều 328', 'Điều 66a', 'Điều 66b')."""
+    text = strip_markdown(text)
     articles: list[str] = []
     # Xử lý dạng liệt kê 'Điều 309, 317' hoặc 'Điều 66a, 66b'
     for match in re.finditer(
@@ -127,6 +128,7 @@ def extract_article_refs(text: str) -> list[str]:
 
 def extract_clause_refs(text: str) -> list[str]:
     """Trích xuất danh sách Khoản (vd: 'Khoản 2')."""
+    text = strip_markdown(text)
     clauses: list[str] = []
     for match in _CLAUSE_RE.finditer(text):
         label = f"Khoản {match.group(1)}"
@@ -137,6 +139,7 @@ def extract_clause_refs(text: str) -> list[str]:
 
 def extract_point_refs(text: str) -> list[str]:
     """Trích xuất danh sách Điểm (vd: 'Điểm a')."""
+    text = strip_markdown(text)
     points: list[str] = []
     for match in _POINT_RE.finditer(text):
         label = f"Điểm {match.group(1).lower()}"
@@ -147,6 +150,7 @@ def extract_point_refs(text: str) -> list[str]:
 
 def extract_doc_codes(text: str) -> list[str]:
     """Trích xuất mã văn bản [DS01], [GT06], [GD02], [LD01], ..."""
+    text = strip_markdown(text)
     codes: list[str] = []
     for match in _DOC_CODE_RE.finditer(text):
         code = match.group(1).upper()
@@ -157,6 +161,7 @@ def extract_doc_codes(text: str) -> list[str]:
 
 def extract_doc_numbers(text: str) -> list[str]:
     """Trích xuất số hiệu văn bản như 91/2015/QH13, 168/2024/NĐ-CP."""
+    text = strip_markdown(text)
     numbers: list[str] = []
     for match in _DOC_NUMBER_RE.finditer(text):
         num = match.group(0).upper()
@@ -179,6 +184,7 @@ def strip_markdown(text: str) -> str:
 
 def extract_source_indices(text: str) -> list[int]:
     """Trích xuất chỉ số [Nguồn X], [Nguồn 1, 3], [Nguồn 1 và 3] hoặc [X] (1-2 chữ số)."""
+    text = strip_markdown(text)
     indices: list[int] = []
     for match in _SOURCE_TAG_GROUP_RE.finditer(text):
         for num in re.findall(r"\d+", match.group(0)):
@@ -194,6 +200,7 @@ def extract_source_indices(text: str) -> list[int]:
 
 def extract_citations_strings(text: str) -> list[str]:
     """Trích xuất toàn bộ chuỗi trích dẫn pháp luật xuất hiện trong câu trả lời."""
+    text = strip_markdown(text)
     found: list[str] = []
     for match in _SOURCE_TAG_GROUP_RE.finditer(text):
         for num in re.findall(r"\d+", match.group(0)):
@@ -235,6 +242,7 @@ def split_legal_sentences(text: str) -> list[str]:
 
 def extract_doc_title_mentions(text: str) -> list[str]:
     """Tìm tên văn bản được nhắc trong câu (vd: Bộ luật Hình sự, Luật Thuế...)."""
+    text = strip_markdown(text)
     titles: list[str] = []
     for match in _DOC_TITLE_RE.finditer(text):
         title = match.group(0).strip(" ,.;:")

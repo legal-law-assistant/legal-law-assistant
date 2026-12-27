@@ -412,7 +412,12 @@ def _create_db_engine():
                 cursor.close()
 
         return eng
-    return create_engine(settings.database_url, future=True)
+    return create_engine(
+        settings.database_url,
+        future=True,
+        pool_pre_ping=True,
+        pool_recycle=300,
+    )
 
 
 engine = _create_db_engine()
