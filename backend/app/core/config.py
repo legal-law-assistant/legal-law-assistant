@@ -31,14 +31,14 @@ class Settings(BaseSettings):
     default_user_email: str = os.getenv("DEFAULT_USER_EMAIL", "user@legalai.vn")
     default_user_password: str = os.getenv("DEFAULT_USER_PASSWORD", "")
 
-    # Database: PostgreSQL in production/Docker, SQLite fallback (/tmp on Vercel serverless)
-    database_url: str = os.getenv(
-        "DATABASE_URL",
-        (
+    # Database: PostgreSQL (DATABASE_URL or SUPABASE_DB_URL) in production/Cloud, SQLite fallback locally
+    database_url: str = (
+        (os.getenv("DATABASE_URL") or os.getenv("SUPABASE_DB_URL") or "").replace("postgres://", "postgresql://", 1)
+        or (
             "sqlite:////tmp/legal_assistant.db"
             if os.getenv("VERCEL")
             else f"sqlite:///{(PROJECT_ROOT / 'data' / 'legal_assistant.db').as_posix()}"
-        ),
+        )
     )
 
     # Vector DB (Qdrant): auto | remote | local

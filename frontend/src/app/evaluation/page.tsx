@@ -51,8 +51,8 @@ export default function EvaluationPage() {
       </div>
 
       {data?.variants?.length > 0 && (
-        <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
-          <table className="w-full text-left text-xs">
+        <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto max-w-full">
+          <table className="w-full min-w-[640px] text-left text-xs">
             <thead className="bg-[#F5F8FC] text-[#6B7788] uppercase border-b border-slate-200">
               <tr>
                 <th className="px-4 py-3">Phiên bản</th>
