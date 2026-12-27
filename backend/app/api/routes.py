@@ -255,13 +255,52 @@ def chat_endpoint(
 
 
 @router.post("/api/v1/ask", tags=["Legal Chat"])
-def ask_v1_endpoint(request: dict[str, Any] = Body(...)):
-    """Tương thích hợp đồng API v1 của nhánh feature/backend & feature/agent."""
-    from backend.schemas import AskRequest
+def ask_v1_endpoint(
+    request: dict[str, Any] = Body(...),
+    current_user: UserORM | None = Depends(get_current_user_optional),
+    db: Session = Depends(get_db),
+):
+    """
+    Hợp đồng API chuẩn nhóm `POST /api/v1/ask` thống nhất lưu trữ lịch sử, hội thoại,
+    chống ghi trùng `request_id` và đồng bộ Admin Dashboard (không gọi Agent 2 lần).
+    """
+    import time as _time
+    from backend.schemas import AskRequest, AskResponse
     from backend.services.chat_service import answer_question
+    from backend.app.services.chat_service import find_existing_ask_v1_turn, persist_ask_v1_turn
 
     req = AskRequest.model_validate(request)
-    return answer_question(req)
+
+    # 1. Chống gửi trùng request_id -> trả kết quả đã lưu mà không gọi Agent lần 2
+    if req.request_id:
+        existing = find_existing_ask_v1_turn(db, req.request_id, current_user)
+        if existing is not None:
+            return AskResponse(**existing)
+
+    # 2. Thực thi truy vấn 1 lần duy nhất
+    t0 = _time.perf_counter()
+    resp = answer_question(req)
+    elapsed_ms = int(round((_time.perf_counter() - t0) * 1000.0))
+
+    resp_dict = resp.model_dump()
+    if req.request_id:
+        resp_dict["request_id"] = req.request_id
+    if req.conversation_id:
+        resp_dict["conversation_id"] = req.conversation_id
+
+    # 3. Lưu thống nhất vào QueryHistoryORM, AgentRunLogORM, CitationRecordORM theo đúng user_id
+    try:
+        resp_dict = persist_ask_v1_turn(
+            db,
+            question=req.question,
+            ask_response=resp_dict,
+            current_user=current_user,
+            elapsed_ms=elapsed_ms,
+            as_of_date=req.as_of_date,
+        )
+    except Exception:
+        db.rollback()
+    return AskResponse(**resp_dict)
 
 
 @router.get("/api/chat/conversations", response_model=list[ConversationSummary], tags=["Legal Chat"])

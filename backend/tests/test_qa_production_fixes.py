@@ -146,3 +146,91 @@ def test_qa04_database_config_and_isolated_persistence(tmp_path):
         assert u is not None and u.role == "user"
         assert h is not None and h.conversation_id == "CONV-QA04-1"
     eng2.dispose()
+
+
+def test_qa05_unified_ask_v1_persistence_dedup_and_user_isolation(tmp_path):
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from backend.app.core.database import AgentRunLogORM, Base, QueryHistoryORM, UserORM
+    from backend.app.core.security import hash_password
+    from backend.app.services.chat_service import (
+        find_existing_ask_v1_turn,
+        list_conversations,
+        persist_ask_v1_turn,
+    )
+
+    eng = create_engine(f"sqlite:///{(tmp_path / 'qa05.db').as_posix()}", future=True)
+    Base.metadata.create_all(bind=eng)
+    S = sessionmaker(bind=eng)
+    with S() as db:
+        user_a = UserORM(
+            id="USR-QA05-A",
+            username="user_a",
+            email="a@qa05.local",
+            full_name="User A",
+            password_hash=hash_password("PassA123!"),
+            role="user",
+            is_active=True,
+        )
+        user_b = UserORM(
+            id="USR-QA05-B",
+            username="user_b",
+            email="b@qa05.local",
+            full_name="User B",
+            password_hash=hash_password("PassB123!"),
+            role="user",
+            is_active=True,
+        )
+        db.add_all([user_a, user_b])
+        db.commit()
+
+        payload = {
+            "request_id": "REQ-QA05-DEDUP-1",
+            "answer": "Người lao động thử việc tối đa 60 ngày đối với công việc cần trình độ cao đẳng trở lên.",
+            "citations": [
+                {
+                    "document_id": "45/2019/QH14",
+                    "document_name": "Bộ luật Lao động 2019",
+                    "document_number": "45/2019/QH14",
+                    "article": "Điều 25",
+                    "excerpt": "Không quá 60 ngày đối với công việc có chức danh nghề nghiệp cần trình độ chuyên môn, kỹ thuật từ cao đẳng trở lên.",
+                    "validation_status": "VALID",
+                }
+            ],
+            "citation_status": "VALID",
+            "app_mode": "live",
+            "is_mock": False,
+        }
+        saved = persist_ask_v1_turn(
+            db,
+            question="Thử việc tối đa bao nhiêu ngày?",
+            ask_response=dict(payload),
+            current_user=user_a,
+            elapsed_ms=250,
+            as_of_date="2025-01-01",
+        )
+        assert saved["conversation_id"] and saved["conversation_id"].startswith("CONV-")
+
+        # Gửi trùng request_id -> tìm thấy bản ghi cũ cho user_a, không tạo trùng
+        cached = find_existing_ask_v1_turn(db, "REQ-QA05-DEDUP-1", user_a)
+        assert cached is not None
+        assert cached["conversation_id"] == saved["conversation_id"]
+        assert find_existing_ask_v1_turn(db, "REQ-QA05-DEDUP-1", user_b) is None
+
+        # Persist lần 2 cùng request_id không được tạo duplicate row
+        persist_ask_v1_turn(
+            db,
+            question="Thử việc tối đa bao nhiêu ngày?",
+            ask_response=dict(saved),
+            current_user=user_a,
+            elapsed_ms=250,
+        )
+        assert db.query(QueryHistoryORM).count() == 1
+        assert db.query(AgentRunLogORM).count() == 1
+
+        # User isolation: A thấy hội thoại của mình, B KHÔNG thấy
+        convs_a = list_conversations(db, current_user=user_a)
+        convs_b = list_conversations(db, current_user=user_b)
+        assert len(convs_a) == 1
+        assert len(convs_b) == 0
+    eng.dispose()

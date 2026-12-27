@@ -27,6 +27,12 @@ class AskRequest(BaseModel):
         description="Ngày hiệu lực áp dụng (định dạng YYYY-MM-DD), nếu có",
     )
 
+    request_id: str | None = Field(
+        default=None,
+        max_length=80,
+        description="Mã định danh chống gửi trùng yêu cầu (idempotency key), nếu có",
+    )
+
     @field_validator("question")
     @classmethod
     def validate_question(cls, value: str) -> str:

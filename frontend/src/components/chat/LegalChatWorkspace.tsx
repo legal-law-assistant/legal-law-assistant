@@ -179,6 +179,27 @@ export function LegalChatWorkspace({
 
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const bottomRef = useRef<HTMLDivElement | null>(null);
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const convEpochRef = useRef<number>(0);
+
+  const ACTIVE_CONV_STORAGE_KEY = 'legal_ai_active_conversation_id';
+
+  function persistActiveConvId(cid: string | null) {
+    if (typeof window === 'undefined') return;
+    if (cid) {
+      window.sessionStorage.setItem(ACTIVE_CONV_STORAGE_KEY, cid);
+    } else {
+      window.sessionStorage.removeItem(ACTIVE_CONV_STORAGE_KEY);
+    }
+  }
+
+  function cancelActiveRequest() {
+    if (activeAbortRef.current) {
+      activeAbortRef.current.abort();
+      activeAbortRef.current = null;
+    }
+    setLoading(false);
+  }
 
   useEffect(() => {
     if (initialQuestion) {
@@ -238,43 +259,84 @@ export function LegalChatWorkspace({
   }
 
   useEffect(() => {
-    refreshUserAndConversations();
+    refreshUserAndConversations().then(() => {
+      if (typeof window === 'undefined' || initialResult) return;
+      const savedCid = window.sessionStorage.getItem(ACTIVE_CONV_STORAGE_KEY);
+      if (savedCid && window.localStorage.getItem('legal_ai_access_token')) {
+        handleLoadConversation(savedCid);
+      }
+    });
+    return () => {
+      if (activeAbortRef.current) {
+        activeAbortRef.current.abort();
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   async function handleSubmit(overrideQuestion?: string) {
     const raw = (overrideQuestion ?? question).trim();
     if (!raw || loading) return;
+    if (raw.length > 2000) {
+      setError('Câu hỏi vượt quá giới hạn tối đa 2.000 ký tự. Vui lòng rút gọn và thử lại.');
+      return;
+    }
+
+    const requestEpoch = convEpochRef.current;
+    const targetConvId = conversationId;
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
 
     setLoading(true);
     setError(null);
     try {
-      const res = await legalApi.chat(raw, conversationId, false, asOfDate || null);
-      setConversationId(res.conversation_id || conversationId);
+      const res = await legalApi.chat(raw, targetConvId, false, asOfDate || null, controller.signal);
+      // Bỏ qua phản hồi nếu người dùng đã chuyển hội thoại hoặc đăng xuất trong khi chờ
+      if (convEpochRef.current !== requestEpoch) return;
+      const resolvedCid = res.conversation_id || targetConvId;
+      setConversationId(resolvedCid);
+      persistActiveConvId(resolvedCid);
       setMessages((prev) => [...prev, res]);
       if (!overrideQuestion) setQuestion('');
       refreshUserAndConversations();
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     } catch (err: any) {
+      if (convEpochRef.current !== requestEpoch) return;
+      if (err?.name === 'AbortError' || err?.isAborted) {
+        setError('Đã hủy yêu cầu tra cứu theo yêu cầu của bạn.');
+        return;
+      }
       setError(
         err.message ||
           'Không kết nối được máy chủ tra cứu. Vui lòng kiểm tra Backend FastAPI.'
       );
-      setBackendOnline(false);
+      if (err?.isNetworkError || (err?.status && err.status >= 500)) {
+        setBackendOnline(false);
+        setRuntimeHealth('offline');
+      }
     } finally {
-      setLoading(false);
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      if (convEpochRef.current === requestEpoch) {
+        setLoading(false);
+      }
     }
   }
 
   async function handleLoadConversation(cid: string) {
+    convEpochRef.current += 1;
+    cancelActiveRequest();
     try {
       const msgs = await legalApi.getConversationMessages(cid);
       setConversationId(cid);
+      persistActiveConvId(cid);
       setMessages(msgs);
       setMobileDrawerOpen(false);
       setError(null);
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     } catch (err: any) {
+      persistActiveConvId(null);
       setError(err.message || 'Không tải được cuộc hội thoại.');
     }
   }
@@ -284,7 +346,10 @@ export function LegalChatWorkspace({
       await legalApi.deleteConversation(cid);
       setConversations((prev) => prev.filter((c) => c.conversation_id !== cid));
       if (conversationId === cid) {
+        convEpochRef.current += 1;
+        cancelActiveRequest();
         setConversationId(null);
+        persistActiveConvId(null);
         setMessages([]);
       }
     } catch (err: any) {
@@ -313,6 +378,11 @@ export function LegalChatWorkspace({
       }
       setAuthModalOpen(false);
       setAuthPassword('');
+      convEpochRef.current += 1;
+      cancelActiveRequest();
+      setMessages([]);
+      setConversationId(null);
+      persistActiveConvId(null);
       await refreshUserAndConversations('');
     } catch (err: any) {
       setAuthError(err.message || 'Xác thực thất bại.');
@@ -322,6 +392,8 @@ export function LegalChatWorkspace({
   }
 
   async function handleLogout() {
+    convEpochRef.current += 1;
+    cancelActiveRequest();
     try {
       await legalApi.logout();
     } catch {
@@ -331,6 +403,8 @@ export function LegalChatWorkspace({
     setCurrentUser(null);
     setMessages([]);
     setConversationId(null);
+    setConversations([]);
+    persistActiveConvId(null);
     await refreshUserAndConversations('');
   }
 
@@ -340,8 +414,11 @@ export function LegalChatWorkspace({
         <button
           type="button"
           onClick={() => {
+            convEpochRef.current += 1;
+            cancelActiveRequest();
             setMessages([]);
             setConversationId(null);
+            persistActiveConvId(null);
             setError(null);
             setMobileDrawerOpen(false);
           }}
@@ -903,9 +980,16 @@ export function LegalChatWorkspace({
                 <div className="w-8 h-8 rounded-full bg-slate-100 border border-slate-200 text-[#0F2544] flex items-center justify-center shrink-0">
                   <Scale className="w-4 h-4 animate-pulse" />
                 </div>
-                <div className="px-4 py-3 rounded-2xl bg-[#F7F8FA] border border-slate-200 text-xs sm:text-sm text-slate-600 flex items-center gap-2.5">
+                <div className="px-4 py-3 rounded-2xl bg-[#F7F8FA] border border-slate-200 text-xs sm:text-sm text-slate-600 flex items-center gap-3">
                   <span className="w-4 h-4 rounded-full border-2 border-[#0F2544] border-t-transparent animate-spin shrink-0" />
                   <span>Đang tra cứu văn bản và kiểm chứng trích dẫn pháp lý...</span>
+                  <button
+                    type="button"
+                    onClick={cancelActiveRequest}
+                    className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 shrink-0"
+                  >
+                    Hủy
+                  </button>
                 </div>
               </div>
             )}

@@ -54,6 +54,199 @@ class RuntimeState:
 runtime_state = RuntimeState()
 
 
+def _map_team_status_to_internal(status_val: str | None) -> str:
+    up = str(status_val or "").upper()
+    if up == "VALID":
+        return "PASS"
+    if up == "INVALID":
+        return "FAIL"
+    if up == "PARTIALLY_VALID":
+        return "NEEDS_REVIEW"
+    return "UNVERIFIED"
+
+
+def _map_internal_status_to_team(status_val: str | None) -> str:
+    up = str(status_val or "").upper()
+    if up == "PASS":
+        return "VALID"
+    if up == "FAIL":
+        return "INVALID"
+    if up == "NEEDS_REVIEW":
+        return "PARTIALLY_VALID"
+    return "NOT_VALIDATED"
+
+
+def find_existing_ask_v1_turn(
+    db: Session,
+    request_id: str | None,
+    current_user: UserORM | None,
+) -> dict | None:
+    """Chống gọi Agent 2 lần và chống ghi trùng lịch sử nếu client gửi lại cùng request_id."""
+    if not request_id or not request_id.strip():
+        return None
+    row = db.get(QueryHistoryORM, request_id.strip())
+    if row is None:
+        return None
+    uid = current_user.id if current_user else None
+    if row.user_id != uid:
+        return None
+    cits = json.loads(row.citations_json or "[]")
+    structured = json.loads(row.structured_result_json or "{}")
+    return {
+        "answer": row.answer,
+        "citations": [
+            {
+                "document_id": c.get("document_id"),
+                "version_id": c.get("version_id"),
+                "chunk_id": c.get("chunk_id"),
+                "document_name": c.get("document_name") or "Văn bản pháp luật",
+                "document_number": c.get("document_number"),
+                "article": c.get("article"),
+                "clause": c.get("clause"),
+                "point": c.get("point"),
+                "url": c.get("source_url") or c.get("url"),
+                "issue_date": c.get("issue_date"),
+                "effective_date": c.get("effective_date"),
+                "excerpt": c.get("evidence") or c.get("excerpt") or "",
+                "validation_status": _map_internal_status_to_team(c.get("validation_status")),
+            }
+            for c in cits
+        ],
+        "citation_status": _map_internal_status_to_team(row.citation_status),
+        "request_id": row.id,
+        "conversation_id": row.conversation_id,
+        "as_of_date": structured.get("as_of_date"),
+        "app_mode": row.app_mode,
+        "is_mock": bool(row.is_mock),
+        "self_correction_attempts": int((json.loads(row.self_correction_json or "{}")).get("attempts") or 0),
+        "limitations": structured.get("limitations") or [],
+    }
+
+
+def persist_ask_v1_turn(
+    db: Session,
+    *,
+    question: str,
+    ask_response: dict,
+    current_user: UserORM | None,
+    elapsed_ms: int,
+    as_of_date: str | None = None,
+) -> dict:
+    """
+    Thống nhất lưu trữ lịch sử, hội thoại, citation logs và Admin telemetry cho `POST /api/v1/ask`
+    cùng hệ bảng với `POST /api/chat` (chống trùng request_id, cách ly theo user_id).
+    """
+    settings = get_settings()
+    req_id = str(ask_response.get("request_id") or f"REQ-{uuid.uuid4().hex[:10].upper()}")
+    conv_id = str(ask_response.get("conversation_id") or f"CONV-{uuid.uuid4().hex[:10].upper()}")
+    ask_response["request_id"] = req_id
+    ask_response["conversation_id"] = conv_id
+
+    # Chống ghi trùng request_id
+    if db.get(QueryHistoryORM, req_id) is not None:
+        return ask_response
+
+    user_id = current_user.id if current_user else None
+    internal_status = _map_team_status_to_internal(ask_response.get("citation_status"))
+    now = datetime.now(timezone.utc)
+    is_mock = bool(ask_response.get("is_mock", False))
+    app_mode = str(ask_response.get("app_mode") or runtime_state.app_mode or "live")
+    attempts = int(ask_response.get("self_correction_attempts") or 0)
+    raw_citations = ask_response.get("citations") or []
+
+    mapped_citations = []
+    for c in raw_citations:
+        cd = c.model_dump() if hasattr(c, "model_dump") else dict(c)
+        mapped_citations.append(
+            {
+                "document_id": cd.get("document_id"),
+                "version_id": cd.get("version_id"),
+                "chunk_id": cd.get("chunk_id"),
+                "document_name": cd.get("document_name") or "Văn bản pháp luật",
+                "document_number": cd.get("document_number"),
+                "article": cd.get("article"),
+                "clause": cd.get("clause"),
+                "point": cd.get("point"),
+                "evidence": cd.get("excerpt") or "",
+                "quoted_text": cd.get("excerpt") or "",
+                "source_url": cd.get("url"),
+                "issue_date": cd.get("issue_date"),
+                "effective_date": cd.get("effective_date"),
+                "validation_status": _map_team_status_to_internal(cd.get("validation_status")),
+            }
+        )
+
+    structured_payload = {
+        "as_of_date": as_of_date or ask_response.get("as_of_date"),
+        "llm_model": runtime_state.llm_model or settings.llm_model,
+        "conclusion": ask_response.get("answer") or "",
+        "explanation": "",
+        "limitations": ask_response.get("limitations") or [],
+        "verification_label": str(ask_response.get("citation_status") or "NOT_VALIDATED"),
+    }
+
+    db.add(
+        QueryHistoryORM(
+            id=req_id,
+            conversation_id=conv_id,
+            user_id=user_id,
+            question=question,
+            answer=str(ask_response.get("answer") or ""),
+            analysis_json="[]",
+            citations_json=json.dumps(mapped_citations, ensure_ascii=False),
+            citation_status=internal_status,
+            self_correction_json=json.dumps(
+                {"attempts": attempts, "performed": attempts > 0, "max_attempts": attempts, "steps": []},
+                ensure_ascii=False,
+            ),
+            pipeline_trace_json="[]",
+            structured_result_json=json.dumps(structured_payload, ensure_ascii=False),
+            is_mock=is_mock,
+            app_mode=app_mode,
+            processing_time_ms=max(0, int(elapsed_ms)),
+            created_at=now,
+        )
+    )
+    db.add(
+        AgentRunLogORM(
+            id=f"AGT-{uuid.uuid4().hex[:10].upper()}",
+            request_id=req_id,
+            conversation_id=conv_id,
+            user_id=user_id,
+            question=question,
+            stages_json="[]",
+            overall_status=internal_status,
+            self_correction_attempts=attempts,
+            error_message=None,
+            latency_ms=max(0, int(elapsed_ms)),
+            is_mock=is_mock,
+            created_at=now,
+        )
+    )
+    for mc in mapped_citations:
+        db.add(
+            CitationRecordORM(
+                id=f"CIT-{uuid.uuid4().hex[:10].upper()}",
+                request_id=req_id,
+                question=question,
+                claim=question[:240],
+                document_name=mc["document_name"],
+                document_number=mc.get("document_number"),
+                article=mc.get("article"),
+                clause=mc.get("clause"),
+                point=mc.get("point"),
+                evidence=mc.get("evidence") or "",
+                validation_status=mc["validation_status"],
+                validation_reason="Đồng bộ từ POST /api/v1/ask",
+                relevance_score=None,
+                is_mock=is_mock,
+                created_at=now,
+            )
+        )
+    db.commit()
+    return ask_response
+
+
 def process_chat(
     db: Session,
     request: ChatRequest,
