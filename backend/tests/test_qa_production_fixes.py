@@ -878,3 +878,33 @@ def test_pr66_concurrent_idempotency_conflict_isolation_and_db_save_failure(monk
     assert "Nghị định 168/2024/NĐ-CP" in body_fail["answer"]
     assert body_fail["history_saved"] is False
     assert body_fail["history_save_error"]
+
+
+def test_guest_session_isolation_and_conversation_id_fingerprint():
+    """[NV1-NV2] Hai phiên khách khác nhau KHÔNG dùng chung user_scope='guest'; đổi conversation_id với cùng request_id phải báo 409."""
+    from backend.app.services.chat_service import (
+        IdempotencyConflictError,
+        acquire_inflight_slot,
+        release_inflight_slot,
+        resolve_principal_scope,
+    )
+
+    s_a = resolve_principal_scope(None, "guest-session-A")
+    s_b = resolve_principal_scope(None, "guest-session-B")
+    s_anon_1 = resolve_principal_scope(None, None)
+    s_anon_2 = resolve_principal_scope(None, None)
+    assert s_a != s_b
+    assert s_a.startswith("guest:") and "guest-session-A" not in s_a  # Đã hash HMAC, không lộ raw header
+    assert s_anon_1 != s_anon_2  # Khách không header cũng không bao giờ dùng chung 'guest'
+
+    # Guest A giữ slot REQ-SHARED -> Guest B vẫn được phép chạy độc lập (không nhận dữ liệu Guest A)
+    lead_a, slot_a = acquire_inflight_slot("REQ-SHARED", None, "Câu hỏi?", None, conversation_id="CONV-A", principal_scope=s_a)
+    lead_b, slot_b = acquire_inflight_slot("REQ-SHARED", None, "Câu hỏi?", None, conversation_id="CONV-A", principal_scope=s_b)
+    assert lead_a is True and lead_b is True
+
+    # Guest A đổi conversation_id với cùng request_id -> IdempotencyConflictError
+    with pytest.raises(IdempotencyConflictError):
+        acquire_inflight_slot("REQ-SHARED", None, "Câu hỏi?", None, conversation_id="CONV-OTHER", principal_scope=s_a)
+
+    release_inflight_slot("REQ-SHARED", None, slot_a, principal_scope=s_a, result={"ok": "A"})
+    release_inflight_slot("REQ-SHARED", None, slot_b, principal_scope=s_b, result={"ok": "B"})

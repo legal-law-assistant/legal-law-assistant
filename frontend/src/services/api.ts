@@ -210,7 +210,20 @@ export async function apiFetch<T>(
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const token = getStoredToken();
   const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
-  if (token) baseHeaders['Authorization'] = `Bearer ${token}`;
+  if (token) {
+    baseHeaders['Authorization'] = `Bearer ${token}`;
+  } else if (typeof window !== 'undefined') {
+    const gKey = 'legal_ai_guest_session_id';
+    let guestId = window.sessionStorage.getItem(gKey);
+    if (!guestId) {
+      guestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `guest-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(gKey, guestId);
+    }
+    baseHeaders['X-Guest-Session'] = guestId;
+  }
 
   const method = (init?.method || 'GET').toUpperCase();
   // Không hạ timeout xuống 10s (bảo toàn ngân sách exact_evidence >=12s cho Agent/Gemini)

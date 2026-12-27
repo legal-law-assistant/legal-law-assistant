@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
@@ -366,6 +366,7 @@ def chat_endpoint(
 
 @router.post("/api/v1/ask", tags=["Legal Chat"])
 def ask_v1_endpoint(
+    http_request: Request,
     request: dict[str, Any] = Body(...),
     current_user: UserORM | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
@@ -385,6 +386,7 @@ def ask_v1_endpoint(
         load_server_conversation_history,
         persist_ask_v1_turn,
         release_inflight_slot,
+        resolve_principal_scope,
     )
     import logging as _logging
 
@@ -397,6 +399,9 @@ def ask_v1_endpoint(
             status_code=422,
             detail=[{"loc": list(e.get("loc", ())), "msg": e.get("msg", "Dữ liệu không hợp lệ")} for e in exc.errors()],
         ) from exc
+
+    guest_header = http_request.headers.get("X-Guest-Session") if http_request is not None else None
+    principal_scope = resolve_principal_scope(current_user, guest_header)
 
     # 1. Chống gửi trùng request_id trong DB (kiểm tra cả user_id và nội dung câu hỏi/as_of_date)
     if req.request_id:
@@ -411,7 +416,14 @@ def ask_v1_endpoint(
 
     # 1b. Single-flight lock cho các request ĐỒNG THỜI cùng request_id -> chỉ gọi Agent/Gemini đúng 1 lần
     try:
-        is_leader, slot = acquire_inflight_slot(req.request_id, current_user, req.question, req.as_of_date)
+        is_leader, slot = acquire_inflight_slot(
+            req.request_id,
+            current_user,
+            req.question,
+            req.as_of_date,
+            conversation_id=req.conversation_id,
+            principal_scope=principal_scope,
+        )
     except IdempotencyConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not is_leader and slot is not None:
@@ -455,10 +467,10 @@ def ask_v1_endpoint(
             resp_dict["history_saved"] = False
             resp_dict["history_save_error"] = "Không thể lưu lịch sử vào cơ sở dữ liệu; câu trả lời hiện tại vẫn được giữ nguyên."
 
-        release_inflight_slot(req.request_id, current_user, slot, result=resp_dict)
+        release_inflight_slot(req.request_id, current_user, slot, principal_scope=principal_scope, result=resp_dict)
         return AskResponse(**resp_dict)
     except Exception as exc:
-        release_inflight_slot(req.request_id, current_user, slot, error=exc)
+        release_inflight_slot(req.request_id, current_user, slot, principal_scope=principal_scope, error=exc)
         raise
 
 

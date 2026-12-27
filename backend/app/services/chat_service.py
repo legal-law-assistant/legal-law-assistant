@@ -21,9 +21,35 @@ _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_SLOTS: dict[tuple[str, str], dict] = {}
 
 
-def _request_fingerprint(question: str, as_of_date: str | None) -> str:
-    norm = f"{(question or '').strip()}|{(as_of_date or '').strip()}"
+def _request_fingerprint(
+    question: str,
+    as_of_date: str | None,
+    conversation_id: str | None = None,
+) -> str:
+    norm = f"{(question or '').strip()}|{(as_of_date or '').strip()}|{(conversation_id or '').strip()}"
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def resolve_principal_scope(
+    current_user: UserORM | None,
+    guest_session_header: str | None = None,
+) -> str:
+    """
+    Trả về định danh scope duy nhất cho người dùng đăng nhập hoặc phiên khách:
+    - Đã đăng nhập: `user:<user_id>` (chỉ tin JWT đã xác thực ở Backend).
+    - Khách có `X-Guest-Session`: HMAC-SHA256 của token bằng `secret_key` -> không thể giả mạo scope của khách khác.
+    - Khách không gửi header: scope tạm duy nhất theo request (`guest:anon:<uuid>`) -> không bao giờ dùng chung `"guest"`.
+    """
+    import hmac
+
+    if current_user is not None:
+        return f"user:{current_user.id}"
+    raw_guest = (guest_session_header or "").strip()
+    if raw_guest:
+        secret = get_settings().jwt_secret_key.encode("utf-8")
+        digest = hmac.new(secret, raw_guest.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        return f"guest:{digest}"
+    return f"guest:anon:{uuid.uuid4().hex}"
 
 
 def acquire_inflight_slot(
@@ -31,19 +57,24 @@ def acquire_inflight_slot(
     current_user: UserORM | None,
     question: str,
     as_of_date: str | None,
+    *,
+    conversation_id: str | None = None,
+    principal_scope: str | None = None,
 ) -> tuple[bool, dict | None]:
     """
     Single-flight coordinator chống gọi Agent/Gemini trùng khi nhiều request đồng thời gửi cùng request_id:
     - Trả `(True, slot)` cho leader (được phép gọi Agent 1 lần duy nhất).
     - Follower chờ leader hoàn tất rồi nhận lại kết quả `(False, result_dict)` mà không gọi Agent lần 2.
-    - Nếu cùng request_id nhưng khác nội dung câu hỏi/as_of_date -> raise IdempotencyConflictError (HTTP 409).
+    - Nếu cùng request_id nhưng khác nội dung câu hỏi / conversation_id / as_of_date -> raise IdempotencyConflictError (HTTP 409).
+    - Lưu ý serverless: khóa RAM chỉ bảo vệ trong 1 worker process; chống trùng xuyên instance hiện dựa vào
+      DB primary key `QueryHistoryORM.id` (chưa tự đổi schema Supabase để thêm bảng `idempotency_keys`).
     """
     rid = (request_id or "").strip()
     if not rid:
         return True, None
-    user_scope = current_user.id if current_user is not None else "guest"
+    user_scope = principal_scope or resolve_principal_scope(current_user)
     key = (user_scope, rid)
-    fp = _request_fingerprint(question, as_of_date)
+    fp = _request_fingerprint(question, as_of_date, conversation_id)
 
     with _INFLIGHT_LOCK:
         existing = _INFLIGHT_SLOTS.get(key)
@@ -52,7 +83,9 @@ def acquire_inflight_slot(
             _INFLIGHT_SLOTS[key] = slot
             return True, slot
         if existing["fp"] != fp:
-            raise IdempotencyConflictError("Trùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.")
+            raise IdempotencyConflictError(
+                "Trùng request_id nhưng nội dung câu hỏi, conversation_id hoặc ngày hiệu lực khác nhau."
+            )
         wait_event = existing["event"]
 
     wait_event.wait(timeout=95.0)
@@ -68,13 +101,14 @@ def release_inflight_slot(
     current_user: UserORM | None,
     slot: dict | None,
     *,
+    principal_scope: str | None = None,
     result: dict | None = None,
     error: Exception | None = None,
 ) -> None:
     if slot is None:
         return
     rid = (request_id or "").strip()
-    user_scope = current_user.id if current_user is not None else "guest"
+    user_scope = principal_scope or resolve_principal_scope(current_user)
     slot["result"] = dict(result) if isinstance(result, dict) else result
     slot["error"] = error
     slot["event"].set()
