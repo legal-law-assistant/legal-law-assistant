@@ -20,6 +20,11 @@ import json
 import re
 from pathlib import Path
 
+try:
+    from .hieu_luc import gan_metadata
+except ImportError:
+    from hieu_luc import gan_metadata
+
 
 def split_sentences(text: str, max_chars: int) -> list[str]:
     """Cắt đoạn quá dài theo câu/dấu chấm phẩy, gói lại không vượt max_chars."""
@@ -148,6 +153,7 @@ def make_chunks(doc: dict, max_chars: int):
                 "la_vbhn": doc.get("la_vbhn", False),
                 "la_van_ban_sua_doi": doc.get("la_van_ban_sua_doi", False),
                 "file_goc": doc.get("file_goc", ""),
+                "ngay_ban_hanh": doc.get("ngay_ban_hanh", ""),
                 "phan": d.get("phan", 0),
                 "ten_phan": ten_phan,
                 "chuong": d.get("chuong", ""),
@@ -176,17 +182,24 @@ def main():
     n, lens, per_doc = 0, [], []
     used_ids: set[str] = set()
     so_hieu_files: dict[str, list[str]] = {}
+    # bo_sung_ngay_ban_hanh.py ghi file này; đọc lại để chia chunk lần nữa không làm mất ngày ban hành
+    f_ngay = out / "ngay_ban_hanh.json"
+    ngay_da_co = json.loads(f_ngay.read_text(encoding="utf-8")) if f_ngay.exists() else {}
     with open(out / "chunks.jsonl", "w", encoding="utf-8") as f:
         for p in files:
             doc = json.loads(p.read_text(encoding="utf-8"))
-            cnt = 0
-            for c in make_chunks(doc, a.max_chars):
+            doc["ngay_ban_hanh"] = doc.get("ngay_ban_hanh") or ngay_da_co.get(doc.get("file_goc"), "")
+            chunks = list(make_chunks(doc, a.max_chars))
+            for c in chunks:
                 if c["chunk_id"] in used_ids:  # hai file trùng số hiệu: thêm hậu tố để không ghi đè nhau khi nạp Qdrant
                     c["chunk_id"] = f"{c['chunk_id']}__{slug_file(doc.get('file_goc', p.stem))}"
                 used_ids.add(c["chunk_id"])
+            if chunks:
+                gan_metadata(chunks)
+            for c in chunks:
                 f.write(json.dumps(c, ensure_ascii=False) + "\n")
                 lens.append(len(c["text"]))
-                cnt += 1
+            cnt = len(chunks)
             n += cnt
             per_doc.append((doc.get("file_goc", p.name), len(doc.get("dieu", [])), cnt))
             so_hieu_files.setdefault(doc.get("so_hieu") or doc.get("file_goc", p.name), []).append(doc.get("file_goc", p.name))
