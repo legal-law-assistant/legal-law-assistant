@@ -96,3 +96,25 @@ def article_clause_pairs(text: str) -> list[tuple[str, int]]:
                 if pair not in pairs:
                     pairs.append(pair)
     return pairs
+OUTSIDE_CORPUS_ANSWER = (
+    "Câu hỏi thuộc lĩnh vực pháp luật ngoài phạm vi dữ liệu hiện có của hệ thống "
+    "(Dân sự, Giao thông, Giáo dục, Lao động). Chưa đủ căn cứ để trả lời."
+)
+
+
+def is_clearly_outside_corpus(question: str) -> bool:
+    """Block unambiguous criminal-law questions, not civil/labor consequences."""
+    q = normalize_vi(question)
+    if re.search(r"\b(?:boi thuong|sa thai|ky luat lao dong|hop dong|trach nhiem dan su|"
+                 r"bao hiem|tien luong|giao thong|tai nan)\b", q):
+        return False
+    return bool(re.search(r"\b(?:bo luat hinh su|trach nhiem hinh su|phat tu|an tu|"
+                          r"di tu|toi trom cap tai san|toi cuop tai san)\b", q))
+
+
+def is_outside_supported_scope(question: str) -> bool:
+    return is_clearly_non_legal(question) or is_clearly_outside_corpus(question)
+
+
+def scope_refusal(question: str) -> str:
+    return OUTSIDE_CORPUS_ANSWER if is_clearly_outside_corpus(question) else OUT_OF_SCOPE_ANSWER

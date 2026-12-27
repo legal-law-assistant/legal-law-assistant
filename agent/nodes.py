@@ -8,11 +8,12 @@ import os
 from typing import Any
 
 from agent.citation_validator import CitationValidator
-from agent.answer_guards import OUT_OF_SCOPE_ANSWER, is_clearly_non_legal
+from agent.answer_guards import is_outside_supported_scope, scope_refusal
+from agent.exact_evidence import target_for, fetch_exact
 from agent.config import AgentConfig
 from agent.llm import BaseLLMClient, DeterministicLegalLLM, GeminiAPIError, create_llm_client
 import httpx
-from agent.retriever import BaseRetriever, MultiDocumentRetriever, build_retriever
+from agent.retriever import BaseRetriever, MultiDocumentRetriever, RagCallableAdapter, build_retriever
 from agent.schemas import LegalDocumentChunk, LegalIssue, ValidationResult
 from agent.state import AgentState
 from agent.partial_response import verified_partial
@@ -343,7 +344,7 @@ class AgentNodes:
     def decompose_issues(self, state: AgentState) -> AgentState:
         """Phân rã câu hỏi pháp luật thành các vấn đề con và sub-queries."""
         question = state["question"].strip()
-        if is_clearly_non_legal(question):
+        if is_outside_supported_scope(question):
             return {**state, "legal_issues": [], "sub_queries": [],
                     "trace": [*(state.get("trace") or []), "decompose_issues(out_of_scope)"]}
         domains = state.get("domains") or _detect_domains(question)
@@ -354,7 +355,21 @@ class AgentNodes:
         q_norm = normalize_vi(question)
         simple = not (state.get("question_analysis") or {}).get("is_multi_aspect", False)
         targeted = False
-        if simple and domains == ["lao_dong"] and "nguoi lao dong" in q_norm and "don phuong" in q_norm and "bao truoc" in q_norm:
+        exact_plan = target_for(question, domains, not simple)
+        if exact_plan and exact_plan.kind == "traffic_signal" and not isinstance(self.llm, DeterministicLegalLLM):
+            issues = [LegalIssue(issue_id="target_traffic_signal", description="Mức phạt đúng phương tiện và hành vi",
+                domain="giao_thong", sub_query="Nghị định 168/2024/NĐ-CP Điều 7 điểm c khoản 7 không chấp hành hiệu lệnh của đèn tín hiệu giao thông xe mô tô xe gắn máy phạt tiền",
+                target_doc_codes=["GT06"], target_articles=["Điều 7"])]
+            targeted = True
+        elif exact_plan and exact_plan.kind == "labor_notice" and not isinstance(self.llm, DeterministicLegalLLM):
+            issues = [LegalIssue(issue_id="target_labor_notice", description="Thời hạn báo trước và các trường hợp không cần báo trước",
+                domain="lao_dong", sub_query="Bộ luật Lao động 45/2019/QH14 Điều 35 quyền đơn phương chấm dứt hợp đồng lao động báo trước khoản 1 khoản 2",
+                target_doc_codes=["LD01"], target_articles=["Điều 35"]),
+                LegalIssue(issue_id="target_labor_special", description="Thời hạn báo trước với ngành nghề công việc đặc thù",
+                domain="lao_dong", sub_query="Nghị định 145/2020/NĐ-CP Điều 7 thời hạn báo trước ngành nghề công việc đặc thù",
+                target_articles=["Điều 7"])]
+            targeted = True
+        elif isinstance(self.llm, DeterministicLegalLLM) and simple and domains == ["lao_dong"] and "nguoi lao dong" in q_norm and "don phuong" in q_norm and "bao truoc" in q_norm:
             issues = [LegalIssue(issue_id="target_labor_notice", description="Thời hạn báo trước và điều kiện áp dụng",
                 domain="lao_dong", sub_query="Bộ luật Lao động 45/2019/QH14 Điều 35 quyền đơn phương chấm dứt hợp đồng lao động báo trước",
                 target_doc_codes=["LD01"], target_articles=["Điều 35"])]
@@ -422,7 +437,7 @@ class AgentNodes:
     def retrieve_documents(self, state: AgentState) -> AgentState:
         """Truy xuất và hợp nhất tài liệu từ nhiều văn bản cho tình huống pháp luật."""
         question = state["question"]
-        if is_clearly_non_legal(question):
+        if is_outside_supported_scope(question):
             return {**state, "documents": [], "evidence_by_issue": {},
                     "trace": [*(state.get("trace") or []), "retrieve_documents(out_of_scope)"]}
         issues = state.get("legal_issues") or [
@@ -433,6 +448,24 @@ class AgentNodes:
                 sub_query=question,
             )
         ]
+
+        # Real cloud adapter only: no SQL access during mock/unit-test runs.
+        plan = target_for(question, state.get("domains") or [],
+                          bool((state.get("question_analysis") or {}).get("is_multi_aspect")))
+        if (plan and self.config.resolve_provider() != "mock"
+                and isinstance(self.multi_retriever.base_retriever, RagCallableAdapter)
+                and not isinstance(self.llm, DeterministicLegalLLM)):
+            old_docs = state.get("documents") or []
+            if (state.get("needs_re_retrieval") and old_docs
+                    and all((d.metadata or {}).get("agent_exact_kind") == plan.kind for d in old_docs)):
+                exact_docs = old_docs  # keep stable source IDs during a correction attempt
+            else:
+                exact_docs = fetch_exact(plan, remaining_seconds())
+            if exact_docs:
+                trace = [*(state.get("trace") or []), f"retrieve_documents(exact={plan.kind}, docs={len(exact_docs)})"]
+                return {**state, "documents": exact_docs,
+                        "evidence_by_issue": {"exact_" + plan.kind: [d.chunk_id for d in exact_docs]},
+                        "needs_re_retrieval": False, "trace": trace}
 
         extra_queries: list[str] = []
         existing_docs: list[LegalDocumentChunk] | None = None
@@ -482,8 +515,8 @@ class AgentNodes:
             )
             documents = scoped_docs
 
-        if is_clearly_non_legal(question):
-            return {**state, "documents": [], "generation": OUT_OF_SCOPE_ANSWER, "extracted_citations": [],
+        if is_outside_supported_scope(question):
+            return {**state, "documents": [], "generation": scope_refusal(question), "extracted_citations": [],
                     "trace": [*(state.get("trace") or []), "generate_answer(out_of_scope)"]}
 
         if not documents:
@@ -517,6 +550,13 @@ class AgentNodes:
                 meta_parts.append(doc.clause)
             if doc.point:
                 meta_parts.append(doc.point)
+            if (doc.metadata or {}).get("agent_exact_kind"):
+                if doc.topic:
+                    meta_parts.append(f"Tên Điều: {doc.topic}")
+                focus = (doc.metadata or {}).get("agent_focus_clause")
+                point = (doc.metadata or {}).get("agent_focus_point")
+                if focus and point:
+                    meta_parts.append(f"Trọng tâm: Điểm {point} Khoản {focus}")
             if doc.phan is not None and doc.phan > 0:
                 meta_parts.append(f"Phần {doc.phan}" + (f" ({doc.ten_phan})" if doc.ten_phan else ""))
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
@@ -571,6 +611,24 @@ class AgentNodes:
             "12. Trả lời đúng trọng tâm; không thêm ví dụ, đối tượng khác hoặc kết luận lặp lại "
             "nếu không cần thiết. Giữ điều kiện, ngoại lệ và các nguồn cần thiết để tránh hiểu nhầm."
         )
+        exact_kinds = {(d.metadata or {}).get("agent_exact_kind") for d in documents}
+        if exact_kinds == {"traffic_signal"}:
+            system_prompt += (
+                "\nĐÂY LÀ CÂU HỎI MỨC PHẠT: chỉ trả lời đúng hành vi, đúng phương tiện và "
+                "đầy đủ hai cận của mức tiền nằm trong cùng Khoản. Dùng một dòng: "
+                "Theo Điểm ... Khoản ... Điều ... Nghị định ... [Nguồn 1]: nội dung. "
+                "Không lấy mức tiền của Khoản kế bên, không thêm điểm GPLX hoặc tình huống khác khi không được hỏi. "
+                "Tên Điều xác định loại phương tiện; trọng tâm metadata chỉ là chỉ dẫn đọc đoạn gốc."
+            )
+        elif exact_kinds == {"labor_notice"}:
+            system_prompt += (
+                "\nĐÂY LÀ CÂU HỎI THỜI HẠN BÁO TRƯỚC: trả lời mỗi loại hợp đồng bằng một dòng "
+                "riêng có Điểm/Khoản/Điều và [Nguồn i] khớp. Phân biệt ngày với ngày làm việc. "
+                "Nêu điều kiện không cần báo trước và nghề đặc thù khi có căn cứ; nếu nêu ví dụ, "
+                "ghi rõ là ví dụ chứ không phải danh sách đầy đủ. Chỉ trích dẫn chính Điều/Khoản "
+                "của đoạn đang dùng, không thêm các Điều nhắc chéo nếu không cần. "
+                "Không lặp kết luận. Ưu tiên thứ tự nguồn 1, 2, 3."
+            )
         user_prompt = (
             f"Câu hỏi: {question}\n\n"
             f"Các khía cạnh cần kiểm tra:\n{issues_summary}\n\n"
@@ -663,7 +721,7 @@ class AgentNodes:
             )
         needs_re_retrieval = (not val_result.is_valid and not state.get("generation_error")
                               and remaining_seconds() >= 12.0 and retry_count < max_retries
-                              and not is_clearly_non_legal(question))
+                              and not is_outside_supported_scope(question))
         next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count
         self_corrected = bool(state.get("self_corrected")) or (retry_count > 0 and val_result.is_valid)
 
@@ -726,7 +784,7 @@ class AgentNodes:
         # A rule-supported claim is not yet a semantic verdict. Salvage and verify a
         # clean independent subset only after the normal retry path is exhausted.
         if (val_dict.get("status") == "PARTIALLY_VALID" and not val_dict.get("invalid_citations")
-                and not is_clearly_non_legal(state["question"])):
+                and not is_outside_supported_scope(state["question"])):
             partial = verified_partial(state, self.citation_validator)
             if partial is not None:
                 answer, docs, citations, verdict = partial
@@ -738,8 +796,8 @@ class AgentNodes:
                         "explanation": verdict.reason, "trace": trace}
 
         # Do not expose an unsupported previous draft as a verified response.
-        if is_clearly_non_legal(state["question"]):
-            final_text = OUT_OF_SCOPE_ANSWER
+        if is_outside_supported_scope(state["question"]):
+            final_text = scope_refusal(state["question"])
             final_status = "NOT_VALIDATED"
         elif val_dict.get("status") == "NOT_VALIDATED":
             final_text = "Không đủ thông tin trong tài liệu để trả lời hoặc chưa hoàn thành kiểm chứng trích dẫn."
