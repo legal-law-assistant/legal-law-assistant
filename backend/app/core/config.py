@@ -51,10 +51,10 @@ class Settings(BaseSettings):
     )
 
     # LLM & Embedding (never hardcode API keys)
-    llm_provider: str = os.getenv("LLM_PROVIDER", "openai_compatible")
-    llm_model: str = os.getenv("LLM_MODEL", "gemini-2.0-flash")
+    llm_provider: str = os.getenv("LLM_PROVIDER") or ("gemini" if os.getenv("GOOGLE_API_KEY") else "openai_compatible")
+    llm_model: str = os.getenv("LLM_MODEL", "gemini-3.1-flash-lite")
     llm_base_url: str = os.getenv("LLM_BASE_URL", "")
-    llm_api_key: str = os.getenv("LLM_API_KEY", "")
+    llm_api_key: str = os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
     embedding_model: str = os.getenv(
         "EMBEDDING_MODEL",
         "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",

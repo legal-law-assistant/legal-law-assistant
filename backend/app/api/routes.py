@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -127,30 +128,57 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
     settings = get_settings()
     mode = runtime_state.app_mode
 
+    # Check Supabase Cloud integration status (never touch read-only local Qdrant on Vercel)
+    supa_connected = False
+    supa_docs = 0
+    supa_chunks = 0
+    try:
+        from backend.services.team_bridge import get_integration_status as _get_int_status
+        _int = _get_int_status()
+        supa_connected = bool(_int.get("supabase_connected"))
+        supa_docs = int(_int.get("supabase_documents") or 0)
+        supa_chunks = int(_int.get("supabase_chunks") or 0)
+    except Exception:
+        pass
+
     try:
         db.execute(text("SELECT 1"))
-        db_kind = "PostgreSQL" if settings.database_url.startswith("postgres") else "SQLite (local fallback)"
+        if supa_connected:
+            db_kind = f"Supabase PostgreSQL Cloud ({supa_docs} văn bản / {supa_chunks:,} chunks)"
+        elif settings.database_url.startswith("postgres"):
+            db_kind = "PostgreSQL"
+        else:
+            db_kind = "SQLite (local fallback)"
         db_item = ServiceHealthItem(name="Database", status="online", detail=f"Đang hoạt động ({db_kind})")
     except Exception as exc:
         db_item = ServiceHealthItem(name="Database", status="offline", detail=str(exc))
 
-    retriever = legal_ingestion_service.get_retriever()
-    qdrant_connected, qdrant_conn_detail = retriever.check_connection()
-    qdrant_has_vectors, qdrant_vec_detail = retriever.is_available()
-    qdrant_item = ServiceHealthItem(
-        name="Qdrant Vector DB",
-        status="online" if qdrant_connected else ("demo" if mode == "demo" else "offline"),
-        detail=qdrant_vec_detail if qdrant_has_vectors else qdrant_conn_detail,
-    )
+    if supa_connected:
+        qdrant_connected = True
+        qdrant_has_vectors = supa_chunks > 0
+        qdrant_item = ServiceHealthItem(
+            name="Supabase Vector / FTS",
+            status="online",
+            detail=f"Supabase Cloud FTS/pgvector: {supa_docs} văn bản / {supa_chunks:,} chunks sẵn sàng.",
+        )
+    else:
+        retriever = legal_ingestion_service.get_retriever()
+        qdrant_connected, qdrant_conn_detail = retriever.check_connection()
+        qdrant_has_vectors, qdrant_vec_detail = retriever.is_available()
+        qdrant_item = ServiceHealthItem(
+            name="Qdrant Vector DB",
+            status="online" if qdrant_connected else ("demo" if mode == "demo" else "offline"),
+            detail=qdrant_vec_detail if qdrant_has_vectors else qdrant_conn_detail,
+        )
 
-    llm_configured = bool(settings.llm_api_key.strip())
+    llm_configured = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
     llm_item = ServiceHealthItem(
         name="LLM Tiếng Việt",
         status="online" if llm_configured else ("demo" if mode == "demo" else "not_configured"),
         detail=(
-            f"Đã cấu hình model {runtime_state.llm_model}"
+            f"Đã cấu hình model {runtime_state.llm_model or settings.llm_model}"
             if llm_configured
-            else "Chưa cấu hình LLM_API_KEY trong biến môi trường (.env)"
+            else "Chưa cấu hình GOOGLE_API_KEY / LLM_API_KEY trong biến môi trường"
         ),
     )
 
@@ -166,16 +194,20 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
         llm=llm_item,
         rag=ServiceHealthItem(
             name="RAG Pipeline",
-            status="online" if qdrant_has_vectors else ("online" if qdrant_connected else "demo"),
+            status="online" if (supa_connected or qdrant_has_vectors or qdrant_connected) else "demo",
             detail=(
-                "Sẵn sàng truy xuất chunk pháp luật từ các phiên bản ACTIVE trên Qdrant."
-                if qdrant_has_vectors
-                else "Pipeline nạp & embedding đã sẵn sàng; cần nạp văn bản thật từ data/legal_documents/."
+                f"Sẵn sàng truy xuất {supa_chunks:,} chunks từ {supa_docs} văn bản trên Supabase Cloud."
+                if supa_connected
+                else (
+                    "Sẵn sàng truy xuất chunk pháp luật từ các phiên bản ACTIVE trên Qdrant."
+                    if qdrant_has_vectors
+                    else "Pipeline nạp & embedding đã sẵn sàng; cần nạp văn bản thật từ data/legal_documents/."
+                )
             ),
         ),
         agent=ServiceHealthItem(
             name="LangGraph Agent",
-            status="online" if (mode == "live" and qdrant_has_vectors) else "demo",
+            status="online" if (mode == "live" and llm_configured and (supa_connected or qdrant_has_vectors)) else "demo",
             detail=f"Luồng phân rã đa vấn đề + self-correction (tối đa {runtime_state.max_self_correction_attempts} lượt).",
         ),
         citation_validator=ServiceHealthItem(
@@ -184,7 +216,7 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
             detail="Rule-based 6 tiêu chí + LLM hook đã sẵn sàng (không tự gán PASS cho nguồn giả lập).",
         ),
         question_bank_loaded=loaded_q,
-        legal_corpus_loaded=docs.loaded,
+        legal_corpus_loaded=bool(docs.loaded or supa_docs > 0),
     )
 
 
