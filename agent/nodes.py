@@ -10,6 +10,9 @@ from typing import Any
 from agent.citation_validator import CitationValidator
 from agent.answer_guards import is_outside_supported_scope, scope_refusal
 from agent.exact_evidence import target_for, fetch_exact
+from agent.education_evidence import EDUCATION_KINDS, education_kind, education_issues, education_prompt
+from agent.evidence_priority import topic_hints
+from agent.llm_policy import stage_budget, MIN_ATTEMPT
 from agent.config import AgentConfig
 from agent.conversation_context import (date_kwargs, eligible_at, normalize_as_of_date,
     normalize_history, prompt_context, resolve_question, temporal_label, validation_kwargs)
@@ -370,7 +373,12 @@ class AgentNodes:
                   and not state.get("history_used") and not state.get("as_of_date"))
         targeted = False
         exact_plan = target_for(question, domains, not simple)
-        if exact_plan and exact_plan.kind == "traffic_signal" and not isinstance(self.llm, DeterministicLegalLLM):
+        if exact_plan and exact_plan.kind in EDUCATION_KINDS and not isinstance(self.llm, DeterministicLegalLLM):
+            # The two simple education intents have grounded article targets.
+            # Keep fallback RAG queries if read-only exact lookup is unavailable.
+            issues = education_issues(exact_plan.kind)
+            targeted = True
+        elif exact_plan and exact_plan.kind == "traffic_signal" and not isinstance(self.llm, DeterministicLegalLLM):
             issues = [LegalIssue(issue_id="target_traffic_signal", description="Mức phạt đúng phương tiện và hành vi",
                 domain="giao_thong", sub_query="Nghị định 168/2024/NĐ-CP Điều 7 điểm c khoản 7 không chấp hành hiệu lệnh của đèn tín hiệu giao thông xe mô tô xe gắn máy phạt tiền",
                 target_doc_codes=["GT06"], target_articles=["Điều 7"])]
@@ -397,8 +405,24 @@ class AgentNodes:
                 target_doc_codes=["GD07"], target_articles=["Điều 2"])]
             targeted = True
 
-        # Skip remote decomposition only where a known targeted query already exists.
-        if not targeted and not isinstance(self.llm, DeterministicLegalLLM):
+        # Grounded search hints augment the original question, never substitute answers.
+        # Keep existing multi-turn/temporal logic and deterministic offline benchmarks.
+        hints = []
+        if (not targeted and not state.get("history_used") and not state.get("as_of_date")
+                and not isinstance(self.llm, DeterministicLegalLLM)):
+            hints = topic_hints(question, domains)
+            if hints:
+                # Overall retrieval still searches the whole question. Reserve the bounded
+                # issue slots for specific article searches, preserving a general issue.
+                issues = [*hints, *issues][:4]
+                # For one unambiguous, short topic, targeted hints suffice. Do not skip
+                # decomposition for compound or contextual legal problems.
+                targeted = bool(simple and len(hints) == 1 and len(question) <= 200
+                                and not re.search(r"\b(?:va|hoac|dong thoi|ngoai ra)\b", q_norm)
+                                and question.count("?") <= 1)
+        # Decomposition is optional; keep time for generation and verification.
+        can_decompose = stage_budget("decompose", self.config.timeout_seconds, remaining_seconds()) >= MIN_ATTEMPT
+        if not targeted and not isinstance(self.llm, DeterministicLegalLLM) and can_decompose:
             context = prompt_context(state)
             llm_issues = self._llm_decompose(question, domains, context=context) if context else self._llm_decompose(question, domains)
             if llm_issues:
@@ -411,6 +435,10 @@ class AgentNodes:
 
         sub_queries = [iss.sub_query for iss in issues]
         trace = list(state.get("trace") or [])
+        if hints:
+            trace.append(f"decompose_issues(grounded_hints={len(hints)})")
+        if not can_decompose and not targeted:
+            trace.append("decompose_issues(optional_llm_skipped_budget)")
         trace.append(f"decompose_issues(count={len(issues)})")
         return {
             **state,
@@ -581,9 +609,9 @@ class AgentNodes:
                 meta_parts.append(doc.clause)
             if doc.point:
                 meta_parts.append(doc.point)
+            if doc.topic:
+                meta_parts.append(f"Tên Điều: {doc.topic}")
             if (doc.metadata or {}).get("agent_exact_kind"):
-                if doc.topic:
-                    meta_parts.append(f"Tên Điều: {doc.topic}")
                 focus = (doc.metadata or {}).get("agent_focus_clause")
                 point = (doc.metadata or {}).get("agent_focus_point")
                 if focus and point:
@@ -606,6 +634,7 @@ class AgentNodes:
                 f"- Lý do chưa đạt: {prev_val.get('reason', '')}\n"
                 f"- Trích dẫn lỗi cần loại bỏ/sửa: {prev_val.get('invalid_citations', [])}\n"
                 f"- Khẳng định thiếu căn cứ cần bỏ hoặc bổ sung nguồn: {prev_val.get('unsupported_claims', [])}\n"
+                f"- Điều kiện hoặc khía cạnh còn thiếu: {(prev_val.get('missing_aspects') or [])[:4]}\n"
                 "- Yêu cầu bắt buộc khi viết lại: Gắn đúng [Nguồn i] cho MỌI ý pháp lý, "
                 "sửa lại mọi cặp [Nguồn i] bị gán chéo giữa các văn bản, BỎ hoàn toàn nguồn ngoài lĩnh vực/lạc đề "
                 "và loại bỏ khẳng định không có trong nguồn (không tự thêm nội dung ngoài evidence).\n"
@@ -654,6 +683,16 @@ class AgentNodes:
                 "9. Chỉ áp dụng quy định có hiệu lực tại as_of_date; không áp dụng hồi tố bản sửa đổi mới.\n")
             system_prompt += ("\nĐối chiếu ngày hiệu lực và phiên bản của từng nguồn; ngày ban hành không phải ngày hiệu lực. "
                               "Không khẳng định văn bản vẫn có hiệu lực nếu nguồn chưa đủ dữ liệu.")
+        system_prompt += (
+            "\nChỉ dùng thẻ [Nguồn i] của lượt hiện tại. Mỗi dòng là một ý được nguồn hỗ trợ; "
+            "không ghi Khoản hoặc Điểm thuộc phần khác của văn bản. Không thêm điều luật nhắc chéo "
+            "như căn cứ trực tiếp nếu chưa có nguồn riêng. Trả lời đủ các điều kiện cần thiết, "
+            "không lặp lại nội dung và không chép nguyên cả văn bản."
+        )
+        if not state.get("history_used") and not state.get("as_of_date"):
+            kind = education_kind(question)
+            if kind:
+                system_prompt += education_prompt(kind)
         exact_kinds = {(d.metadata or {}).get("agent_exact_kind") for d in documents}
         if exact_kinds == {"traffic_signal"}:
             system_prompt += (
@@ -768,7 +807,14 @@ class AgentNodes:
                 [(v.claim[:500], v.issue_type, v.reason[:500], v.matched_chunk_ids)
                  for v in val_result.claim_verifications[:12]],
             )
+        # The HTTP layer already tries transient validation failures within its
+        # budget. A missing semantic verdict is not an evidence mismatch: do not
+        # spend another full retrieval/generation cycle on an unverified draft.
+        semantic_unavailable = (val_result.status == "NOT_VALIDATED" and
+                                any(m.startswith("LLM Validator: không nhận được kết quả")
+                                    for m in val_result.missing_aspects))
         needs_re_retrieval = (not val_result.is_valid and not state.get("generation_error")
+                              and not semantic_unavailable
                               and remaining_seconds() >= 12.0 and retry_count < max_retries
                               and not is_outside_supported_scope(question))
         next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count

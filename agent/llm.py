@@ -10,6 +10,8 @@ from typing import Any
 import httpx
 
 from agent.config import AgentConfig
+from agent.llm_policy import (stage_budget, available_time, attempt_timeout,
+                              retry_delay, can_retry, MIN_ATTEMPT)
 from agent.text_utils import extract_article_refs, normalize_vi, tokenize_vi
 
 
@@ -91,31 +93,41 @@ class GeminiRESTClient(BaseLLMClient):
         logger = logging.getLogger(__name__)
         stage = ("validate" if "CITATION_VALIDATOR" in system_prompt else
                  "decompose" if "phân rã câu hỏi" in system_prompt else "generate")
-        # One HTTP retry at most for 429; bound backoff by the remaining per-call budget.
+        # One HTTP retry at most, bounded by the stage and request budgets.
+        # Generation cannot spend the time reserved for semantic verification.
         started = time.monotonic()
         from agent.request_budget import remaining_seconds
-        stage_cap = {"decompose": 8.0, "generate": 20.0, "validate": 12.0}[stage]
-        budget = min(float(self.timeout_seconds), stage_cap, remaining_seconds())
+        budget = stage_budget(stage, self.timeout_seconds, remaining_seconds())
+        transient_errors = (httpx.ReadTimeout, httpx.ConnectTimeout, httpx.ReadError,
+                            httpx.ConnectError, httpx.RemoteProtocolError)
         for attempt in range(2):
-            remaining = min(budget - (time.monotonic() - started), remaining_seconds())
-            if remaining <= 0:
-                raise GeminiAPIError(f"Gemini model={self.model}: request budget exhausted")
+            remaining = available_time(stage, budget, time.monotonic() - started, remaining_seconds())
+            if remaining < MIN_ATTEMPT:
+                raise GeminiAPIError(f"Gemini model={self.model}: request budget exhausted (stage={stage})")
+            timeout = attempt_timeout(stage, attempt, remaining)
             call_started = time.monotonic()
             try:
-                with httpx.Client(timeout=httpx.Timeout(remaining, connect=min(5.0, remaining))) as client:
+                with httpx.Client(timeout=httpx.Timeout(timeout, connect=min(2.5, timeout))) as client:
                     resp = client.post(url, json=payload, headers=headers)
             except httpx.HTTPError as exc:
-                logger.warning("agent_gemini stage=%s http_attempt=%d error=%s elapsed_ms=%.1f",
-                               stage, attempt + 1, type(exc).__name__, (time.monotonic()-call_started)*1000)
-                raise GeminiAPIError(f"Gemini model={self.model}: {type(exc).__name__}") from exc
-            logger.info("agent_gemini stage=%s http_attempt=%d status=%d elapsed_ms=%.1f",
-                        stage, attempt + 1, resp.status_code, (time.monotonic()-call_started)*1000)
-            if resp.status_code == 429 and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                wait_s = float(retry_after) if retry_after and retry_after.isdigit() else 2.0
-                if wait_s <= 3.0 and time.monotonic() - started + wait_s < budget:
-                    time.sleep(wait_s)
+                left = available_time(stage, budget, time.monotonic() - started, remaining_seconds())
+                retry = isinstance(exc, transient_errors) and can_retry(attempt, left, 0.15)
+                logger.warning("agent_gemini stage=%s http_attempt=%d error=%s elapsed_ms=%.1f timeout_s=%.2f remaining_s=%.2f retry=%s",
+                               stage, attempt + 1, type(exc).__name__, (time.monotonic()-call_started)*1000,
+                               timeout, left, retry)
+                if retry:
+                    time.sleep(0.15)
                     continue
+                raise GeminiAPIError(f"Gemini model={self.model}: {type(exc).__name__} (stage={stage})") from exc
+            logger.info("agent_gemini stage=%s http_attempt=%d status=%d elapsed_ms=%.1f timeout_s=%.2f",
+                        stage, attempt + 1, resp.status_code, (time.monotonic()-call_started)*1000, timeout)
+            left = available_time(stage, budget, time.monotonic() - started, remaining_seconds())
+            wait_s = retry_delay(resp.status_code, resp.headers.get("Retry-After"))
+            if wait_s is not None and can_retry(attempt, left, wait_s):
+                logger.info("agent_gemini_retry stage=%s http_status=%d remaining_s=%.2f backoff_s=%.2f",
+                            stage, resp.status_code, left, wait_s)
+                time.sleep(wait_s)
+                continue
             if resp.is_error:
                 try:
                     error = resp.json().get("error", {})
@@ -127,13 +139,15 @@ class GeminiRESTClient(BaseLLMClient):
                 if not re.fullmatch(r"[A-Z_]{1,80}", status):
                     status = "UNKNOWN"
                 fields, reasons = [], []
-                for detail in error.get("details") or []:
+                details = error.get("details")
+                for detail in details if isinstance(details, list) else []:
                     if not isinstance(detail, dict):
                         continue
                     reason = str(detail.get("reason") or "")
                     if re.fullmatch(r"[A-Z_]{1,80}", reason):
                         reasons.append(reason)
-                    for violation in detail.get("fieldViolations") or []:
+                    violations = detail.get("fieldViolations")
+                    for violation in violations if isinstance(violations, list) else []:
                         if isinstance(violation, dict):
                             field = str(violation.get("field") or "")
                             if re.fullmatch(r"[a-zA-Z0-9_.\[\]]{1,120}", field):
@@ -142,15 +156,23 @@ class GeminiRESTClient(BaseLLMClient):
                     f"Gemini model={self.model} HTTP {resp.status_code} status={status} "
                     f"fields={','.join(fields) or '-'} reasons={','.join(reasons) or '-'}"
                 )
-            data = resp.json()
+            try:
+                data = resp.json()
+            except ValueError as exc:
+                raise GeminiAPIError(f"Gemini model={self.model}: malformed response (stage={stage})") from exc
+            if not isinstance(data, dict):
+                raise GeminiAPIError(f"Gemini model={self.model}: invalid response shape (stage={stage})")
             break
         candidates = data.get("candidates") or []
-        if not candidates:
+        if not isinstance(candidates, list) or not candidates or not isinstance(candidates[0], dict):
             raise GeminiAPIError(f"Gemini model={self.model}: no candidate returned")
         candidate = candidates[0]
         if candidate.get("finishReason") not in (None, "STOP"):
             raise GeminiAPIError(f"Gemini model={self.model}: incomplete response")
-        parts = (candidate.get("content") or {}).get("parts") or []
+        content = candidate.get("content") or {}
+        parts = content.get("parts") or [] if isinstance(content, dict) else []
+        if not isinstance(parts, list) or any(not isinstance(part, dict) for part in parts):
+            raise GeminiAPIError(f"Gemini model={self.model}: invalid content shape (stage={stage})")
         result = "".join(str(part.get("text", "")) for part in parts if not part.get("thought", False)).strip()
         if not result:
             raise GeminiAPIError(f"Gemini model={self.model}: empty response")
