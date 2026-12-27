@@ -322,3 +322,59 @@ def test_qa08_integration_status_ttl_cache_and_invalidation():
 
     assert s1["retrieval_mode"] == s2["retrieval_mode"]
     assert warm_ms < 20.0, f"Expected cached warm status <20ms, got {warm_ms:.2f}ms (cold={cold_ms:.2f}ms)"
+
+
+def test_qa09_health_liveness_and_readiness_checks(monkeypatch):
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.services.chat_service import runtime_state
+    import backend.services.team_bridge as tb
+
+    client = TestClient(app)
+
+    # 1. Liveness /health luôn 200 ok và không lộ secret
+    live_resp = client.get("/health")
+    assert live_resp.status_code == 200
+    assert live_resp.json()["status"] == "ok"
+
+    # 2. Readiness: Supabase hợp lệ (dù Qdrant tắt) + LLM cấu hình -> READY 200
+    prev_mode = runtime_state.app_mode
+    runtime_state.app_mode = "live"
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-only-dummy-key-not-secret")
+    monkeypatch.setattr(
+        tb,
+        "get_integration_status",
+        lambda force_refresh=False: {
+            "supabase_connected": True,
+            "qdrant_connected": False,
+            "rag_module_connected": True,
+            "agent_langgraph_connected": True,
+        },
+    )
+    try:
+        r_ok = client.get("/health/ready")
+        assert r_ok.status_code == 200
+        body = r_ok.json()
+        assert body["status"] == "ready"
+        assert body["checks"]["database"] == "ok"
+        assert body["checks"]["supabase"] == "ok"
+        assert body["checks"]["retrieval"] == "ok"
+        # Không được lộ secret trong response
+        assert "test-only-dummy-key" not in r_ok.text
+
+        # 3. Readiness khi thiếu Retrieval -> 503 not_ready
+        monkeypatch.setattr(
+            tb,
+            "get_integration_status",
+            lambda force_refresh=False: {
+                "supabase_connected": False,
+                "qdrant_connected": False,
+                "rag_module_connected": False,
+                "agent_langgraph_connected": False,
+            },
+        )
+        r_bad = client.get("/health/ready")
+        assert r_bad.status_code == 503
+        assert r_bad.json()["status"] == "not_ready"
+    finally:
+        runtime_state.app_mode = prev_mode

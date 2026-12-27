@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 
@@ -120,7 +120,63 @@ def _guard_write_access(current_user: UserORM | None) -> None:
 
 @router.get("/health", tags=["System"])
 def health_check() -> dict[str, str]:
-    return {"status": "ok"}
+    """Liveness probe — tương thích ngược với kiểm tra tiến trình FastAPI."""
+    return {"status": "ok", "service": "legal-assistant-backend"}
+
+
+@router.get("/health/ready", tags=["System"])
+def readiness_check(db: Session = Depends(get_db)) -> JSONResponse:
+    """
+    Readiness probe — kiểm tra thực tế Database ứng dụng, kho truy xuất (Supabase / Qdrant),
+    RAG, Agent và cấu hình LLM. Không bao giờ tiết lộ secret, URL hay thông tin nhạy cảm.
+    Không đánh lỗi toàn hệ thống khi Qdrant tắt nhưng Supabase Cloud hoạt động hợp lệ.
+    """
+    settings = get_settings()
+    checks: dict[str, str] = {}
+
+    # 1. Database ứng dụng
+    try:
+        db.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+    except Exception:
+        checks["database"] = "unavailable"
+
+    # 2. Tích hợp Retrieval (Supabase hoặc Qdrant), RAG, Agent
+    supa_ok = False
+    qdrant_ok = False
+    rag_ok = False
+    agent_ok = False
+    try:
+        from backend.services.team_bridge import get_integration_status as _get_int_status
+
+        info = _get_int_status()
+        supa_ok = bool(info.get("supabase_connected"))
+        qdrant_ok = bool(info.get("qdrant_connected"))
+        rag_ok = bool(info.get("rag_module_connected") or supa_ok or qdrant_ok)
+        agent_ok = bool(info.get("agent_langgraph_connected"))
+    except Exception:
+        pass
+
+    checks["supabase"] = "ok" if supa_ok else ("not_configured" if not (os.getenv("SUPABASE_DB_URL") or "").strip() else "unavailable")
+    checks["retrieval"] = "ok" if (supa_ok or qdrant_ok or rag_ok) else "unavailable"
+    checks["rag"] = "ok" if rag_ok else "unavailable"
+    checks["agent"] = "ok" if agent_ok else "degraded"
+
+    llm_ok = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
+    checks["llm"] = "ok" if llm_ok else "not_configured"
+
+    is_live_mode = runtime_state.app_mode == "live"
+    is_ready = (
+        checks["database"] == "ok"
+        and checks["retrieval"] == "ok"
+        and (checks["llm"] == "ok" if is_live_mode else True)
+    )
+    payload = {
+        "status": "ready" if is_ready else "not_ready",
+        "mode": runtime_state.app_mode,
+        "checks": checks,
+    }
+    return JSONResponse(status_code=200 if is_ready else 503, content=payload)
 
 
 @router.get("/api/status", response_model=SystemStatusResponse, tags=["System"])
