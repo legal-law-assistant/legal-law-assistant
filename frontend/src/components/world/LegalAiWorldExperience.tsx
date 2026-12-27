@@ -404,10 +404,10 @@ export function LegalAiWorldExperience() {
               type="button"
               onClick={() => setShowStoryIntro(true)}
               className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 flex items-center gap-1.5"
-              title="Xem phim giới thiệu 05:10 — The Journey of Justice"
+              title="Xem câu chuyện — The Journey of Justice"
             >
               <PlayCircle className="w-3.5 h-3.5 text-[#35D9F2]" />
-              <span className="hidden lg:inline">Phim 05:10</span>
+              <span className="hidden lg:inline">Xem câu chuyện</span>
             </button>
 
             <button
