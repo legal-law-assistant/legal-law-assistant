@@ -10,6 +10,8 @@ from typing import Any
 from agent.citation_validator import CitationValidator
 from agent.answer_guards import is_outside_supported_scope, scope_refusal
 from agent.exact_evidence import target_for, fetch_exact
+from agent.evidence_priority import topic_hints
+from agent.llm_policy import stage_budget, MIN_ATTEMPT
 from agent.config import AgentConfig
 from agent.conversation_context import (date_kwargs, eligible_at, normalize_as_of_date,
     normalize_history, prompt_context, resolve_question, temporal_label, validation_kwargs)
@@ -397,8 +399,24 @@ class AgentNodes:
                 target_doc_codes=["GD07"], target_articles=["Điều 2"])]
             targeted = True
 
-        # Skip remote decomposition only where a known targeted query already exists.
-        if not targeted and not isinstance(self.llm, DeterministicLegalLLM):
+        # Grounded search hints augment the original question, never substitute answers.
+        # Keep existing multi-turn/temporal logic and deterministic offline benchmarks.
+        hints = []
+        if (not targeted and not state.get("history_used") and not state.get("as_of_date")
+                and not isinstance(self.llm, DeterministicLegalLLM)):
+            hints = topic_hints(question, domains)
+            if hints:
+                # Overall retrieval still searches the whole question. Reserve the bounded
+                # issue slots for specific article searches, preserving a general issue.
+                issues = [*hints, *issues][:4]
+                # For one unambiguous, short topic, targeted hints suffice. Do not skip
+                # decomposition for compound or contextual legal problems.
+                targeted = bool(simple and len(hints) == 1 and len(question) <= 200
+                                and not re.search(r"\b(?:va|hoac|dong thoi|ngoai ra)\b", q_norm)
+                                and question.count("?") <= 1)
+        # Decomposition is optional; keep time for generation and verification.
+        can_decompose = stage_budget("decompose", self.config.timeout_seconds, remaining_seconds()) >= MIN_ATTEMPT
+        if not targeted and not isinstance(self.llm, DeterministicLegalLLM) and can_decompose:
             context = prompt_context(state)
             llm_issues = self._llm_decompose(question, domains, context=context) if context else self._llm_decompose(question, domains)
             if llm_issues:
@@ -411,6 +429,10 @@ class AgentNodes:
 
         sub_queries = [iss.sub_query for iss in issues]
         trace = list(state.get("trace") or [])
+        if hints:
+            trace.append(f"decompose_issues(grounded_hints={len(hints)})")
+        if not can_decompose and not targeted:
+            trace.append("decompose_issues(optional_llm_skipped_budget)")
         trace.append(f"decompose_issues(count={len(issues)})")
         return {
             **state,
@@ -654,6 +676,12 @@ class AgentNodes:
                 "9. Chỉ áp dụng quy định có hiệu lực tại as_of_date; không áp dụng hồi tố bản sửa đổi mới.\n")
             system_prompt += ("\nĐối chiếu ngày hiệu lực và phiên bản của từng nguồn; ngày ban hành không phải ngày hiệu lực. "
                               "Không khẳng định văn bản vẫn có hiệu lực nếu nguồn chưa đủ dữ liệu.")
+        system_prompt += (
+            "\nChỉ dùng thẻ [Nguồn i] của lượt hiện tại. Mỗi dòng là một ý được nguồn hỗ trợ; "
+            "không ghi Khoản hoặc Điểm thuộc phần khác của văn bản. Không thêm điều luật nhắc chéo "
+            "như căn cứ trực tiếp nếu chưa có nguồn riêng. Trả lời đủ các điều kiện cần thiết, "
+            "không lặp lại nội dung và không chép nguyên cả văn bản."
+        )
         exact_kinds = {(d.metadata or {}).get("agent_exact_kind") for d in documents}
         if exact_kinds == {"traffic_signal"}:
             system_prompt += (
