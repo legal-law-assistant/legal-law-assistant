@@ -634,23 +634,140 @@ def get_document_chunks_from_cloud(
     }
 
 
+_VALID_DOMAINS = {"dan_su", "giao_thong", "giao_duc", "lao_dong"}
+
+
 def _detect_legal_domain(query: str) -> str | None:
-    """Tự nhận diện lĩnh vực pháp luật từ câu hỏi: lao_dong | giao_thong | dan_su | giao_duc."""
-    q = (query or "").lower()
-    domain_keywords = {
-        "lao_dong": ("lao động", "hợp đồng lao động", "nghỉ hưu", "lương", "bảo hiểm xã hội", "sa thải", "thử việc", "tăng ca", "làm thêm giờ", "nghỉ phép"),
-        "giao_thong": ("giao thông", "đèn đỏ", "xe máy", "ô tô", "giấy phép lái xe", "nồng độ cồn", "xử phạt", "bằng lái", "đường bộ", "tốc độ"),
-        "giao_duc": ("giáo dục", "giáo viên", "học sinh", "sinh viên", "trường", "tốt nghiệp", "học phí", "tuyển sinh", "thi ", "giảng viên"),
-        "dan_su": ("dân sự", "hợp đồng", "bồi thường", "thừa kế", "di chúc", "vay", "tài sản", "chuyển nhượng", "hôn nhân", "ly hôn", "tiêu dùng"),
+    """
+    Nhận diện lĩnh vực pháp luật (dan_su | giao_thong | giao_duc | lao_dong) theo điểm cụm từ có trọng số.
+    - Tránh nhầm lẫn bởi chuỗi con đơn lẻ như 'trường' trong 'trường hợp', 'xử phạt', hoặc 'học sinh' trong câu giao thông.
+    - Trả None (truy xuất đa lĩnh vực) khi không đủ chắc chắn hoặc có dấu hiệu đa lĩnh vực.
+    """
+    q = f" {(query or '').lower()} "
+    weighted_signals: dict[str, tuple[tuple[str, int], ...]] = {
+        "lao_dong": (
+            ("bộ luật lao động", 4),
+            ("hợp đồng lao động", 4),
+            ("người lao động", 3),
+            ("người sử dụng lao động", 3),
+            ("đơn phương chấm dứt", 3),
+            ("tuổi nghỉ hưu", 3),
+            ("nghỉ hưu", 3),
+            ("bảo hiểm xã hội", 3),
+            ("làm thêm giờ", 3),
+            ("sa thải", 3),
+            ("thử việc", 3),
+            ("trợ cấp thôi việc", 3),
+            ("nghỉ phép năm", 3),
+            ("kỷ luật lao động", 3),
+            ("tai nạn lao động", 3),
+            ("45/2019/qh14", 4),
+            ("145/2020/nđ-cp", 4),
+            ("135/2020/nđ-cp", 4),
+            ("12/2022/nđ-cp", 4),
+            ("lao động", 2),
+            ("tiền lương", 2),
+            ("nợ lương", 2),
+            ("tăng ca", 2),
+            ("nghỉ việc", 2),
+        ),
+        "giao_thong": (
+            ("an toàn giao thông", 4),
+            ("trật tự, an toàn giao thông", 4),
+            ("luật giao thông", 4),
+            ("đèn tín hiệu giao thông", 4),
+            ("giấy phép lái xe", 4),
+            ("nồng độ cồn", 4),
+            ("xe gắn máy", 3),
+            ("xe mô tô", 3),
+            ("điều khiển xe", 3),
+            ("vượt đèn đỏ", 3),
+            ("đèn đỏ", 3),
+            ("chuyển làn", 3),
+            ("điểm gplx", 4),
+            ("gplx", 3),
+            ("bằng lái", 3),
+            ("đường bộ", 3),
+            ("tài xế", 3),
+            ("giao thông", 3),
+            ("168/2024/nđ-cp", 4),
+            ("36/2024/qh15", 4),
+            ("100/2019/nđ-cp", 4),
+            ("xe máy", 2),
+            ("ô tô", 2),
+            ("lái xe", 2),
+            ("mũ bảo hiểm", 2),
+            ("tốc độ", 2),
+        ),
+        "giao_duc": (
+            ("luật giáo dục", 4),
+            ("cơ sở giáo dục", 4),
+            ("nhà giáo", 3),
+            ("giáo dục", 3),
+            ("học phí", 3),
+            ("tuyển sinh", 3),
+            ("tốt nghiệp", 3),
+            ("bảo lưu kết quả", 3),
+            ("chương trình đào tạo", 3),
+            ("trường đại học", 3),
+            ("trường học", 3),
+            ("nhà trường", 3),
+            ("giảng viên", 3),
+            ("giáo viên", 3),
+            ("sinh viên", 3),
+            ("43/2019/qh14", 4),
+            ("04/2021/nđ-cp", 4),
+            ("127/2021/nđ-cp", 4),
+            ("học bổng", 2),
+            ("kỳ thi", 2),
+            ("học sinh", 1),
+        ),
+        "dan_su": (
+            ("bộ luật dân sự", 4),
+            ("năng lực hành vi dân sự", 4),
+            ("giao dịch dân sự", 4),
+            ("bồi thường thiệt hại ngoài hợp đồng", 4),
+            ("thừa kế", 3),
+            ("di chúc", 3),
+            ("công chứng", 3),
+            ("thế chấp", 3),
+            ("quyền sở hữu", 3),
+            ("hôn nhân", 3),
+            ("ly hôn", 3),
+            ("người tiêu dùng", 3),
+            ("91/2015/qh13", 4),
+            ("52/2014/qh13", 4),
+            ("dân sự", 2),
+            ("bồi thường", 2),
+            ("tài sản", 2),
+            ("thuê nhà", 2),
+            ("cho vay", 2),
+            ("vay tiền", 2),
+            ("chuyển nhượng", 2),
+            ("giao dịch", 2),
+            ("tòa án", 2),
+            ("hợp đồng", 1),
+        ),
     }
-    best_domain = None
-    best_hits = 0
-    for dom, kws in domain_keywords.items():
-        hits = sum(1 for kw in kws if kw in q)
-        if hits > best_hits:
-            best_hits = hits
-            best_domain = dom
-    return best_domain if best_hits > 0 else None
+
+    scores: dict[str, int] = {}
+    for dom, pairs in weighted_signals.items():
+        total = 0
+        for phrase, weight in pairs:
+            if phrase in q:
+                total += weight
+        scores[dom] = total
+
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)
+    top_dom, top_score = ranked[0]
+    second_score = ranked[1][1] if len(ranked) > 1 else 0
+
+    # Không đủ tín hiệu rõ ràng, gần hòa, hoặc cả 2 lĩnh vực đều có tín hiệu mạnh (>=4) -> truy xuất đa lĩnh vực
+    if top_score < 2:
+        return None
+    if second_score >= 4 or (second_score >= 2 and (top_score - second_score) < 2):
+        return None
+    return top_dom
 
 
 def _search_supabase_fts(
@@ -970,12 +1087,25 @@ def retrieve_unified_real_evidence(
     eff_as_of_str = as_of_date or (filters.get("as_of_date") if filters else None) or _CURRENT_AS_OF_DATE.get()
     parsed_as_of = validate_as_of_date(eff_as_of_str)
 
-    effective_domain = domain
-    if not effective_domain and filters:
+    effective_domain: str | None = None
+    explicit_multi_domain = False
+    if domain and domain in _VALID_DOMAINS:
+        effective_domain = domain
+    elif filters:
+        raw_domains = filters.get("domains")
+        if isinstance(raw_domains, (list, tuple, set)):
+            valid_list = [str(d) for d in raw_domains if str(d) in _VALID_DOMAINS]
+            if len(valid_list) == 1:
+                effective_domain = valid_list[0]
+            elif len(valid_list) > 1:
+                explicit_multi_domain = True
         raw_dom = filters.get("domain")
-        if raw_dom and raw_dom != "tong_hop":
-            effective_domain = str(raw_dom)
-    if not effective_domain:
+        if not effective_domain and not explicit_multi_domain and raw_dom:
+            if str(raw_dom) in _VALID_DOMAINS:
+                effective_domain = str(raw_dom)
+            elif str(raw_dom) == "tong_hop":
+                explicit_multi_domain = True
+    if not effective_domain and not explicit_multi_domain:
         effective_domain = _detect_legal_domain(query)
 
     if (os.getenv("SUPABASE_DB_URL") or "").strip():

@@ -275,3 +275,33 @@ def test_qa06_evaluation_real_retrieval_and_honest_na(tmp_path):
         expected_recall = round(hits / len(ans_samples), 4) if ans_samples else None
         assert rag_var.recall_at_k == expected_recall
     eng.dispose()
+
+
+def test_qa07_domain_detection_mandatory_eval_cases_and_multi_domain():
+    import json
+    from pathlib import Path
+    from backend.services.team_bridge import _detect_legal_domain
+
+    eval_path = Path(__file__).resolve().parents[2] / "agent" / "data" / "eval_questions.json"
+    qs = {q["id"]: q for q in json.loads(eval_path.read_text(encoding="utf-8"))}
+
+    assert _detect_legal_domain(qs["EV-002"]["question"]) == "dan_su"
+    assert _detect_legal_domain(qs["EV-009"]["question"]) == "giao_thong"
+    assert _detect_legal_domain(qs["EV-017"]["question"]) == "dan_su"
+    assert _detect_legal_domain(qs["EV-027"]["question"]) == "giao_duc"
+    assert _detect_legal_domain(qs["EV-039"]["question"]) == "giao_thong"
+
+    # Toàn bộ 56 câu có đáp án: 0 câu bị phân sai sang lĩnh vực khác (exact hoặc multi-domain None)
+    wrong = []
+    for qid, q in qs.items():
+        if not q.get("is_answerable"):
+            continue
+        pred = _detect_legal_domain(q["question"])
+        if pred is not None and pred != q["domain"]:
+            wrong.append((qid, q["domain"], pred))
+    assert wrong == [], f"Misclassified domains: {wrong}"
+
+    # Câu viết lại có 'trường hợp' hoặc 'xử phạt' không bị ép sai lĩnh vực
+    assert _detect_legal_domain("Trong trường hợp người lao động bị nợ lương thì xử phạt công ty thế nào?") == "lao_dong"
+    # Câu đa lĩnh vực (giao thông + lao động) -> trả None để truy xuất đa lĩnh vực
+    assert _detect_legal_domain("Tài xế lái xe gây tai nạn giao thông khi đang đi làm có được hưởng tai nạn lao động không?") is None
