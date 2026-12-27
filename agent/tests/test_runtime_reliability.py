@@ -26,7 +26,8 @@ def test_policy_reserves_validator_time():
 def test_policy_attempts_are_bounded():
     assert attempt_timeout('generate', 0, 20) == 12
     assert attempt_timeout('generate', 1, 7.5) == 7.5
-    assert attempt_timeout('validate', 0, 12) == 12
+    assert attempt_timeout('validate', 0, 12) == 8
+    assert attempt_timeout('decompose', 0, 5) == 2.5
     assert can_retry(0, 3, .15)
     assert not can_retry(1, 20, .15)
     assert not can_retry(0, 1.9, 0)
@@ -182,3 +183,170 @@ def test_retrieval_reserves_matching_articles_instead_of_wrong_law():
     chosen, _ = multi.retrieve_for_issues('Sinh viên khuyết tật được miễn học phí không?', [issue],
                                             allowed_domains=['giao_duc'])
     assert 'right' in {x.chunk_id for x in chosen}
+
+# Follow-up to PR #70: simulate *elapsed* timeout rather than an instantaneous
+# exception; otherwise a broken retry allocation can pass a mock transport test.
+@pytest.mark.parametrize("stage,system,cap", [
+    ('decompose', 'Hãy phân rã câu hỏi', 5.0),
+    ('generate', 'system', 20.0),
+    ('validate', 'CITATION_VALIDATOR', 12.0),
+])
+def test_elapsed_read_timeout_retry_all_stages(monkeypatch, stage, system, cap):
+    clock = [100.0]
+    calls = []
+    def handler(request):
+        read_timeout = request.extensions['timeout']['read']
+        calls.append(read_timeout)
+        if len(calls) == 1:
+            clock[0] += read_timeout + 0.05
+            raise httpx.ReadTimeout('simulated elapsed read timeout', request=request)
+        clock[0] += 0.2
+        return ok_response('answer')
+    install_transport(monkeypatch, handler)
+    monkeypatch.setattr('time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('time.sleep', lambda sec: clock.__setitem__(0, clock[0] + sec))
+    monkeypatch.setattr('agent.request_budget.remaining_seconds', lambda: max(0., 138.0 - clock[0]))
+    assert GeminiRESTClient('fake-key').generate(system, 'question') == 'answer'
+    assert len(calls) == 2 and calls[0] < cap
+    assert clock[0] - 100.0 <= cap
+    assert calls[1] < cap
+
+
+@pytest.mark.parametrize("system,cap", [
+    ('Hãy phân rã câu hỏi', 5.0), ('system', 20.0), ('CITATION_VALIDATOR', 12.0),
+])
+def test_elapsed_persistent_timeout_has_no_third_attempt(monkeypatch, system, cap):
+    clock = [100.0]
+    calls = []
+    def handler(request):
+        timeout = request.extensions['timeout']['read']
+        calls.append(timeout)
+        clock[0] += timeout
+        raise httpx.ReadTimeout('private text', request=request)
+    install_transport(monkeypatch, handler)
+    monkeypatch.setattr('time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('time.sleep', lambda sec: clock.__setitem__(0, clock[0] + sec))
+    monkeypatch.setattr('agent.request_budget.remaining_seconds', lambda: max(0., 138.0 - clock[0]))
+    with pytest.raises(GeminiAPIError, match='ReadTimeout') as err:
+        GeminiRESTClient('fake-key').generate(system, 'question')
+    assert len(calls) == 2 and clock[0] - 100.0 <= cap + 1e-6
+    assert 'private text' not in str(err.value)
+
+
+def test_tight_generation_window_cannot_retry_past_validation_reserve(monkeypatch):
+    clock = [100.0]
+    calls = []
+    def handler(request):
+        timeout = request.extensions['timeout']['read']
+        calls.append(timeout)
+        clock[0] += timeout
+        raise httpx.ReadTimeout('timeout', request=request)
+    install_transport(monkeypatch, handler)
+    monkeypatch.setattr('time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('agent.request_budget.remaining_seconds', lambda: max(0., 117.0 - clock[0]))
+    with pytest.raises(GeminiAPIError, match='ReadTimeout'):
+        GeminiRESTClient('fake-key').generate('system', 'question')
+    assert calls == [9.0]
+    assert 117.0 - clock[0] == 8.0
+
+
+def test_malformed_provider_error_details_cannot_escape(monkeypatch):
+    install_transport(monkeypatch, lambda req: httpx.Response(400, json={
+        'error': {'status': 'INVALID_ARGUMENT', 'details': 123}}))
+    with pytest.raises(GeminiAPIError, match='HTTP 400'):
+        GeminiRESTClient('fake-key').generate('system', 'question')
+
+
+def test_clause_priority_keeps_both_application_clauses():
+    from agent.evidence_priority import clause_priority
+    issues = topic_hints('Sinh viên khuyết tật được miễn học phí không và hồ sơ gồm gì?', ['giao_duc'])
+    application = next(i for i in issues if i.target_articles == ['Điều 18'])
+    docs = [make_doc('wrong', 18).model_copy(update={'clause':'Khoản 1-2'}),
+            make_doc('public', 18).model_copy(update={'clause':'Khoản 3'}),
+            make_doc('private', 18).model_copy(update={'clause':'Khoản 4'})]
+    assert clause_priority(application, docs) == {
+        'dieu 18/khoan 3': {'public'}, 'dieu 18/khoan 4': {'private'}}
+    assert clause_priority(application, docs[:1]) == {}
+
+
+def test_clause_priority_does_not_infer_from_body_or_other_law():
+    from agent.evidence_priority import clause_priority
+    issue = topic_hints('Sinh viên khuyết tật được miễn học phí không?', ['giao_duc'])[0]
+    wrong = make_doc('wrong', 15, content='Có nhắc đến khoản 3 Điều 15.').model_copy(update={'clause':'Khoản 7-14'})
+    other = make_doc('other', 15, 'GD01', '43/2019/QH14').model_copy(update={'clause':'Khoản 3'})
+    assert not clause_priority(issue, [wrong, other])
+
+
+def test_retrieval_reserves_eligibility_and_both_application_clauses():
+    question = 'Sinh viên khuyết tật được miễn học phí không và hồ sơ gồm gì?'
+    issues = topic_hints(question, ['giao_duc'])
+    docs = [make_doc('noise'+str(i), 18).model_copy(update={'clause':'Khoản 7'}) for i in range(4)]
+    docs.extend([make_doc('eligibility', 15).model_copy(update={'clause':'Khoản 1-6'}),
+                 make_doc('public', 18).model_copy(update={'clause':'Khoản 3'}),
+                 make_doc('private', 18).model_copy(update={'clause':'Khoản 4'})])
+    multi = MultiDocumentRetriever(StaticRAG(docs),top_k=5,enable_amendment_expansion=False)
+    chosen, _ = multi.retrieve_for_issues(question, issues, allowed_domains=['giao_duc'])
+    assert {'eligibility', 'public', 'private'} <= {d.chunk_id for d in chosen}
+
+
+def test_civil_explicit_target_cannot_use_same_article_of_wrong_law():
+    from agent.evidence_priority import has_explicit_target
+    question = 'Theo Điều 328 Bộ luật Dân sự 91/2015/QH13, xử lý đặt cọc thế nào?'
+    issue = LegalIssue(issue_id='issue_1', domain='dan_su',description=question,
+                      sub_query=question,target_doc_codes=['DS01'],target_articles=['Điều 328'])
+    assert has_explicit_target(issue)
+    docs = [make_doc('noise'+str(i), 328, 'DS04', '21/2021/NĐ-CP','dan_su') for i in range(4)]
+    docs.append(make_doc('right', 328,'DS01','91/2015/QH13','dan_su','Quy định đặt cọc.'))
+    chosen, _ = MultiDocumentRetriever(StaticRAG(docs),top_k=3,enable_amendment_expansion=False).retrieve_for_issues(
+        question,[issue],allowed_domains=['dan_su'])
+    assert 'right' in {d.chunk_id for d in chosen}
+    assert not exact_target_match(issue, docs[0])
+
+
+def test_civil_deposit_hint_only_for_identified_topic():
+    hints = topic_hints('Bên nhận đặt cọc từ chối giao kết hợp đồng có phải trả lại tiền không?', ['dan_su'])
+    assert len(hints) == 1 and hints[0].target_articles == ['Điều 328']
+    assert not topic_hints('Tôi muốn tìm hiểu quy định dân sự', ['dan_su'])
+
+
+@pytest.mark.parametrize('payload', [
+    {'is_valid': True},
+    {'is_valid': True, 'reason': 'fixture', 'unsupported_claims': ''},
+    {'is_valid': True, 'reason': 'fixture', 'unsupported_claims': [False]},
+])
+def test_incomplete_semantic_verdict_never_becomes_valid(payload):
+    class MalformedJudge(TimeoutJudge):
+        def generate(self, system_prompt, user_prompt):
+            if 'CITATION_VALIDATOR' in system_prompt:
+                self.validation_calls += 1
+                return json.dumps(payload)
+            return super().generate(system_prompt,user_prompt)
+    doc = LegalDocumentChunk(chunk_id='notice', document_name='Bộ luật Lao động',
+        document_number='45/2019/QH14',doc_code='LD01',domain='lao_dong',article='Điều 35',clause='Khoản 1',
+        content='Người lao động làm việc theo hợp đồng không xác định thời hạn phải báo trước ít nhất 45 ngày.')
+    judge = MalformedJudge(None)
+    response = LegalAssistantAgent(config=AgentConfig(llm_provider='mock',max_retries=0,
+          enable_amendment_expansion=False),retriever=StaticRAG([doc]),llm=judge).ask(
+          'Người lao động đơn phương chấm dứt hợp đồng không xác định thời hạn cần báo trước bao lâu?')
+    assert judge.validation_calls == 1
+    assert response.citation_status == 'NOT_VALIDATED' and not response.citations
+
+
+def test_exhausted_semantic_provider_does_not_regenerate_unverified_answer():
+    class CountingJudge(TimeoutJudge):
+        def __init__(self):
+            super().__init__(None)
+            self.generation_calls = 0
+        def generate(self, system_prompt, user_prompt):
+            if 'CITATION_VALIDATOR' not in system_prompt and 'phân rã câu hỏi' not in system_prompt:
+                self.generation_calls += 1
+            return super().generate(system_prompt,user_prompt)
+    doc = LegalDocumentChunk(chunk_id='notice',document_name='Bộ luật Lao động',
+        document_number='45/2019/QH14',doc_code='LD01',domain='lao_dong',article='Điều 35',clause='Khoản 1',
+        content='Người lao động làm việc theo hợp đồng không xác định thời hạn phải báo trước ít nhất 45 ngày.')
+    judge = CountingJudge()
+    response = LegalAssistantAgent(config=AgentConfig(llm_provider='mock',max_retries=1,
+          enable_amendment_expansion=False),retriever=StaticRAG([doc]),llm=judge).ask(
+          'Người lao động đơn phương chấm dứt hợp đồng không xác định thời hạn cần báo trước bao lâu?')
+    assert judge.generation_calls == judge.validation_calls == 1
+    assert response.retry_count == 0 and response.citation_status == 'NOT_VALIDATED' and not response.citations

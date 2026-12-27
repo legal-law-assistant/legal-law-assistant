@@ -603,9 +603,9 @@ class AgentNodes:
                 meta_parts.append(doc.clause)
             if doc.point:
                 meta_parts.append(doc.point)
+            if doc.topic:
+                meta_parts.append(f"Tên Điều: {doc.topic}")
             if (doc.metadata or {}).get("agent_exact_kind"):
-                if doc.topic:
-                    meta_parts.append(f"Tên Điều: {doc.topic}")
                 focus = (doc.metadata or {}).get("agent_focus_clause")
                 point = (doc.metadata or {}).get("agent_focus_point")
                 if focus and point:
@@ -628,6 +628,7 @@ class AgentNodes:
                 f"- Lý do chưa đạt: {prev_val.get('reason', '')}\n"
                 f"- Trích dẫn lỗi cần loại bỏ/sửa: {prev_val.get('invalid_citations', [])}\n"
                 f"- Khẳng định thiếu căn cứ cần bỏ hoặc bổ sung nguồn: {prev_val.get('unsupported_claims', [])}\n"
+                f"- Điều kiện hoặc khía cạnh còn thiếu: {(prev_val.get('missing_aspects') or [])[:4]}\n"
                 "- Yêu cầu bắt buộc khi viết lại: Gắn đúng [Nguồn i] cho MỌI ý pháp lý, "
                 "sửa lại mọi cặp [Nguồn i] bị gán chéo giữa các văn bản, BỎ hoàn toàn nguồn ngoài lĩnh vực/lạc đề "
                 "và loại bỏ khẳng định không có trong nguồn (không tự thêm nội dung ngoài evidence).\n"
@@ -796,7 +797,14 @@ class AgentNodes:
                 [(v.claim[:500], v.issue_type, v.reason[:500], v.matched_chunk_ids)
                  for v in val_result.claim_verifications[:12]],
             )
+        # The HTTP layer already tries transient validation failures within its
+        # budget. A missing semantic verdict is not an evidence mismatch: do not
+        # spend another full retrieval/generation cycle on an unverified draft.
+        semantic_unavailable = (val_result.status == "NOT_VALIDATED" and
+                                any(m.startswith("LLM Validator: không nhận được kết quả")
+                                    for m in val_result.missing_aspects))
         needs_re_retrieval = (not val_result.is_valid and not state.get("generation_error")
+                              and not semantic_unavailable
                               and remaining_seconds() >= 12.0 and retry_count < max_retries
                               and not is_outside_supported_scope(question))
         next_retry_count = retry_count + 1 if needs_re_retrieval else retry_count

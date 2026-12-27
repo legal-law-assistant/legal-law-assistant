@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from agent.conversation_context import eligible_at, normalize_as_of_date
-from agent.evidence_priority import exact_target_match, prioritized_chunks
+from agent.evidence_priority import (exact_target_match, prioritized_chunks,
+                                     clause_priority, has_explicit_target)
 
 from abc import ABC, abstractmethod
 from collections import Counter
@@ -516,7 +517,7 @@ class MultiDocumentRetriever:
             filters: dict[str, Any] | None = dict(domain_filter) if domain_filter else None
             if issue.target_doc_codes:
                 filters = {**(filters or {}), "doc_codes": issue.target_doc_codes}
-            targeted = issue.issue_id.startswith("target_")
+            targeted = issue.issue_id.startswith("target_") or has_explicit_target(issue)
             issue_hits = self.base_retriever.retrieve(
                 issue.sub_query,
                 top_k=max(self.per_issue_k, 8) if targeted else self.per_issue_k,
@@ -541,9 +542,9 @@ class MultiDocumentRetriever:
                     matched = exact_target_match(issue, ch)
                     if matched:
                         exact.append(ch)
-                        for article in sorted(matched):
-                            priority.setdefault((issue.issue_id, article), set()).add(ch.chunk_id)
                 if exact:
+                    for key, ids in clause_priority(issue, exact).items():
+                        priority.setdefault((issue.issue_id, key), set()).update(ids)
                     _ingest(issue.issue_id + "_exact", exact, weight=2.2)
             _ingest(issue.issue_id, issue_hits, weight=1.2)
 
@@ -565,7 +566,7 @@ class MultiDocumentRetriever:
                 if key
             }
             amendment_so_hieu: list[str] = []
-            for key in list(seen_keys):
+            for key in sorted(seen_keys):
                 entry = self.catalog.get(key)
                 if not entry:
                     continue
@@ -593,8 +594,7 @@ class MultiDocumentRetriever:
         # 6. Sắp xếp RRF kèm cân bằng đa dạng doc_code (multi-document diversity)
         ranked = sorted(
             filtered_chunks,
-            key=lambda ch: (rrf_scores.get(ch.chunk_id, 0.0), ch.score),
-            reverse=True,
+            key=lambda ch: (-rrf_scores.get(ch.chunk_id, 0.0), -ch.score, ch.chunk_id),
         )
 
         selected: list[LegalDocumentChunk] = prioritized_chunks(ranked, priority, target_k)

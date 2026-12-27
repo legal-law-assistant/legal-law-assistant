@@ -124,6 +124,8 @@ class GeminiRESTClient(BaseLLMClient):
             left = available_time(stage, budget, time.monotonic() - started, remaining_seconds())
             wait_s = retry_delay(resp.status_code, resp.headers.get("Retry-After"))
             if wait_s is not None and can_retry(attempt, left, wait_s):
+                logger.info("agent_gemini_retry stage=%s http_status=%d remaining_s=%.2f backoff_s=%.2f",
+                            stage, resp.status_code, left, wait_s)
                 time.sleep(wait_s)
                 continue
             if resp.is_error:
@@ -137,13 +139,15 @@ class GeminiRESTClient(BaseLLMClient):
                 if not re.fullmatch(r"[A-Z_]{1,80}", status):
                     status = "UNKNOWN"
                 fields, reasons = [], []
-                for detail in error.get("details") or []:
+                details = error.get("details")
+                for detail in details if isinstance(details, list) else []:
                     if not isinstance(detail, dict):
                         continue
                     reason = str(detail.get("reason") or "")
                     if re.fullmatch(r"[A-Z_]{1,80}", reason):
                         reasons.append(reason)
-                    for violation in detail.get("fieldViolations") or []:
+                    violations = detail.get("fieldViolations")
+                    for violation in violations if isinstance(violations, list) else []:
                         if isinstance(violation, dict):
                             field = str(violation.get("field") or "")
                             if re.fullmatch(r"[a-zA-Z0-9_.\[\]]{1,120}", field):

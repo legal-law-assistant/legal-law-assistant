@@ -2,7 +2,7 @@
 from __future__ import annotations
 import math
 
-STAGE_CAP = {"decompose": 4.0, "generate": 20.0, "validate": 12.0}
+STAGE_CAP = {"decompose": 5.0, "generate": 20.0, "validate": 12.0}
 # Preserve time for the required generation and verification stages.
 RESERVE = {"decompose": 19.0, "generate": 8.0, "validate": 0.0}
 MIN_ATTEMPT = 2.0
@@ -20,10 +20,17 @@ def available_time(stage: str, budget: float, elapsed: float, remaining: float) 
 
 
 def attempt_timeout(stage: str, attempt: int, available: float) -> float:
-    # Split only a sufficiently large generation window. If the first read stalls,
-    # one bounded retry remains; validation itself receives its full available window.
-    if stage == "generate" and attempt == 0 and available >= 18.0:
-        return min(12.0, available)
+    # A read timeout consumes elapsed time, not just an attempt counter. Split
+    # each sufficiently large window to leave a useful retry plus backoff.
+    # Do not split a small remaining window into two ineffective calls.
+    if attempt == 0:
+        minimum, first_cap, retry_reserve = {
+            "decompose": (4.8, 2.5, 2.3),
+            "generate": (14.0, 12.0, 5.0),
+            "validate": (9.0, 8.0, 3.5),
+        }[stage]
+        if available >= minimum:
+            return min(first_cap, available - retry_reserve)
     return available
 
 

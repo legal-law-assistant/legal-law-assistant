@@ -6,7 +6,9 @@ establish an effective date. Sources still go through both validators.
 """
 from __future__ import annotations
 import re
-from agent.text_utils import normalize_vi, extract_article_refs, extract_doc_numbers
+from agent.text_utils import (normalize_vi, extract_article_refs, extract_doc_numbers,
+                              extract_doc_codes, extract_clause_refs)
+from agent.answer_guards import clause_numbers
 
 
 def topic_hints(question: str, domains: list[str]):
@@ -26,7 +28,7 @@ def topic_hints(question: str, domains: list[str]):
     if domains == ['giao_duc']:
         if 'hoc them' in q and ('ep buoc' in q or 'bat buoc' in q):
             add('education_tutoring', 'GD01', 22,
-                'Luật Giáo dục 43/2019/QH14 Điều 22 các hành vi bị nghiêm cấm ép buộc học sinh học thêm để thu tiền')
+                'Luật Giáo dục 43/2019/QH14 Điều 22 khoản 5 các hành vi bị nghiêm cấm ép buộc học sinh học thêm để thu tiền')
         if 'hoc tap' in q and any(k in q for k in ('binh dang', 'quyen hoc tap', 'quyen va nghia vu hoc tap')):
             add('education_equal_access', 'GD01', 13,
                 'Luật Giáo dục 43/2019/QH14 Điều 13 quyền và nghĩa vụ học tập bình đẳng cơ hội học tập')
@@ -42,9 +44,15 @@ def topic_hints(question: str, domains: list[str]):
                 and any(k in q for k in ('bao truoc', 'thong bao truoc'))
                 and not re.search(r'\b(?:nguoi su dung lao dong don phuong|cong ty don phuong|sa thai|boi thuong|thu viec|tro cap|tranh chap)\b', q)):
             add('worker_notice', 'LD01', 35,
-                'Bộ luật Lao động 45/2019/QH14 Điều 35 người lao động đơn phương chấm dứt hợp đồng thời hạn báo trước')
+                'Bộ luật Lao động 45/2019/QH14 Điều 35 khoản 1 khoản 2 người lao động đơn phương chấm dứt hợp đồng thời hạn báo trước')
             add('worker_special_notice', '', 7,
                 'Nghị định 145/2020/NĐ-CP Điều 7 thời hạn báo trước ngành nghề công việc đặc thù')
+    elif domains == ['dan_su']:
+        # A search hint grounded in the existing DS01_Dieu328 corpus entry.
+        # Not a mapping from an external incident label such as DS-01.
+        if 'dat coc' in q and any(k in q for k in ('tu choi', 'tra lai', 'mat coc', 'phat coc')):
+            add('civil_deposit', 'DS01', 328,
+                'Bộ luật Dân sự 91/2015/QH13 Điều 328 đặt cọc từ chối giao kết thực hiện hợp đồng xử lý tài sản đặt cọc')
     return results[:3]
 
 
@@ -71,6 +79,50 @@ def exact_target_match(issue, chunk) -> set[str]:
         return set()
     requested = set().union(*(article_keys(a) for a in issue.target_articles))
     return article_keys(chunk.article) & requested
+
+
+def has_explicit_target(issue) -> bool:
+    """Do not treat an article number alone as identifying a particular law."""
+    numbers = set(extract_doc_numbers(issue.sub_query))
+    codes = set(extract_doc_codes(issue.sub_query))
+    return bool(issue.target_articles and extract_article_refs(issue.sub_query)
+                and (len(numbers) == 1 or (not numbers and len(codes) == 1)))
+
+
+def clause_priority(issue, exact_chunks):
+    """Reserve per requested article/clause, based on original metadata only.
+
+    Do not associate clauses with one article when the query names multiple
+    articles; do not infer clause coverage from cross-references in body text.
+    If no clause metadata is available, keep ordinary article-level evidence
+    without claiming a clause match. The validator still decides support.
+    """
+    requested_articles = set().union(*(article_keys(a) for a in issue.target_articles))
+    requested_clauses = set()
+    if len(requested_articles) == 1 and article_keys(issue.sub_query) == requested_articles:
+        requested_clauses = set().union(*(clause_numbers(c) for c in extract_clause_refs(issue.sub_query)))
+    by_article = {}
+    for ch in exact_chunks:
+        for art in sorted(exact_target_match(issue, ch)):
+            by_article.setdefault(art, []).append(ch)
+    groups = {}
+    for art, docs in sorted(by_article.items()):
+        if not requested_clauses:
+            groups[art] = {d.chunk_id for d in docs}
+            continue
+        covered = {d.chunk_id: clause_numbers(d.clause or '')
+                   if article_keys(d.article) == {art} else set() for d in docs}
+        matched = False
+        for clause in sorted(requested_clauses):
+            ids = {cid for cid, clauses in covered.items() if clause in clauses}
+            if ids:
+                groups[f'{art}/khoan {clause}'] = ids
+                matched = True
+        if not matched:
+            unknown = {cid for cid, clauses in covered.items() if not clauses}
+            if unknown:
+                groups[art] = unknown
+    return groups
 
 
 def prioritized_chunks(ranked, priority, target_k):
