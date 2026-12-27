@@ -878,3 +878,162 @@ def test_pr66_concurrent_idempotency_conflict_isolation_and_db_save_failure(monk
     assert "Nghị định 168/2024/NĐ-CP" in body_fail["answer"]
     assert body_fail["history_saved"] is False
     assert body_fail["history_save_error"]
+
+
+def test_guest_session_isolation_and_conversation_id_fingerprint():
+    """[NV1-NV2] Hai phiên khách khác nhau KHÔNG dùng chung user_scope='guest'; đổi conversation_id với cùng request_id phải báo 409."""
+    from backend.app.services.chat_service import (
+        IdempotencyConflictError,
+        acquire_inflight_slot,
+        release_inflight_slot,
+        resolve_principal_scope,
+    )
+
+    s_a = resolve_principal_scope(None, "guest-session-A")
+    s_b = resolve_principal_scope(None, "guest-session-B")
+    s_anon_1 = resolve_principal_scope(None, None)
+    s_anon_2 = resolve_principal_scope(None, None)
+    assert s_a != s_b
+    assert s_a.startswith("guest:") and "guest-session-A" not in s_a  # Đã hash HMAC, không lộ raw header
+    assert s_anon_1 != s_anon_2  # Khách không header cũng không bao giờ dùng chung 'guest'
+
+    # Guest A giữ slot REQ-SHARED -> Guest B vẫn được phép chạy độc lập (không nhận dữ liệu Guest A)
+    lead_a, slot_a = acquire_inflight_slot("REQ-SHARED", None, "Câu hỏi?", None, conversation_id="CONV-A", principal_scope=s_a)
+    lead_b, slot_b = acquire_inflight_slot("REQ-SHARED", None, "Câu hỏi?", None, conversation_id="CONV-A", principal_scope=s_b)
+    assert lead_a is True and lead_b is True
+
+    # Guest A đổi conversation_id với cùng request_id -> IdempotencyConflictError
+    with pytest.raises(IdempotencyConflictError):
+        acquire_inflight_slot("REQ-SHARED", None, "Câu hỏi?", None, conversation_id="CONV-OTHER", principal_scope=s_a)
+
+    release_inflight_slot("REQ-SHARED", None, slot_a, principal_scope=s_a, result={"ok": "A"})
+    release_inflight_slot("REQ-SHARED", None, slot_b, principal_scope=s_b, result={"ok": "B"})
+
+
+def test_guest_db_ownership_conversation_id_and_cross_endpoint_idempotency(monkeypatch):
+    """Kiểm thử qua endpoint + DB thật (SQLite cô lập) cho cách ly khách, conversation_id 409, timeout và giải phóng khóa."""
+    import json
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    from backend.app.core.database import QueryHistoryORM, SessionLocal
+    from backend.app.services.chat_service import (
+        IdempotencyInProgressError,
+        acquire_inflight_slot,
+        release_inflight_slot,
+        resolve_principal_scope,
+    )
+    import backend.services.chat_service as legacy_cs
+    from backend.schemas import AskResponse
+
+    calls = {"n": 0}
+
+    def _fake_answer(req, server_history=None):
+        calls["n"] += 1
+        return AskResponse(
+            answer=f"Trả lời mẫu #{calls['n']}",
+            citations=[],
+            citation_status="VALID",
+            request_id=req.request_id,
+            conversation_id=req.conversation_id or "CONV-GEN-1",
+            as_of_date=req.as_of_date,
+            app_mode="live",
+            is_mock=False,
+        )
+
+    monkeypatch.setattr(legacy_cs, "answer_question", _fake_answer)
+    client = TestClient(app)
+
+    rid = "REQ-GUEST-DB-ISOLATION-1"
+    # 1. Guest A gửi request đầu tiên và được lưu vào DB kèm HMAC principal_scope
+    r_a = client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2025-01-01"},
+        headers={"X-Guest-Session": "guest-tok-A"},
+    )
+    assert r_a.status_code == 200
+    assert calls["n"] == 1
+
+    # 2. Guest A retry hợp lệ -> 200, KHÔNG gọi lại Agent
+    r_a_retry = client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2025-01-01"},
+        headers={"X-Guest-Session": "guest-tok-A"},
+    )
+    assert r_a_retry.status_code == 200
+    assert calls["n"] == 1
+
+    # 3. Guest B cùng request_id, câu hỏi, conversation_id, as_of_date -> HTTP 409
+    r_b = client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2025-01-01"},
+        headers={"X-Guest-Session": "guest-tok-B"},
+    )
+    assert r_b.status_code == 409
+
+    # 4. Guest không gửi X-Guest-Session -> fail-closed 409
+    r_anon = client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2025-01-01"},
+    )
+    assert r_anon.status_code == 409
+
+    # 5. Guest A đổi conversation_id / question / as_of_date với cùng request_id -> 409
+    assert client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-OTHER", "as_of_date": "2025-01-01"},
+        headers={"X-Guest-Session": "guest-tok-A"},
+    ).status_code == 409
+    assert client.post(
+        "/api/v1/ask",
+        json={"question": "Câu hỏi khác?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2025-01-01"},
+        headers={"X-Guest-Session": "guest-tok-A"},
+    ).status_code == 409
+    assert client.post(
+        "/api/v1/ask",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2024-01-01"},
+        headers={"X-Guest-Session": "guest-tok-A"},
+    ).status_code == 409
+
+    # 6. Cross-endpoint /api/chat với Guest B cùng request_id -> 409
+    r_chat_b = client.post(
+        "/api/chat",
+        json={"question": "Thử việc tối đa bao nhiêu ngày?", "request_id": rid, "conversation_id": "CONV-A1", "as_of_date": "2025-01-01"},
+        headers={"X-Guest-Session": "guest-tok-B"},
+    )
+    assert r_chat_b.status_code == 409
+
+    # 7. Bản ghi khách cũ thiếu principal_scope trong structured_result_json -> fail-closed 409
+    legacy_rid = "REQ-LEGACY-NO-SCOPE-1"
+    with SessionLocal() as db:
+        db.add(
+            QueryHistoryORM(
+                id=legacy_rid,
+                conversation_id="CONV-OLD",
+                user_id=None,
+                question="Câu hỏi cũ?",
+                answer="Trả lời cũ",
+                structured_result_json=json.dumps({"as_of_date": None}),
+                citation_status="PASS",
+                is_mock=False,
+                app_mode="live",
+                processing_time_ms=10,
+            )
+        )
+        db.commit()
+    r_legacy = client.post(
+        "/api/v1/ask",
+        json={"question": "Câu hỏi cũ?", "request_id": legacy_rid, "conversation_id": "CONV-OLD"},
+        headers={"X-Guest-Session": "guest-tok-A"},
+    )
+    assert r_legacy.status_code == 409
+
+    # 8. In-flight timeout không được biến follower thành leader mới; giải phóng slot sau lỗi hoạt động đúng
+    s_t = resolve_principal_scope(None, "guest-timeout-test")
+    is_lead, slot = acquire_inflight_slot("REQ-TIMEOUT-1", None, "Q?", None, principal_scope=s_t)
+    assert is_lead is True
+    with pytest.raises(IdempotencyInProgressError):
+        acquire_inflight_slot("REQ-TIMEOUT-1", None, "Q?", None, principal_scope=s_t, wait_timeout=0.05)
+    release_inflight_slot("REQ-TIMEOUT-1", None, slot, principal_scope=s_t, error=RuntimeError("boom"))
+    is_lead_after, slot_after = acquire_inflight_slot("REQ-TIMEOUT-1", None, "Q?", None, principal_scope=s_t)
+    assert is_lead_after is True
+    release_inflight_slot("REQ-TIMEOUT-1", None, slot_after, principal_scope=s_t, result={"ok": True})

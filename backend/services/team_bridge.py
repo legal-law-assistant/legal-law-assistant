@@ -1206,6 +1206,11 @@ def _search_supabase_fts(
                 "metadata": {
                     "trich_dan": r.get("trich_dan"),
                     "ngay_ban_hanh": r.get("ngay_ban_hanh"),
+                    # Agent (eligible_at) cần các khóa này để không loại nhầm văn bản hợp nhất khi lọc as_of_date
+                    "la_vbhn": (r["metadata"].get("la_vbhn") if isinstance(r.get("metadata"), dict) else None),
+                    "ngay_hop_nhat": (r["metadata"].get("ngay_hop_nhat") if isinstance(r.get("metadata"), dict) else None),
+                    "version_date": (r["metadata"].get("version_date") if isinstance(r.get("metadata"), dict) else None),
+                    "version_id": (r["metadata"].get("version_id") if isinstance(r.get("metadata"), dict) else None),
                     "issue_date": issue_d.isoformat() if issue_d else None,
                     "effective_date": eff_d.isoformat() if eff_d else None,
                     "expiry_date": exp_d.isoformat() if exp_d else None,
