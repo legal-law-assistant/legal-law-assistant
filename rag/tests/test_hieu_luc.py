@@ -174,6 +174,43 @@ def test_thieu_cot_thi_dung():
         kiem_tra_cot(Cur(["ngay_ban_hanh"]))
 
 
+def test_supabase_chan_chay_nham(monkeypatch, tmp_path):
+    import gzip
+
+    from rag.sao_luu_supabase import doc_sao_luu, lay_url
+
+    monkeypatch.setenv("SUPABASE_DB_URL", "postgresql://that")
+    monkeypatch.delenv("SUPABASE_TEST_DB_URL", raising=False)
+    with pytest.raises(SystemExit):
+        lay_url(False)
+    monkeypatch.setenv("SUPABASE_TEST_DB_URL", "postgresql://that")
+    with pytest.raises(SystemExit):
+        lay_url(False)
+    monkeypatch.setenv("SUPABASE_TEST_DB_URL", "postgresql://thu")
+    assert (lay_url(False), lay_url(True)) == ("postgresql://thu", "postgresql://that")
+    f = tmp_path / "a.gz"
+    with gzip.open(f, "wt", encoding="utf-8") as g:
+        g.write('{"so_dong": 2}\n{"chunk_id": "a"}\n')
+    with pytest.raises(RuntimeError):
+        doc_sao_luu(f)
+
+
+@pytest.mark.parametrize("co_v3", [True, False])
+def test_ket_noi_psycopg_v3_va_v2(monkeypatch, co_v3):
+    import types
+
+    from rag.ket_noi_pg import ket_noi
+
+    goi = {}
+    def tao(ten):
+        return types.SimpleNamespace(connect=lambda url, **k: goi.update(driver=ten, url=url, **k))
+    monkeypatch.setitem(sys.modules, "psycopg", tao("v3") if co_v3 else None)
+    monkeypatch.setitem(sys.modules, "psycopg2", tao("v2"))
+    ket_noi("postgresql+psycopg://u@h/db")
+    assert goi["driver"] == ("v3" if co_v3 else "v2") and goi["url"] == "postgresql://u@h/db"
+    assert ("prepare_threshold" in goi) == co_v3
+
+
 def test_qdrant_nap_va_truy_xuat(tmp_path, monkeypatch, kho):
     pytest.importorskip("qdrant_client")
     from rag import nhung_qdrant

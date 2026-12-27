@@ -1,4 +1,4 @@
--- CHƯA ĐƯỢC DUYỆT CHẠY TRÊN PRODUCTION. Đọc rag/migrations/README.md trước.
+-- Sao lưu và chạy trên database thử trước; xem rag/migrations/README.md.
 -- Chỉ thêm 5 cột, cho phép NULL, không DEFAULT, không đụng cột hay dữ liệu cũ. NULL = chưa có căn cứ.
 ALTER TABLE public.phap_luat_chunks
     ADD COLUMN IF NOT EXISTS ngay_hieu_luc DATE,

@@ -6,10 +6,13 @@ không dùng execute_values, `IN %s` hay `with conn` (v3 đóng kết nối khi 
 """
 from __future__ import annotations
 
+import re
 from typing import Any
 
 
 def ket_noi(url: str, timeout: int = 10):
+    # Dạng SQLAlchemy (postgresql+psycopg://) không dùng trực tiếp được với driver
+    url = re.sub(r"^postgres(?:ql)?(?:\+psycopg2?)?://", "postgresql://", url.strip())
     try:
         import psycopg
     except ImportError:

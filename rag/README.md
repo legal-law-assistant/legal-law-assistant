@@ -106,7 +106,7 @@ Nhúng 6.632 chunk bằng bge-m3 nên chạy trên Colab; có thể thử nhanh 
 
 Thêm ngày ban hành (không cần nhúng lại): chạy `python rag/bo_sung_ngay_ban_hanh.py` để xem trước. 61 trên 65 văn bản lấy được ngày từ `header_raw`; 4 văn bản còn lại điền tay qua `data/chunks/ngay_ban_hanh_thu_cong.csv`. Thêm `--cap-nhat-chunks` để ghi vào `chunks.jsonl` (có sao lưu `.bak`) và `--cap-nhat-qdrant` để cập nhật payload Qdrant. Với văn bản hợp nhất (VBHN), `ngay_ban_hanh` đi theo `so_hieu` đang lưu: số hiệu luật gốc thì là ngày luật gốc, số VBHN thì là ngày hợp nhất. Muốn lấy ngày hợp nhất, dùng `ngay_hop_nhat`.
 
-Thêm ngày hiệu lực (chạy sau bước ngày ban hành, không nhúng lại): `python rag/bo_sung_hieu_luc.py` để xem trước, rồi thêm `--cap-nhat-chunks` hoặc `--cap-nhat-qdrant` (Supabase: chờ duyệt, xem `rag/migrations/README.md`).
+Thêm ngày hiệu lực (chạy sau bước ngày ban hành, không nhúng lại): `python rag/bo_sung_hieu_luc.py` để xem trước, rồi thêm `--cap-nhat-chunks` hoặc `--cap-nhat-qdrant` (Supabase: xem `rag/migrations/README.md`).
 
 | Trường | Nghĩa |
 |---|---|

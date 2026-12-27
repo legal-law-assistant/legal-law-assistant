@@ -1,6 +1,6 @@
 # Thêm ngày hiệu lực vào `public.phap_luat_chunks`
 
-**Trạng thái: chờ Hân duyệt bằng văn bản. Chưa chạy ở bất kỳ đâu.** Sau khi duyệt, chạy trên bản sao trước.
+Luôn chạy trên database thử trước, đạt rồi mới chạy production.
 
 ## 5 cột mới
 
@@ -22,8 +22,7 @@
 | `001_them_ngay_hieu_luc_rollback.sql` | Bỏ đúng 5 cột đó |
 | `002_sua_ngay_ban_hanh_06_2026.sql` | Sửa ngày ban hành sai của 06/2026/TT-BGDĐT (53 chunk) |
 
-Điền dữ liệu là bước riêng: `python rag/bo_sung_hieu_luc.py --cap-nhat-supabase`. Script không tự chạy migration, và chỉ nhận địa chỉ qua `--db-url` hoặc `SUPABASE_TEST_DB_URL`, không đọc `SUPABASE_DB_URL`.
-Script ghi 5 cột mới và **gộp thêm 5 khóa vào cột `payload` của cả 6.632 dòng**.
+Điền dữ liệu là bước riêng, bằng `rag/bo_sung_hieu_luc.py`. Script ghi vào **cả 5 cột lẫn `payload`**, vì `team_bridge.py` đọc ngày từ `payload`. Mọi thứ nằm trong một giao dịch; script so dấu vân tay của dữ liệu cũ (nội dung, embedding, `ngay_ban_hanh`, các khóa `payload` khác) trước và sau, lệch thì hủy.
 
 ## Kiểm tra trước (chỉ đọc)
 
@@ -43,44 +42,25 @@ SELECT oid::regprocedure FROM pg_proc
 WHERE prosrc ILIKE '%phap_luat_chunks%';
 ```
 
-## Sao lưu
+## Các bước
 
-Dùng kết nối trực tiếp hoặc session pooler (cổng 5432). `pg_dump` phải cùng phiên bản với server hoặc mới hơn. Thư mục `backups/` đã có trong `.gitignore`.
+Mặc định các script dùng `SUPABASE_TEST_DB_URL`. Chỉ khi có `--production` mới dùng `SUPABASE_DB_URL`.
 
-```bash
-mkdir -p backups
-pg_dump "$SUPABASE_DB_URL" --format=custom --no-owner --no-privileges \
-  --table=public.phap_luat_chunks --file=backups/phap_luat_chunks_truoc_001.dump
-pg_restore --list backups/phap_luat_chunks_truoc_001.dump
-```
+1. Sao lưu production (chỉ đọc): `python rag/sao_luu_supabase.py --production`
+2. Ở project Supabase thử, mở SQL Editor chạy `rag/supabase_pgvector_schema.sql`, rồi chép dữ liệu: `python rag/sao_luu_supabase.py --nap-ban-sao backups/<file>`
+3. SQL Editor của project thử: chạy `001_them_ngay_hieu_luc.sql`.
+4. `python rag/bo_sung_hieu_luc.py --cap-nhat-supabase --sao-luu backups/<file>`
+5. SQL Editor: chạy `002_sua_ngay_ban_hanh_06_2026.sql`.
+6. Kiểm tra: `SELECT COUNT(*), COUNT(ngay_hieu_luc), COUNT(version_id) FROM public.phap_luat_chunks;` phải ra `6632, 6618, 6632`.
+7. Hân trỏ backend vào database thử, hỏi vài câu có và không có `as_of_date`.
+8. Đạt thì làm lại bước 1, 3, 4, 5, 6 trên production, thêm `--production` ở bước 1 và 4.
 
-`pg_dump` chỉ đọc. Bản sao lưu này không gồm quyền truy cập (GRANT).
+## Quay lại trạng thái cũ
 
-## Chạy trên bản sao, sau khi được duyệt
-
-Database thử phải có extension `vector`, nằm cùng schema với production.
-
-```bash
-pg_restore --dbname="$SUPABASE_TEST_DB_URL" --no-owner --no-privileges backups/phap_luat_chunks_truoc_001.dump
-psql "$SUPABASE_TEST_DB_URL" -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET LOCAL lock_timeout = '3s'" -f rag/migrations/001_them_ngay_hieu_luc.sql
-python rag/bo_sung_hieu_luc.py --cap-nhat-supabase
-psql "$SUPABASE_TEST_DB_URL" -v ON_ERROR_STOP=1 -f rag/migrations/002_sua_ngay_ban_hanh_06_2026.sql
-```
-
-Kết quả mong đợi: `SELECT COUNT(*), COUNT(ngay_hieu_luc), COUNT(version_id) FROM public.phap_luat_chunks` trả về `6632, 6618, 6632`. Sau đó trỏ backend vào database thử và hỏi vài câu, rồi thử file rollback.
+`python rag/sao_luu_supabase.py --khoi-phuc backups/<file>` (thêm `--production` nếu là production), rồi chạy `001_them_ngay_hieu_luc_rollback.sql`.
 
 ## Ảnh hưởng tới code đang đọc bảng
 
-Rà `develop` (`d9b3873`), `main` (`a6ffe5d`) và `feature/agent` (`b6fad0a`):
+Rà `main` tại `03adfed`: `team_bridge.py` và `agent/exact_evidence.py` đều liệt kê tên cột, không có `SELECT *`, nên thêm cột không làm hỏng truy vấn.
 
-| Nơi đọc | Cách đọc | Thêm cột có hỏng không |
-|---|---|---|
-| `team_bridge.py::_search_supabase_fts` | liệt kê tên cột, đọc theo tên | Không |
-| `team_bridge.py`, danh sách văn bản | `MAX(...)`, `GROUP BY file_goc, linh_vuc` | Không |
-| `team_bridge.py`, trạng thái kết nối | hai phép `COUNT`, đọc theo vị trí | Không |
-| `agent/exact_evidence.py` (`main`, `feature/agent`) | liệt kê tên cột, đọc theo tên | Không |
-
-Không có `SELECT *`, ORM hay frontend truy cập thẳng vào bảng.
-
-Chiều ngược lại: thêm cột xong web vẫn **chưa dùng** ngày hiệu lực. `_search_supabase_fts` liệt kê cứng cả các cột trong SELECT lẫn các khóa trong `metadata`, nên Hân phải thêm ở cả hai chỗ, kèm `la_vbhn` lấy từ `payload`. `agent/exact_evidence.py` cũng cần thêm cột vào SELECT, việc này của Ánh.
+`_search_supabase_fts` phải chuyển thêm `la_vbhn`, `ngay_hop_nhat`, `version_date`, `version_id` vào `metadata`. Thiếu các khóa này, Agent loại mọi văn bản hợp nhất khi có `as_of_date`, trong đó có Bộ luật Lao động.
