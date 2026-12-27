@@ -160,7 +160,10 @@ export function LegalChatWorkspace({
   const [sourceDocModal, setSourceDocModal] = useState<{
     docId: string;
     title: string;
+    versionId?: string | null;
+    chunkId?: string | null;
     article?: string | null;
+    highlightText?: string | null;
   } | null>(null);
 
   // User Auth Modal state
@@ -784,21 +787,36 @@ export function LegalChatWorkspace({
                                         {idx + 1}. {c.document_title || c.document_name}
                                         {c.document_number ? ` (${c.document_number})` : ''}
                                       </div>
-                                      {c.document_id && (
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            setSourceDocModal({
-                                              docId: c.document_id!,
-                                              title: c.document_title || c.document_name,
-                                              article: c.article,
-                                            })
-                                          }
-                                          className="text-xs font-semibold text-[#2563EB] hover:underline"
-                                        >
-                                          Xem nguyên văn
-                                        </button>
-                                      )}
+                                      <div className="flex items-center gap-2">
+                                        {(c.document_id || c.document_number) && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              setSourceDocModal({
+                                                docId: (c.document_id || c.document_number)!,
+                                                title: c.document_title || c.document_name,
+                                                versionId: c.version_id ?? null,
+                                                chunkId: c.chunk_id ?? null,
+                                                article: c.article,
+                                                highlightText: c.quoted_text || c.evidence,
+                                              })
+                                            }
+                                            className="text-xs font-semibold text-[#2563EB] hover:underline"
+                                          >
+                                            Xem nguyên văn
+                                          </button>
+                                        )}
+                                        {c.source_url && /^https?:\/\//i.test(c.source_url) && (
+                                          <a
+                                            href={c.source_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            className="text-xs font-medium text-slate-500 hover:text-[#0F2544] underline"
+                                          >
+                                            Nguồn gốc
+                                          </a>
+                                        )}
+                                      </div>
                                     </div>
                                     <div className="flex flex-wrap gap-1.5 text-[11px] text-slate-600">
                                       {c.article && (
@@ -1043,7 +1061,10 @@ export function LegalChatWorkspace({
       <SourceDocumentModal
         documentId={sourceDocModal?.docId || null}
         documentTitle={sourceDocModal?.title}
+        versionId={sourceDocModal?.versionId}
+        chunkId={sourceDocModal?.chunkId}
         articleFilter={sourceDocModal?.article}
+        highlightText={sourceDocModal?.highlightText}
         onClose={() => setSourceDocModal(null)}
       />
     </div>

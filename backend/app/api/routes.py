@@ -1185,9 +1185,31 @@ def get_legal_document_chunks(
         search=search,
         article=article,
     )
-    if res is None:
+    if res is not None:
+        return res
+
+    # Fallback: tra cứu văn bản thật từ Supabase Cloud / kho tích hợp theo đúng document_id / so_hieu (không tạo giả)
+    import re as _re
+    from backend.app.schemas.legal import LegalChunk
+    from backend.services.team_bridge import get_document_chunks_from_cloud
+
+    cloud_res = get_document_chunks_from_cloud(
+        document_id=document_id,
+        article=article,
+        search=search,
+    )
+    if cloud_res is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy văn bản pháp luật.")
-    return res
+    return LegalDocumentChunksResponse(
+        document_id=cloud_res["document_id"],
+        version_id=cloud_res.get("version_id"),
+        version_number=int(cloud_res.get("version_number") or 1),
+        document_title=cloud_res["document_title"],
+        document_number=cloud_res.get("document_number"),
+        total_chunks=len(cloud_res["items"]),
+        needs_review=False,
+        items=[LegalChunk(**item) for item in cloud_res["items"]],
+    )
 
 
 @router.delete("/api/legal-documents/{document_id}", tags=["Legal Documents"])

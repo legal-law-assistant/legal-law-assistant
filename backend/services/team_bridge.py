@@ -503,6 +503,137 @@ def invalidate_retrieval_cache(new_corpus_version: str | None = None) -> None:
     _FTS_CACHE.clear()
 
 
+def _matches_exact_article_label(candidate: str | None, query_article: str | None) -> bool:
+    """So khớp chính xác số Điều (Điều 1 KHÔNG khớp Điều 10, 11, 100)."""
+    if not query_article or not query_article.strip():
+        return True
+    if not candidate or not candidate.strip():
+        return False
+    q_raw = query_article.strip().lower()
+    c_raw = candidate.strip().lower()
+    qm = re.search(r"(?:điều\s+)?(\d+[a-z]?)(?:\b|$)", q_raw, re.IGNORECASE)
+    cm = re.search(r"(?:điều\s+)?(\d+[a-z]?)(?:\b|$)", c_raw, re.IGNORECASE)
+    if qm and cm:
+        return qm.group(1).lower() == cm.group(1).lower()
+    return c_raw == q_raw
+
+
+def get_document_chunks_from_cloud(
+    document_id: str,
+    article: str | None = None,
+    search: str | None = None,
+) -> dict[str, Any] | None:
+    """
+    Truy xuất nguyên văn các đoạn (chunks) của văn bản thật từ Supabase Cloud hoặc kho tích hợp
+    theo đúng document_id / so_hieu với bộ lọc Điều chính xác (không khớp chuỗi con sai).
+    Trả None nếu văn bản không tồn tại — tuyệt đối không bịa dữ liệu.
+    """
+    doc_key = (document_id or "").strip()
+    if not doc_key:
+        return None
+
+    rows: list[dict[str, Any]] = []
+    doc_title = ""
+    doc_number: str | None = None
+
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    if supa_url:
+        try:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+
+            conn = psycopg2.connect(supa_url, connect_timeout=10)
+            try:
+                with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, ten_van_ban, so_hieu, chuong, dieu, khoan, diem, noi_dung, file_goc
+                        FROM public.phap_luat_chunks
+                        WHERE lower(coalesce(so_hieu, '')) = lower(%s)
+                           OR lower(coalesce(file_goc, '')) = lower(%s)
+                        ORDER BY chunk_id
+                        LIMIT 200;
+                        """,
+                        (doc_key, doc_key),
+                    )
+                    supa_rows = [dict(r) for r in cur.fetchall()]
+                    for idx, r in enumerate(supa_rows):
+                        doc_title = doc_title or str(r.get("ten_van_ban") or doc_key)
+                        doc_number = doc_number or r.get("so_hieu")
+                        art = f"Điều {r['dieu']}" if r.get("dieu") and not str(r["dieu"]).lower().startswith("điều") else r.get("dieu")
+                        rows.append(
+                            {
+                                "chunk_id": str(r.get("chunk_id") or f"supa-{idx}"),
+                                "document_id": doc_key,
+                                "version_id": None,
+                                "version_number": 1,
+                                "chunk_index": idx,
+                                "chapter": r.get("chuong"),
+                                "article": art,
+                                "clause": f"Khoản {r['khoan']}" if r.get("khoan") else None,
+                                "point": f"Điểm {r['diem']}" if r.get("diem") else None,
+                                "content": str(r.get("noi_dung") or "").strip(),
+                            }
+                        )
+            finally:
+                conn.close()
+        except Exception as exc:
+            logger.warning("Không thể đọc nguyên văn từ Supabase cho %s: %s", doc_key, exc)
+
+    if not rows:
+        # Tra cứu trong kho seed/Hiền thật đã nạp cục bộ (chỉ trả đúng văn bản có thật)
+        key_low = doc_key.lower()
+        for src in (_load_agent_seed_chunks(), _load_hien_txt_chunks()):
+            for idx, item in enumerate(src):
+                candidates = {
+                    str(item.get("document_number") or "").lower(),
+                    str(item.get("doc_code") or "").lower(),
+                    str(item.get("source_file") or "").lower(),
+                    str(item.get("chunk_id") or "").lower(),
+                }
+                if key_low in candidates:
+                    doc_title = doc_title or str(item.get("document_name") or doc_key)
+                    doc_number = doc_number or item.get("document_number")
+                    rows.append(
+                        {
+                            "chunk_id": str(item.get("chunk_id") or f"local-{idx}"),
+                            "document_id": doc_key,
+                            "version_id": None,
+                            "version_number": 1,
+                            "chunk_index": len(rows),
+                            "chapter": item.get("chapter"),
+                            "article": item.get("article"),
+                            "clause": item.get("clause"),
+                            "point": item.get("point"),
+                            "content": str(item.get("content") or "").strip(),
+                        }
+                    )
+
+    if not rows:
+        return None
+
+    if article and article.strip():
+        rows = [r for r in rows if _matches_exact_article_label(r.get("article"), article)]
+    if search and search.strip():
+        term = search.strip().lower()
+        rows = [
+            r
+            for r in rows
+            if term in (r.get("content") or "").lower()
+            or term in (r.get("article") or "").lower()
+            or term in (r.get("clause") or "").lower()
+        ]
+
+    return {
+        "document_id": doc_key,
+        "version_id": None,
+        "version_number": 1,
+        "document_title": doc_title or doc_key,
+        "document_number": doc_number,
+        "items": rows,
+    }
+
+
 def _detect_legal_domain(query: str) -> str | None:
     """Tự nhận diện lĩnh vực pháp luật từ câu hỏi: lao_dong | giao_thong | dan_su | giao_duc."""
     q = (query or "").lower()

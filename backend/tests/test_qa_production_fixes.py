@@ -55,3 +55,20 @@ def test_qa01_effective_date_vs_issue_date_boundaries():
     assert not is_item_effective_on(doc100, date(2025, 1, 1))
 
     invalidate_retrieval_cache("v-test-qa01")
+
+
+def test_qa03_exact_article_matching_no_substring_leak():
+    from backend.services.team_bridge import _matches_exact_article_label, get_document_chunks_from_cloud
+
+    # Điều 1 KHÔNG ĐƯỢC khớp Điều 10, 11, 100
+    assert _matches_exact_article_label("Điều 1", "Điều 1")
+    assert _matches_exact_article_label("Điều 1. Phạm vi điều chỉnh", "Điều 1")
+    assert _matches_exact_article_label("1", "Điều 1")
+    assert not _matches_exact_article_label("Điều 10", "Điều 1")
+    assert not _matches_exact_article_label("Điều 11", "Điều 1")
+    assert not _matches_exact_article_label("Điều 100", "Điều 1")
+    assert _matches_exact_article_label("Điều 10a", "Điều 10a")
+    assert not _matches_exact_article_label("Điều 10", "Điều 10a")
+
+    # Văn bản không tồn tại phải trả None (không bịa ID/URL giả)
+    assert get_document_chunks_from_cloud("NON-EXISTENT-DOC-999999") is None
