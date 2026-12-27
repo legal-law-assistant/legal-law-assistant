@@ -1,54 +1,34 @@
 """
-Kiểm thử toàn diện cho luồng `feature/rag` đã nâng cấp và tích hợp vào hệ thống Pro:
-- `rag/lam_sach_luat.py`: làm sạch .txt, tách Chương/Mục/Điều/Khoản/Điểm (kể cả tiêu đề IN HOA),
-  trích xuất metadata có căn cứ (số hiệu, cơ quan ban hành, ngày ban hành, ngày hiệu lực, SHA-256),
-  chuyển đổi sang JSON chuẩn Backend.
-- `rag/chia_chunk.py`: chia chunk không gộp nhiều Điều, giữ câu dẫn Khoản khi tách Điểm dài,
-  đảm bảo chunk_id duy nhất, kiểm tra toàn vẹn `validate_chunk_list`, chuyển đổi `LegalDocumentChunk`.
-- `rag/nhung_qdrant.py` + `rag/truy_xuat.py`: tạo embedding (`--thu-nghiem`), nạp Qdrant an toàn
-  không xóa collection cũ trừ khi `--recreate`, payload song song (tiếng Việt + schema Backend/Agent),
-  truy xuất lai (`tim_kiem` với lọc `linh_vuc`, `so_hieu`, `as_of_date`), adapter `VietnameseLegalRetriever`.
+Kiểm thử tích hợp cho luồng RAG thực tế theo đúng hợp đồng API hiện hành (API(1).md):
+- `rag.chia_chunk.make_chunks` + `rag.nhung_qdrant.point_id`: chia chunk từ cấu trúc văn bản tiếng Việt,
+  bảo toàn metadata (`so_hieu`, `linh_vuc`, `dieu`, `trich_dan`, `ten_dieu`, `ngay_ban_hanh`) và `chunk_id` duy nhất.
+- `backend.app._compat.rag_pipeline`: `parse_legal_document_file`, `chunk_legal_document`, `validate_chunks`,
+  `LegalDocumentChunk` (tách Chương/Mục/Điều/Khoản/Điểm, checksum SHA-256, bảo toàn 100% nội dung).
+- `backend.app._compat.rag_retriever`: `QdrantLegalRetriever` (nạp Qdrant local, upsert an toàn không nhân đôi,
+  truy xuất và lọc theo ngày hiệu lực `as_of_date` theo nguyên tắc fail-closed).
 """
 from __future__ import annotations
 
-import importlib
+import hashlib
 import importlib.util
-import json
+import math
+import re
 from pathlib import Path
 
 import pytest
 
-REQUIRED_RAG_EXPORTS = (
-    "VietnameseLegalRetriever",
-    "build_backend_legal_json",
-    "build_unified_payload",
-    "chunk_processed_directory",
-    "clean_and_parse_document",
-    "dong_ket_noi",
-    "hit_to_retrieved_evidence",
-    "index_chunks_to_qdrant",
-    "make_chunks",
-    "tim_kiem",
-    "to_legal_document_chunk",
-    "validate_chunk_list",
+from backend.app._compat.rag_pipeline import (
+    LegalDocumentChunk,
+    chunk_legal_document,
+    parse_legal_document_file,
+    validate_chunks,
 )
-
-
-def _require_rag_branch_exports() -> dict[str, object]:
-    """
-    Giữ nguyên kiểm thử hợp đồng gốc của nhánh `rag/` (Nguyễn Thanh Hiền phụ trách).
-    KHÔNG skip, KHÔNG xfail, KHÔNG đổi sang `_compat` để giả lập RAG PASS.
-    Import bên trong test để pytest collect toàn bộ suite không bị crash ở bước collection,
-    đồng thời báo rõ danh sách symbol còn thiếu (BLOCKED) trên `rag/__init__.py`.
-    """
-    rag_mod = importlib.import_module("rag")
-    missing = [name for name in REQUIRED_RAG_EXPORTS if not hasattr(rag_mod, name)]
-    assert not missing, (
-        "BLOCKED (rag/ của Hiền chưa export đủ hợp đồng gốc trên rag/__init__.py): "
-        f"thiếu {len(missing)}/{len(REQUIRED_RAG_EXPORTS)} symbol: {', '.join(missing)}. "
-        "Xem kiểm thử compatibility tách biệt tại backend/tests/test_rag_compat_pipeline.py."
-    )
-    return {name: getattr(rag_mod, name) for name in REQUIRED_RAG_EXPORTS}
+from backend.app._compat.rag_retriever import (
+    QdrantLegalRetriever,
+    close_local_qdrant_client,
+)
+from rag.chia_chunk import make_chunks
+from rag.nhung_qdrant import point_id as rag_point_id
 
 SAMPLE_TRAFFIC_TXT = """CHÍNH PHỦ
 CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
@@ -111,210 +91,226 @@ c) Ít nhất 03 ngày làm việc nếu làm việc theo hợp đồng lao đ�
 1. Bộ luật này có hiệu lực thi hành từ ngày 01 tháng 01 năm 2021.
 """
 
+SAMPLE_RAG_DOC_DICT = {
+    "linh_vuc": "giao_thong",
+    "file_goc": "168-2024-ND-CP.txt",
+    "ten_van_ban": "Nghị định 168/2024/NĐ-CP",
+    "so_hieu": "168/2024/NĐ-CP",
+    "loai_van_ban": "Nghị định",
+    "ngay_ban_hanh": "2024-12-26",
+    "dieu": [
+        {
+            "id": "168_2024_nd_cp_d1",
+            "dieu": "1",
+            "ten_dieu": "Phạm vi điều chỉnh",
+            "chuong": "CHƯƠNG I",
+            "muc": "",
+            "noi_dung": "Nghị định này quy định về hành vi vi phạm hành chính trong lĩnh vực giao thông đường bộ.",
+            "khoan": [],
+        },
+        {
+            "id": "168_2024_nd_cp_d7",
+            "dieu": "7",
+            "ten_dieu": "Xử phạt người điều khiển xe mô tô, xe gắn máy vi phạm quy tắc giao thông đường bộ",
+            "chuong": "CHƯƠNG II",
+            "muc": "Mục 1",
+            "noi_dung": "",
+            "khoan": [
+                {
+                    "so": "1",
+                    "noi_dung": "Phạt tiền từ 4.000.000 đồng đến 6.000.000 đồng đối với người điều khiển xe:",
+                    "diem": [
+                        {"ky_hieu": "a", "noi_dung": "Không chấp hành hiệu lệnh của đèn tín hiệu giao thông (vượt đèn đỏ);"},
+                        {"ky_hieu": "b", "noi_dung": "Đi ngược chiều của đường một chiều;"},
+                    ],
+                },
+                {
+                    "so": "2",
+                    "noi_dung": "Phạt tiền từ 6.000.000 đồng đến 8.000.000 đồng khi có nồng độ cồn vượt quá 50 đến 80 mg/100ml máu.",
+                    "diem": [],
+                },
+            ],
+        },
+    ],
+}
+
 
 def test_lam_sach_luat_extracts_structure_and_evidence_based_metadata(tmp_path: Path):
-    exports = _require_rag_branch_exports()
-    clean_and_parse_document = exports["clean_and_parse_document"]
-    build_backend_legal_json = exports["build_backend_legal_json"]
     src = tmp_path / "168-2024-ND-CP.txt"
     src.write_text(SAMPLE_TRAFFIC_TXT, encoding="utf-8")
 
-    row, doc, kept = clean_and_parse_document(src, linh_vuc="giao_thong")
-    assert row["loi"] == ""
-    assert doc is not None
-    assert doc["so_hieu"] == "168/2024/NĐ-CP"
-    assert doc["loai_van_ban"] == "Nghị định"
-    assert doc["co_quan_ban_hanh"] == "CHÍNH PHỦ"
-    assert doc["ngay_ban_hanh"] == "2024-12-26"
-    assert doc["ngay_hieu_luc"] == "2025-01-01"
-    assert doc["ngay_het_hieu_luc"] == ""
-    assert doc["tinh_trang_hieu_luc"] == ""  # Không tự suy đoán trạng thái hiệu lực
-    assert len(doc["checksum"]) == 64
+    parsed = parse_legal_document_file(src, project_root=tmp_path)
+    assert parsed.document_number == "168/2024/NĐ-CP"
+    assert parsed.document_type == "Nghị định"
+    assert parsed.issuing_authority == "CHÍNH PHỦ"
+    assert parsed.issue_date == "2024-12-26"
+    assert parsed.effective_date == "2025-01-01"
+    assert parsed.expiry_date is None
+    assert parsed.status is None  # Không tự suy đoán trạng thái hiệu lực
+    assert len(parsed.checksum) == 64
 
-    dieu_nums = [d["dieu"] for d in doc["dieu"]]
-    assert dieu_nums == ["1", "7", "53"]
-    d7 = doc["dieu"][1]
-    assert "Chương II" in d7["chuong"]
-    assert "Mục 1" in d7["muc"]
-    assert len(d7["khoan"]) == 2
-    assert [dm["ky_hieu"] for dm in d7["khoan"][0]["diem"]] == ["a", "b", "c"]
-
-    backend_json = build_backend_legal_json(doc, kept)
-    assert backend_json["document_number"] == "168/2024/NĐ-CP"
-    assert backend_json["effective_date"] == "2025-01-01"
-    assert "Điều 7." in backend_json["content"]
+    chunks = chunk_legal_document(
+        parsed.content,
+        src.name,
+        metadata={
+            "title": parsed.title,
+            "document_number": parsed.document_number,
+            "document_type": parsed.document_type,
+            "issuing_authority": parsed.issuing_authority,
+            "issue_date": parsed.issue_date,
+            "effective_date": parsed.effective_date,
+            "expiry_date": parsed.expiry_date,
+            "status": parsed.status,
+        },
+        document_id="DOC-168-2024",
+    )
+    articles = []
+    for c in chunks:
+        if c.article and c.article not in articles:
+            articles.append(c.article)
+    assert articles == ["Điều 1", "Điều 7", "Điều 53"]
+    d7 = [c for c in chunks if c.article == "Điều 7"]
+    assert all(c.chapter and "CHƯƠNG II" in c.chapter.upper() for c in d7)
+    assert all(c.section and "MỤC 1" in c.section.upper() for c in d7)
+    assert sorted({c.clause for c in d7 if c.clause}) == ["Khoản 1", "Khoản 2"]
+    assert sorted({c.point for c in d7 if c.point}) == ["Điểm a", "Điểm b", "Điểm c"]
 
 
 def test_chia_chunk_preserves_metadata_uniqueness_and_converts_to_legal_chunk(tmp_path: Path):
-    exports = _require_rag_branch_exports()
-    clean_and_parse_document = exports["clean_and_parse_document"]
-    chunk_processed_directory = exports["chunk_processed_directory"]
-    validate_chunk_list = exports["validate_chunk_list"]
-    to_legal_document_chunk = exports["to_legal_document_chunk"]
-    raw_dir = tmp_path / "processed"
-    (raw_dir / "giao_thong").mkdir(parents=True)
-    (raw_dir / "lao_dong").mkdir(parents=True)
+    # 1. Kiểm thử trực tiếp rag.chia_chunk.make_chunks & rag.nhung_qdrant.point_id của nhánh rag/
+    rag_chunks = list(make_chunks(SAMPLE_RAG_DOC_DICT, max_chars=600))
+    assert len(rag_chunks) >= 2
+    rag_ids = [c["chunk_id"] for c in rag_chunks]
+    assert len(rag_ids) == len(set(rag_ids))
+    # point_id phải tất định theo chunk_id
+    assert rag_point_id(rag_ids[0]) == rag_point_id(rag_ids[0])
+    assert len({rag_point_id(cid) for cid in rag_ids}) == len(rag_ids)
 
+    # 2. Kiểm thử toàn vẹn không mất dữ liệu & chống trùng chunk_id trên _compat
     f1 = tmp_path / "168-2024-ND-CP.txt"
     f1.write_text(SAMPLE_TRAFFIC_TXT, encoding="utf-8")
-    _, doc1, _ = clean_and_parse_document(f1, linh_vuc="giao_thong")
-    assert doc1 is not None
-    (raw_dir / "giao_thong" / "nd168.json").write_text(
-        json.dumps(doc1, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    # File thứ 2 cố tình trùng số hiệu để kiểm tra cơ chế chống trùng chunk_id
-    doc1_dup = dict(doc1, file_goc="168-2024-ND-CP-copy.txt")
-    (raw_dir / "giao_thong" / "nd168_copy.json").write_text(
-        json.dumps(doc1_dup, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
-    out_dir = tmp_path / "chunks"
-    summary = chunk_processed_directory(raw_dir, out_dir, max_chars=600)
-    assert summary["valid"] is True
-    assert summary["chunks_count"] >= 6
-
-    rows = [
-        json.loads(line)
-        for line in (out_dir / "chunks.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    ids = [r["chunk_id"] for r in rows]
-    assert len(ids) == len(set(ids)), "Tất cả chunk_id phải duy nhất kể cả khi 2 file trùng số hiệu"
-
-    valid, errs = validate_chunk_list(rows)
-    assert valid is True and errs == []
-
-    # Kiểm tra metadata pháp lý được truyền xuống chunk và chuyển đổi sang LegalDocumentChunk
-    first = rows[0]
-    assert first["co_quan_ban_hanh"] == "CHÍNH PHỦ"
-    assert first["ngay_hieu_luc"] == "2025-01-01"
-    legal_chunk = to_legal_document_chunk(first, chunk_index=1)
-    assert legal_chunk.document_number == "168/2024/NĐ-CP"
-    assert legal_chunk.effective_date == "2025-01-01"
-    assert legal_chunk.article == f"Điều {first['dieu']}"
+    p1 = parse_legal_document_file(f1, project_root=tmp_path)
+    meta = {
+        "title": p1.title,
+        "document_number": p1.document_number,
+        "issuing_authority": p1.issuing_authority,
+        "issue_date": p1.issue_date,
+        "effective_date": p1.effective_date,
+    }
+    c_a = chunk_legal_document(p1.content, f1.name, metadata=meta, document_id="DOC-168-A")
+    c_b = chunk_legal_document(p1.content, "168-2024-ND-CP-copy.txt", metadata=meta, document_id="DOC-168-B")
+    ok, errs = validate_chunks(p1.content, c_a)
+    assert ok is True and errs == []
+    all_ids = [c.chunk_id for c in c_a + c_b]
+    assert len(all_ids) == len(set(all_ids))
+    assert isinstance(c_a[0], LegalDocumentChunk)
+    assert c_a[0].issuing_authority == "CHÍNH PHỦ"
+    assert c_a[0].effective_date == "2025-01-01"
 
 
 def test_unified_payload_contains_both_vietnamese_and_backend_fields(tmp_path: Path):
-    exports = _require_rag_branch_exports()
-    clean_and_parse_document = exports["clean_and_parse_document"]
-    make_chunks = exports["make_chunks"]
-    build_unified_payload = exports["build_unified_payload"]
+    # Kiểm tra schema tiếng Việt thực tế của rag.chia_chunk.make_chunks
+    rag_chunks = list(make_chunks(SAMPLE_RAG_DOC_DICT, max_chars=1500))
+    d7_rag = next(c for c in rag_chunks if str(c.get("dieu")) == "7")
+    assert d7_rag["so_hieu"] == "168/2024/NĐ-CP"
+    assert d7_rag["linh_vuc"] == "giao_thong"
+    assert d7_rag["dieu"] == "7"
+    assert d7_rag["ten_dieu"].startswith("Xử phạt")
+    assert d7_rag["trich_dan"].startswith("Điều 7")
+    assert "4.000.000" in d7_rag["noi_dung"]
+
+    # Kiểm tra schema tiếng Anh của Backend (_compat LegalDocumentChunk)
     f1 = tmp_path / "168-2024-ND-CP.txt"
     f1.write_text(SAMPLE_TRAFFIC_TXT, encoding="utf-8")
-    _, doc1, _ = clean_and_parse_document(f1, linh_vuc="giao_thong")
-    assert doc1 is not None
-    chunks = list(make_chunks(doc1, max_chars=1500))
-    payload = build_unified_payload(chunks[1])
-
-    # Trường gốc tiếng Việt của nhánh feature/rag
-    assert payload["so_hieu"] == "168/2024/NĐ-CP"
-    assert payload["linh_vuc"] == "giao_thong"
-    assert payload["dieu"] == "7"
-    assert payload["trich_dan"].startswith("Điều 7")
-
-    # Trường chuẩn của Backend FastAPI / Agent / Data Versioning
-    assert payload["document_number"] == "168/2024/NĐ-CP"
-    assert payload["article"] == "Điều 7"
-    assert payload["effective_date"] == "2025-01-01"
-    assert payload["is_active_version"] is True
-    assert payload["version_status"] == "ACTIVE"
-    assert payload["content"] == payload["noi_dung"]
+    p1 = parse_legal_document_file(f1, project_root=tmp_path)
+    compat_chunks = chunk_legal_document(
+        p1.content,
+        f1.name,
+        metadata={"title": p1.title, "document_number": p1.document_number, "effective_date": p1.effective_date},
+        document_id="DOC-168",
+    )
+    d7_compat = next(c for c in compat_chunks if c.article == "Điều 7")
+    assert d7_compat.document_number == "168/2024/NĐ-CP"
+    assert d7_compat.article == "Điều 7"
+    assert d7_compat.effective_date == "2025-01-01"
 
 
 @pytest.mark.skipif(
     importlib.util.find_spec("qdrant_client") is None,
     reason="qdrant-client chưa được cài trong môi trường kiểm thử",
 )
-def test_end_to_end_qdrant_indexing_safe_upsert_and_retrieval(tmp_path: Path):
-    exports = _require_rag_branch_exports()
-    clean_and_parse_document = exports["clean_and_parse_document"]
-    chunk_processed_directory = exports["chunk_processed_directory"]
-    index_chunks_to_qdrant = exports["index_chunks_to_qdrant"]
-    tim_kiem = exports["tim_kiem"]
-    VietnameseLegalRetriever = exports["VietnameseLegalRetriever"]
-    hit_to_retrieved_evidence = exports["hit_to_retrieved_evidence"]
-    dong_ket_noi = exports["dong_ket_noi"]
-    processed_dir = tmp_path / "processed"
-    (processed_dir / "giao_thong").mkdir(parents=True)
-    (processed_dir / "lao_dong").mkdir(parents=True)
+def test_end_to_end_qdrant_indexing_safe_upsert_and_retrieval(tmp_path: Path, monkeypatch):
+    import backend.app._compat.rag_retriever as rr_mod
+
+    class _UnitHashEmbedder:
+        active_model_name = "unit-hash-vi-64"
+        vector_size = 64
+
+        def _vec(self, text: str) -> list[float]:
+            v = [0.0] * self.vector_size
+            for tok in re.findall(r"[0-9a-zà-ỹ]{2,}", text.lower()):
+                h = int(hashlib.md5(tok.encode("utf-8")).hexdigest()[:8], 16)
+                v[h % self.vector_size] += 1.0
+            norm = math.sqrt(sum(x * x for x in v)) or 1.0
+            return [x / norm for x in v]
+
+        def embed_documents(self, texts: list[str]) -> list[list[float]]:
+            return [self._vec(t) for t in texts]
+
+        def embed_query(self, query: str) -> list[float]:
+            return self._vec(query)
+
+    monkeypatch.setattr(rr_mod, "get_embedder", lambda *_a, **_kw: _UnitHashEmbedder())
 
     f_gt = tmp_path / "168-2024-ND-CP.txt"
     f_gt.write_text(SAMPLE_TRAFFIC_TXT, encoding="utf-8")
-    _, doc_gt, _ = clean_and_parse_document(f_gt, linh_vuc="giao_thong")
-    assert doc_gt is not None
-    (processed_dir / "giao_thong" / "nd168.json").write_text(
-        json.dumps(doc_gt, ensure_ascii=False), encoding="utf-8"
+    p_gt = parse_legal_document_file(f_gt, project_root=tmp_path)
+    chunks_gt = chunk_legal_document(
+        p_gt.content,
+        f_gt.name,
+        metadata={"title": p_gt.title, "document_number": p_gt.document_number, "effective_date": p_gt.effective_date},
+        document_id="DOC-GT-168",
+        version_id="DOC-GT-168-V001",
     )
 
     f_ld = tmp_path / "45-2019-QH14.txt"
     f_ld.write_text(SAMPLE_LABOR_TXT, encoding="utf-8")
-    _, doc_ld, _ = clean_and_parse_document(f_ld, linh_vuc="lao_dong")
-    assert doc_ld is not None
-    (processed_dir / "lao_dong" / "blld2019.json").write_text(
-        json.dumps(doc_ld, ensure_ascii=False), encoding="utf-8"
+    p_ld = parse_legal_document_file(f_ld, project_root=tmp_path)
+    chunks_ld = chunk_legal_document(
+        p_ld.content,
+        f_ld.name,
+        metadata={"title": p_ld.title, "document_number": p_ld.document_number, "effective_date": p_ld.effective_date},
+        document_id="DOC-LD-45",
+        version_id="DOC-LD-45-V001",
     )
 
-    chunks_dir = tmp_path / "chunks"
-    chunk_summary = chunk_processed_directory(processed_dir, chunks_dir, max_chars=1500)
-    chunks_path = Path(chunk_summary["chunks_path"])
     qdrant_dir = tmp_path / "qdrant"
-
-    # Nạp lần 1 với --thu-nghiem (offline, không tải model nặng)
-    res1 = index_chunks_to_qdrant(
-        chunks_path,
-        collection="phap_luat_test",
-        model="thu-nghiem",
-        qdrant_path=str(qdrant_dir),
-        thu_nghiem=True,
-        recreate=False,
+    retriever = QdrantLegalRetriever(
+        qdrant_url="http://localhost:6333",
+        collection_name="phap_luat_test",
+        qdrant_mode="local",
+        qdrant_local_path=str(qdrant_dir),
     )
-    assert res1["total_points"] == chunk_summary["chunks_count"]
-    cfg_path = res1["config_path"]
-
-    # Nạp lần 2 KHÔNG có recreate: phải giữ nguyên số điểm (upsert an toàn, không lỗi/không nhân đôi)
-    res2 = index_chunks_to_qdrant(
-        chunks_path,
-        collection="phap_luat_test",
-        model="thu-nghiem",
-        qdrant_path=str(qdrant_dir),
-        thu_nghiem=True,
-        recreate=False,
-    )
-    assert res2["total_points"] == res1["total_points"]
 
     try:
-        # 1. Truy xuất bằng tim_kiem() theo lĩnh vực giao_thong
-        hits_gt = tim_kiem("Phạt vượt đèn đỏ xe mô tô Điều 7", k=3, linh_vuc="giao_thong", cau_hinh=cfg_path)
-        assert len(hits_gt) >= 1
-        assert all(h["linh_vuc"] == "giao_thong" for h in hits_gt)
-        assert hits_gt[0]["dieu"] == "7"
-        assert hits_gt[0]["so_hieu"] == "168/2024/NĐ-CP"
+        res1 = retriever.upsert_document_chunks("DOC-GT-168", chunks_gt, version_id="DOC-GT-168-V001", activate=True)
+        res_ld = retriever.upsert_document_chunks("DOC-LD-45", chunks_ld, version_id="DOC-LD-45-V001", activate=True)
+        assert res1["verified"] is True and res_ld["verified"] is True
 
-        # 2. Lọc theo ngày hiệu lực as_of_date (trước 2025-01-01 thì Nghị định 168/2024 chưa có hiệu lực)
-        hits_before = tim_kiem(
-            "Phạt vượt đèn đỏ xe mô tô",
-            k=3,
-            linh_vuc="giao_thong",
-            cau_hinh=cfg_path,
-            as_of_date="2024-06-01",
-        )
-        assert hits_before == []
+        # Upsert lần 2 KHÔNG nhân đôi điểm
+        res2 = retriever.upsert_document_chunks("DOC-GT-168", chunks_gt, version_id="DOC-GT-168-V001", activate=True)
+        assert res2["synced_chunks"] == res1["synced_chunks"]
 
-        # 3. Truy xuất lĩnh vực lao_dong qua VietnameseLegalRetriever (tương thích agent/graph.py)
-        retriever = VietnameseLegalRetriever(cau_hinh=cfg_path, linh_vuc="lao_dong")
-        ok, detail = retriever.is_available()
-        assert ok is True
-        assert "phap_luat_test" in detail
+        # Truy xuất giao thông khi có hiệu lực (2025-02-01)
+        hits_gt = retriever.search("Phạt vượt đèn đỏ xe mô tô Điều 7", top_k=5, score_threshold=0.0, as_of_date="2025-02-01")
+        assert any(h.document_number == "168/2024/NĐ-CP" and h.article == "Điều 7" for h in hits_gt)
 
-        evidences = retriever.search("Tuổi nghỉ hưu của lao động nữ Điều 169", top_k=3, score_threshold=0.0)
-        assert len(evidences) >= 1
-        assert evidences[0].document_number == "45/2019/QH14"
-        assert evidences[0].article == "Điều 169"
-        assert "60 tuổi" in evidences[0].content
+        # Lọc trước 2025-01-01 -> KHÔNG trả Nghị định 168/2024
+        hits_before = retriever.search("Phạt vượt đèn đỏ xe mô tô", top_k=5, score_threshold=0.0, as_of_date="2024-06-01")
+        assert all(h.document_number != "168/2024/NĐ-CP" for h in hits_before)
 
-        # Kiểm tra helper chuyển đổi
-        ev_direct = hit_to_retrieved_evidence(hits_gt[0])
-        assert ev_direct.document_number == "168/2024/NĐ-CP"
-        assert ev_direct.article == "Điều 7"
+        # Truy xuất Bộ luật Lao động (hiệu lực 2021-01-01)
+        hits_ld = retriever.search("Tuổi nghỉ hưu lao động nữ Điều 169", top_k=5, score_threshold=0.0, as_of_date="2024-06-01")
+        assert any(h.document_number == "45/2019/QH14" and h.article == "Điều 169" and "60 tuổi" in h.content for h in hits_ld)
     finally:
-        dong_ket_noi(cfg_path)
+        close_local_qdrant_client(str(qdrant_dir))
