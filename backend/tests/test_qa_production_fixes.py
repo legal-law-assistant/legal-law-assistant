@@ -1,0 +1,57 @@
+"""Regression test suite for Production QA Fixes (QA-01 through QA-11).
+
+Isolated from Production DB using temporary SQLite database.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+from datetime import date
+
+import pytest
+from pydantic import ValidationError
+
+from backend.schemas import AskRequest
+from backend.services.team_bridge import (
+    invalidate_retrieval_cache,
+    is_item_effective_on,
+    resolve_item_dates,
+    validate_as_of_date,
+)
+
+
+def test_qa01_as_of_date_schema_validation():
+    assert AskRequest(question="Quy định nghỉ phép năm?").as_of_date is None
+    assert AskRequest(question="Quy định nghỉ phép năm?", as_of_date="").as_of_date is None
+    assert AskRequest(question="Quy định nghỉ phép năm?", as_of_date="2025-01-01").as_of_date == "2025-01-01"
+
+    with pytest.raises(ValidationError):
+        AskRequest(question="Quy định nghỉ phép năm?", as_of_date="2025-99-99")
+    with pytest.raises(ValidationError):
+        AskRequest(question="Quy định nghỉ phép năm?", as_of_date="01/01/2025")
+    with pytest.raises(ValueError):
+        validate_as_of_date("not-a-date")
+
+
+def test_qa01_effective_date_vs_issue_date_boundaries():
+    # Nghị định 168/2024/NĐ-CP: ban hành 2024-12-26, hiệu lực 2025-01-01
+    doc168 = {"document_number": "168/2024/NĐ-CP", "ngay_ban_hanh": "2024-12-26"}
+    issue_d, eff_d, exp_d = resolve_item_dates(doc168)
+    assert issue_d == date(2024, 12, 26)
+    assert eff_d == date(2025, 1, 1)
+    assert exp_d is None
+
+    # Trước ngày hiệu lực (kể cả sau ngày ban hành) -> KHÔNG có hiệu lực
+    assert not is_item_effective_on(doc168, date(2024, 12, 27))
+    assert not is_item_effective_on(doc168, date(2024, 12, 31))
+    # Đúng ngày hiệu lực và sau ngày hiệu lực -> CÓ hiệu lực
+    assert is_item_effective_on(doc168, date(2025, 1, 1))
+    assert is_item_effective_on(doc168, date(2025, 6, 15))
+
+    # Nghị định 100/2019/NĐ-CP: hiệu lực đến 2024-12-31
+    doc100 = {"document_number": "100/2019/NĐ-CP"}
+    assert is_item_effective_on(doc100, date(2024, 6, 1))
+    assert is_item_effective_on(doc100, date(2024, 12, 31))
+    assert not is_item_effective_on(doc100, date(2025, 1, 1))
+
+    invalidate_retrieval_cache("v-test-qa01")

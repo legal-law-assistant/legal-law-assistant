@@ -1,4 +1,5 @@
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -21,6 +22,11 @@ class AskRequest(BaseModel):
         description="Mã cuộc hội thoại, nếu có",
     )
 
+    as_of_date: str | None = Field(
+        default=None,
+        description="Ngày hiệu lực áp dụng (định dạng YYYY-MM-DD), nếu có",
+    )
+
     @field_validator("question")
     @classmethod
     def validate_question(cls, value: str) -> str:
@@ -30,6 +36,20 @@ class AskRequest(BaseModel):
             raise ValueError("Câu hỏi không được để trống.")
 
         return value
+
+    @field_validator("as_of_date")
+    @classmethod
+    def validate_as_of_date(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        clean = value.strip()
+        if not clean:
+            return None
+        try:
+            datetime.strptime(clean, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("Ngày hiệu lực không hợp lệ. Vui lòng dùng định dạng YYYY-MM-DD.") from exc
+        return clean
 
 
 # 2. Các trạng thái kiểm tra trích dẫn
@@ -83,6 +103,31 @@ class Citation(BaseModel):
         description="Trạng thái xác minh của trích dẫn",
     )
 
+    document_id: str | None = Field(
+        default=None,
+        description="Mã định danh văn bản trong hệ thống",
+    )
+
+    version_id: str | None = Field(
+        default=None,
+        description="Mã phiên bản văn bản",
+    )
+
+    chunk_id: str | None = Field(
+        default=None,
+        description="Mã đoạn văn bản nguồn",
+    )
+
+    issue_date: str | None = Field(
+        default=None,
+        description="Ngày ban hành văn bản (YYYY-MM-DD)",
+    )
+
+    effective_date: str | None = Field(
+        default=None,
+        description="Ngày hiệu lực văn bản (YYYY-MM-DD)",
+    )
+
 
 # 4. Schema cho kết quả trả về Frontend
 class AskResponse(BaseModel):
@@ -104,4 +149,34 @@ class AskResponse(BaseModel):
     request_id: str = Field(
         ...,
         description="Mã định danh của yêu cầu",
+    )
+
+    conversation_id: str | None = Field(
+        default=None,
+        description="Mã cuộc hội thoại thực tế tại Backend",
+    )
+
+    as_of_date: str | None = Field(
+        default=None,
+        description="Ngày hiệu lực đã áp dụng cho truy vấn",
+    )
+
+    app_mode: str | None = Field(
+        default=None,
+        description="Trạng thái runtime thực tế (live | demo | degraded)",
+    )
+
+    is_mock: bool | None = Field(
+        default=None,
+        description="Đánh dấu câu trả lời có phải từ chế độ mô phỏng/demo hay không",
+    )
+
+    self_correction_attempts: int = Field(
+        default=0,
+        description="Số lần tự kiểm chứng/sửa lỗi thực tế của Agent",
+    )
+
+    limitations: list[str] = Field(
+        default_factory=list,
+        description="Các giới hạn hoặc cảnh báo hiệu lực/ngữ cảnh nếu có",
     )

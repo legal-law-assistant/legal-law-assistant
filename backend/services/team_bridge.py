@@ -18,6 +18,8 @@ import json
 import logging
 import os
 import re
+from contextvars import ContextVar
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -375,8 +377,130 @@ def _get_cached_agent() -> Any:
     return agent
 
 
-_FTS_CACHE: dict[tuple[str, int, str], list[dict[str, Any]]] = {}
+_FTS_CACHE: dict[tuple[str, int, str, str, str], tuple[float, list[dict[str, Any]]]] = {}
 _FTS_CACHE_MAX = 128
+_FTS_CACHE_TTL_SEC = 300.0
+_CORPUS_VERSION = os.getenv("LEGAL_CORPUS_VERSION", "v1")
+_CURRENT_AS_OF_DATE: ContextVar[str | None] = ContextVar("_CURRENT_AS_OF_DATE", default=None)
+
+# Bảng tra cứu ngày hiệu lực thực tế cho các bộ luật/nghị định cốt lõi khi metadata chunk chỉ có ngày ban hành
+_KNOWN_EFFECTIVE_DATES: dict[str, tuple[str, str | None]] = {
+    # so_hieu_lower: (effective_date, expiry_date)
+    "91/2015/qh13": ("2017-01-01", None),
+    "45/2019/qh14": ("2021-01-01", None),
+    "43/2019/qh14": ("2020-07-01", None),
+    "36/2024/qh15": ("2025-01-01", None),
+    "168/2024/nđ-cp": ("2025-01-01", None),
+    "100/2019/nđ-cp": ("2020-01-01", "2024-12-31"),
+    "123/2021/nđ-cp": ("2022-01-01", "2024-12-31"),
+    "135/2020/nđ-cp": ("2021-01-01", None),
+    "145/2020/nđ-cp": ("2021-02-01", None),
+    "12/2022/nđ-cp": ("2022-01-17", None),
+    "04/2021/nđ-cp": ("2021-03-10", None),
+    "127/2021/nđ-cp": ("2022-01-01", None),
+    "52/2014/qh13": ("2015-01-01", None),
+    "15/2023/qh15": ("2024-01-01", None),
+    "23/2008/qh12": ("2009-07-01", "2024-12-31"),
+}
+
+
+def parse_legal_date(raw: Any) -> date | None:
+    """Phân tích ngày theo YYYY-MM-DD, DD/MM/YYYY hoặc DD-MM-YYYY."""
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        return raw.date()
+    if isinstance(raw, date):
+        return raw
+    s = str(raw).strip()
+    if not s:
+        return None
+    for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+        try:
+            return datetime.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        try:
+            return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        except ValueError:
+            return None
+    return None
+
+
+def validate_as_of_date(as_of_date: str | None) -> date | None:
+    """Kiểm tra nghiêm ngặt định dạng YYYY-MM-DD cho tham số as_of_date."""
+    if as_of_date is None or not str(as_of_date).strip():
+        return None
+    clean = str(as_of_date).strip()
+    try:
+        return datetime.strptime(clean, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("Ngày hiệu lực không hợp lệ. Vui lòng dùng định dạng YYYY-MM-DD.") from exc
+
+
+def resolve_item_dates(item: dict[str, Any]) -> tuple[date | None, date | None, date | None]:
+    """
+    Phân biệt rõ (issue_date, effective_date, expiry_date) cho một văn bản/chunk.
+    Ưu tiên trường hiệu lực tường minh; không đồng nhất mù quáng ngày ban hành với ngày hiệu lực.
+    """
+    meta = item.get("metadata") if isinstance(item.get("metadata"), dict) else {}
+    issue_d = parse_legal_date(
+        item.get("issue_date")
+        or item.get("ngay_ban_hanh")
+        or meta.get("issue_date")
+        or meta.get("ngay_ban_hanh")
+    )
+    eff_d = parse_legal_date(
+        item.get("effective_date")
+        or item.get("ngay_hieu_luc")
+        or meta.get("effective_date")
+        or meta.get("ngay_hieu_luc")
+    )
+    exp_d = parse_legal_date(
+        item.get("expiry_date")
+        or item.get("ngay_het_hieu_luc")
+        or meta.get("expiry_date")
+        or meta.get("ngay_het_hieu_luc")
+    )
+    so_hieu = str(item.get("document_number") or item.get("so_hieu") or item.get("doc_code") or "").strip().lower()
+    if so_hieu in _KNOWN_EFFECTIVE_DATES:
+        k_eff, k_exp = _KNOWN_EFFECTIVE_DATES[so_hieu]
+        if eff_d is None:
+            eff_d = parse_legal_date(k_eff)
+        if exp_d is None and k_exp:
+            exp_d = parse_legal_date(k_exp)
+    # Trích năm từ số hiệu (vd: 168/2024/NĐ-CP) để phát hiện văn bản chắc chắn chưa ban hành trước ngày hỏi
+    if issue_d is None and eff_d is None and so_hieu:
+        ym = re.search(r"/((?:19|20)\d{2})/", so_hieu)
+        if ym:
+            issue_d = date(int(ym.group(1)), 1, 1)
+    return issue_d, eff_d, exp_d
+
+
+def is_item_effective_on(item: dict[str, Any], as_of: date) -> bool:
+    """Kiểm tra văn bản/chunk có đang có hiệu lực tại ngày `as_of` hay không."""
+    issue_d, eff_d, exp_d = resolve_item_dates(item)
+    if eff_d is not None:
+        if as_of < eff_d:
+            return False
+        if exp_d is not None and as_of > exp_d:
+            return False
+        return True
+    if issue_d is not None and as_of < issue_d:
+        return False
+    if exp_d is not None and as_of > exp_d:
+        return False
+    return True
+
+
+def invalidate_retrieval_cache(new_corpus_version: str | None = None) -> None:
+    """Xóa cache truy xuất khi cập nhật phiên bản dữ liệu pháp luật."""
+    global _CORPUS_VERSION
+    if new_corpus_version:
+        _CORPUS_VERSION = new_corpus_version
+    _FTS_CACHE.clear()
 
 
 def _detect_legal_domain(query: str) -> str | None:
@@ -402,20 +526,28 @@ def _search_supabase_fts(
     query: str,
     top_k: int = 5,
     domain: str | None = None,
+    as_of_date: str | None = None,
 ) -> list[dict[str, Any]]:
     """
     Truy xuất miễn phí (không cần thẻ, không cần HF_TOKEN) trực tiếp từ Supabase PostgreSQL
     `public.phap_luat_chunks` (6.632 chunks / 65 văn bản) bằng Full-Text Search, fallback ILIKE.
-    Có cache giới hạn và retry giới hạn khi Supabase ngắt kết nối.
+    Có cache TTL theo (query, top_k, domain, as_of_date, corpus_version) và retry giới hạn.
     """
+    import time as _time
+
     supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
     if not supa_url or not (query or "").strip():
         return []
 
+    parsed_as_of = validate_as_of_date(as_of_date)
     eff_domain = domain or _detect_legal_domain(query) or ""
-    cache_key = (query.strip().lower(), int(top_k), eff_domain)
-    if cache_key in _FTS_CACHE:
-        return _FTS_CACHE[cache_key]
+    cache_key = (query.strip().lower(), int(top_k), eff_domain, as_of_date or "", _CORPUS_VERSION)
+    cached_entry = _FTS_CACHE.get(cache_key)
+    if cached_entry is not None:
+        ts, cached_rows = cached_entry
+        if (_time.monotonic() - ts) <= _FTS_CACHE_TTL_SEC:
+            return cached_rows
+        _FTS_CACHE.pop(cache_key, None)
 
     import psycopg2
     from psycopg2.extras import RealDictCursor
@@ -632,6 +764,8 @@ def _search_supabase_fts(
         return base + bonus
 
     rows.sort(key=_rerank_score, reverse=True)
+    if parsed_as_of is not None:
+        rows = [r for r in rows if is_item_effective_on(r, parsed_as_of)]
     deduped: list[dict[str, Any]] = []
     seen_art: dict[tuple[str, str], int] = {}
     for r in rows:
@@ -645,37 +779,47 @@ def _search_supabase_fts(
             break
     rows = deduped
 
-    mapped = [
-        {
-            "chunk_id": str(r.get("chunk_id") or f"supa_{i}"),
-            "doc_code": str(r.get("so_hieu") or r.get("file_goc") or ""),
-            "document_name": str(r.get("ten_van_ban") or r.get("trich_dan") or "Văn bản pháp luật"),
-            "document_number": r.get("so_hieu"),
-            "domain": str(r.get("linh_vuc") or eff_domain or "tong_hop"),
-            "article": r.get("dieu"),
-            "clause": r.get("khoan"),
-            "point": r.get("diem"),
-            "topic": r.get("ten_phan"),
-            "source_file": r.get("file_goc"),
-            "content": re.sub(r"\s+", " ", str(r.get("noi_dung") or "")).strip(),
-            "score": float(r.get("score") or 0.0),
-            "metadata": {
-                "trich_dan": r.get("trich_dan"),
-                "ngay_ban_hanh": r.get("ngay_ban_hanh"),
-                "chuong": r.get("chuong"),
-                "phan": r.get("phan"),
-                "ten_phan": r.get("ten_phan"),
-                "loai_van_ban": r.get("loai_van_ban"),
-                "file_goc": r.get("file_goc"),
+    mapped = []
+    for i, r in enumerate(rows):
+        issue_d, eff_d, exp_d = resolve_item_dates(r)
+        so_hieu = r.get("so_hieu")
+        mapped.append(
+            {
+                "chunk_id": str(r.get("chunk_id") or f"supa_{i}"),
+                "document_id": str(so_hieu or r.get("file_goc") or f"supa_doc_{i}"),
+                "doc_code": str(so_hieu or r.get("file_goc") or ""),
+                "document_name": str(r.get("ten_van_ban") or r.get("trich_dan") or "Văn bản pháp luật"),
+                "document_number": so_hieu,
+                "domain": str(r.get("linh_vuc") or eff_domain or "tong_hop"),
+                "article": r.get("dieu"),
+                "clause": r.get("khoan"),
+                "point": r.get("diem"),
+                "topic": r.get("ten_phan"),
+                "source_file": r.get("file_goc"),
+                "issue_date": issue_d.isoformat() if issue_d else None,
+                "effective_date": eff_d.isoformat() if eff_d else None,
+                "expiry_date": exp_d.isoformat() if exp_d else None,
+                "content": re.sub(r"\s+", " ", str(r.get("noi_dung") or "")).strip(),
+                "score": float(r.get("score") or 0.0),
+                "metadata": {
+                    "trich_dan": r.get("trich_dan"),
+                    "ngay_ban_hanh": r.get("ngay_ban_hanh"),
+                    "issue_date": issue_d.isoformat() if issue_d else None,
+                    "effective_date": eff_d.isoformat() if eff_d else None,
+                    "expiry_date": exp_d.isoformat() if exp_d else None,
+                    "chuong": r.get("chuong"),
+                    "phan": r.get("phan"),
+                    "ten_phan": r.get("ten_phan"),
+                    "loai_van_ban": r.get("loai_van_ban"),
+                    "file_goc": r.get("file_goc"),
+                    "source_branch": "supabase_fts",
+                },
                 "source_branch": "supabase_fts",
-            },
-            "source_branch": "supabase_fts",
-        }
-        for i, r in enumerate(rows)
-    ]
+            }
+        )
     if len(_FTS_CACHE) >= _FTS_CACHE_MAX:
         _FTS_CACHE.clear()
-    _FTS_CACHE[cache_key] = mapped
+    _FTS_CACHE[cache_key] = (_time.monotonic(), mapped)
     return mapped
 
 
@@ -684,13 +828,17 @@ def retrieve_unified_real_evidence(
     top_k: int = 5,
     domain: str | None = None,
     filters: dict[str, Any] | None = None,
+    as_of_date: str | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Truy xuất kết hợp dữ liệu thật:
+    Truy xuất kết hợp dữ liệu thật có hỗ trợ lọc theo ngày hiệu lực `as_of_date`:
     - Ưu tiên 1 (Cloud Free): Supabase PostgreSQL Full-Text Search (6.632 chunks / 65 VB, không cần HF_TOKEN).
     - Ưu tiên 2 (Local): `rag.truy_xuat.tim_kiem` (Qdrant + BAAI/bge-m3).
     - Fallback nội bộ: 63 seed chunks (`feature/agent`) + 20 tệp `.txt` (`feature/rag`).
     """
+    eff_as_of_str = as_of_date or (filters.get("as_of_date") if filters else None) or _CURRENT_AS_OF_DATE.get()
+    parsed_as_of = validate_as_of_date(eff_as_of_str)
+
     effective_domain = domain
     if not effective_domain and filters:
         raw_dom = filters.get("domain")
@@ -701,7 +849,12 @@ def retrieve_unified_real_evidence(
 
     if (os.getenv("SUPABASE_DB_URL") or "").strip():
         try:
-            supa_hits = _search_supabase_fts(query, top_k=top_k, domain=effective_domain)
+            supa_hits = _search_supabase_fts(
+                query,
+                top_k=top_k,
+                domain=effective_domain,
+                as_of_date=eff_as_of_str,
+            )
             if supa_hits:
                 return supa_hits
         except Exception as exc:
@@ -714,9 +867,13 @@ def retrieve_unified_real_evidence(
         try:
             from rag.truy_xuat import tim_kiem  # type: ignore
 
-            raw_hits = tim_kiem(query, k=top_k, linh_vuc=effective_domain, cau_hinh=str(cfg_path))
+            raw_hits = tim_kiem(query, k=top_k * 2 if parsed_as_of else top_k, linh_vuc=effective_domain, cau_hinh=str(cfg_path))
             if raw_hits:
-                return [_map_qdrant_hit(h, i, fallback_domain=effective_domain) for i, h in enumerate(raw_hits)]
+                mapped_q = [_map_qdrant_hit(h, i, fallback_domain=effective_domain) for i, h in enumerate(raw_hits)]
+                if parsed_as_of is not None:
+                    mapped_q = [m for m in mapped_q if is_item_effective_on(m, parsed_as_of)]
+                if mapped_q:
+                    return mapped_q[:top_k]
         except Exception as exc:
             logger.info("Qdrant semantic retrieval chưa kích hoạt (%s) -> truy xuất trên bộ văn bản thật tích hợp.", exc)
 
@@ -730,23 +887,54 @@ def retrieve_unified_real_evidence(
     for item in _load_agent_seed_chunks():
         if effective_domain and item.get("domain") and item.get("domain") != effective_domain:
             continue
+        if parsed_as_of is not None and not is_item_effective_on(item, parsed_as_of):
+            continue
         hay = _tokenize(f"{item.get('document_name', '')} {item.get('article', '')} {item.get('topic', '')} {item.get('content', '')}")
         if not hay:
             continue
         overlap = len(q_tokens & hay) / max(len(q_tokens), 1)
         if overlap >= 0.18:
-            scored.append((round(overlap + 0.08, 4), {**item, "score": round(overlap, 4), "source_branch": "feature/agent"}))
+            issue_d, eff_d, exp_d = resolve_item_dates(item)
+            scored.append(
+                (
+                    round(overlap + 0.08, 4),
+                    {
+                        **item,
+                        "document_id": str(item.get("document_number") or item.get("doc_code") or item.get("chunk_id") or ""),
+                        "issue_date": issue_d.isoformat() if issue_d else None,
+                        "effective_date": eff_d.isoformat() if eff_d else None,
+                        "expiry_date": exp_d.isoformat() if exp_d else None,
+                        "score": round(overlap, 4),
+                        "source_branch": "feature/agent",
+                    },
+                )
+            )
 
     # 2. Truy xuất trên 20 văn bản pháp luật thật của Hiền (feature/rag)
     for item in _load_hien_txt_chunks():
         if effective_domain and item.get("domain") and item.get("domain") != effective_domain:
+            continue
+        if parsed_as_of is not None and not is_item_effective_on(item, parsed_as_of):
             continue
         hay = _tokenize(f"{item.get('document_name', '')} {item.get('article', '')} {item.get('content', '')}")
         if not hay:
             continue
         overlap = len(q_tokens & hay) / max(len(q_tokens), 1)
         if overlap >= 0.18:
-            scored.append((round(overlap, 4), {**item, "score": round(overlap, 4)}))
+            issue_d, eff_d, exp_d = resolve_item_dates(item)
+            scored.append(
+                (
+                    round(overlap, 4),
+                    {
+                        **item,
+                        "document_id": str(item.get("document_number") or item.get("doc_code") or item.get("chunk_id") or ""),
+                        "issue_date": issue_d.isoformat() if issue_d else None,
+                        "effective_date": eff_d.isoformat() if eff_d else None,
+                        "expiry_date": exp_d.isoformat() if exp_d else None,
+                        "score": round(overlap, 4),
+                    },
+                )
+            )
 
     scored.sort(key=lambda pair: pair[0], reverse=True)
     # Khử trùng lặp theo (document_name, article)
@@ -763,92 +951,148 @@ def retrieve_unified_real_evidence(
     return unique
 
 
-def run_team_ask(question: str, conversation_id: str | None = None) -> dict[str, Any]:
+def run_team_ask(
+    question: str,
+    conversation_id: str | None = None,
+    as_of_date: str | None = None,
+) -> dict[str, Any]:
     """
     Thực thi truy vấn theo hợp đồng API `POST /api/v1/ask` (`AskResponse`) dùng 100% dữ liệu thật:
-    1. Nếu LangGraph Agent của Ánh (`agent.runner.LegalAssistantAgent`) đã cài đặt, gọi singleton kèm retriever dữ liệu thật.
-    2. Nếu chưa cài gói `langgraph`, tự thực thi truy xuất dữ liệu thật (Hiền + Ánh) và đối chiếu qua `CitationValidator`.
+    1. Kiểm tra định dạng `as_of_date` (YYYY-MM-DD) và truyền xuống toàn bộ luồng truy xuất qua ContextVar.
+    2. Nếu LangGraph Agent của Ánh (`agent.runner.LegalAssistantAgent`) đã cài đặt, gọi singleton kèm retriever dữ liệu thật.
+    3. Nếu chưa cài gói `langgraph` hoặc Agent lỗi, tự thực thi truy xuất dữ liệu thật (Hiền + Ánh) có lọc hiệu lực ngày và đối chiếu qua `CitationValidator`.
     """
+    parsed_as_of = validate_as_of_date(as_of_date)
+    normalized_as_of = parsed_as_of.isoformat() if parsed_as_of else None
     request_id = str(uuid4())
-
-    try:
-        agent = _get_cached_agent()
-        return agent.ask_backend(
-            question=question,
-            conversation_id=conversation_id,
-            request_id=request_id,
+    eff_conversation_id = conversation_id or f"CONV-{uuid4().hex[:10].upper()}"
+    limitations: list[str] = []
+    if conversation_id:
+        limitations.append(
+            "Agent hiện tại xử lý truy vấn độc lập theo từng câu hỏi; nếu hỏi nối tiếp, vui lòng nêu rõ ngữ cảnh pháp lý."
         )
-    except Exception as exc:
-        logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
 
-    hits = retrieve_unified_real_evidence(question, top_k=4)
-    if not hits:
-        return {
-            "answer": (
-                "Không tìm thấy quy định pháp luật khớp trực tiếp trong kho 20 văn bản thật (`feature/rag`) "
-                "và 27 danh mục luật (`feature/agent`) cho câu hỏi này. Hệ thống không tự suy diễn."
-            ),
-            "citations": [],
-            "citation_status": "NOT_VALIDATED",
-            "request_id": request_id,
-        }
+    has_llm_key = bool((os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip())
+    has_cloud_store = bool((os.getenv("SUPABASE_DB_URL") or os.getenv("QDRANT_URL") or "").strip())
+    runtime_app_mode = "live" if (has_llm_key and has_cloud_store) else "demo"
+    if not has_llm_key:
+        limitations.append("Thiếu cấu hình khóa LLM (LLM_API_KEY / GOOGLE_API_KEY); kết quả đang ở chế độ đối chiếu văn bản.")
 
-    # Kiểm chứng thực tế bằng CitationValidator nội bộ
+    token = _CURRENT_AS_OF_DATE.set(normalized_as_of)
     try:
-        from backend.app._compat.agent_validator import CitationValidator
-    except ImportError:
-        CitationValidator = None  # type: ignore
+        try:
+            agent = _get_cached_agent()
+            agent_resp = agent.ask_backend(
+                question=question,
+                conversation_id=eff_conversation_id,
+                request_id=request_id,
+            )
+            if isinstance(agent_resp, dict):
+                agent_resp.setdefault("conversation_id", eff_conversation_id)
+                agent_resp.setdefault("as_of_date", normalized_as_of)
+                agent_resp.setdefault("app_mode", runtime_app_mode)
+                agent_resp.setdefault("is_mock", not has_llm_key)
+                agent_resp.setdefault("self_correction_attempts", int(agent_resp.get("retry_count") or 0))
+                existing_lim = list(agent_resp.get("limitations") or [])
+                for lim in limitations:
+                    if lim not in existing_lim:
+                        existing_lim.append(lim)
+                agent_resp["limitations"] = existing_lim
+                return agent_resp
+        except Exception as exc:
+            logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
+            limitations.append(f"LangGraph Agent không khả dụng cục bộ ({type(exc).__name__}); đang đối chiếu trực tiếp nguồn văn bản thật.")
 
-    validator = CitationValidator() if CitationValidator else None
-    citations: list[dict[str, Any]] = []
-    valid_cnt = 0
-
-    for h in hits:
-        excerpt = str(h.get("content") or "").strip()[:520]
-        v_status = "NOT_VALIDATED"
-        if validator is not None and excerpt:
-            res = validator.validate(claim=question, evidence=excerpt, is_mock_source=False)
-            if res.status == "PASS":
-                v_status = "VALID"
-                valid_cnt += 1
-            elif res.status == "FAIL":
-                v_status = "INVALID"
-        citations.append(
-            {
-                "document_name": str(h.get("document_name") or "Văn bản pháp luật"),
-                "document_number": h.get("document_number"),
-                "article": h.get("article"),
-                "clause": h.get("clause"),
-                "point": h.get("point"),
-                "url": h.get("url"),
-                "excerpt": excerpt,
-                "validation_status": v_status,
+        hits = retrieve_unified_real_evidence(question, top_k=4, as_of_date=normalized_as_of)
+        if not hits:
+            date_note = f" có hiệu lực tại ngày {normalized_as_of}" if normalized_as_of else ""
+            return {
+                "answer": (
+                    f"Không tìm thấy quy định pháp luật{date_note} khớp trực tiếp trong kho văn bản thật "
+                    "cho câu hỏi này. Hệ thống không tự suy diễn."
+                ),
+                "citations": [],
+                "citation_status": "NOT_VALIDATED",
+                "request_id": request_id,
+                "conversation_id": eff_conversation_id,
+                "as_of_date": normalized_as_of,
+                "app_mode": "degraded" if has_llm_key else runtime_app_mode,
+                "is_mock": False,
+                "self_correction_attempts": 0,
+                "limitations": limitations,
             }
+
+        # Kiểm chứng thực tế bằng CitationValidator nội bộ
+        try:
+            from backend.app._compat.agent_validator import CitationValidator
+        except ImportError:
+            CitationValidator = None  # type: ignore
+
+        validator = CitationValidator() if CitationValidator else None
+        citations: list[dict[str, Any]] = []
+        valid_cnt = 0
+
+        for h in hits:
+            excerpt = str(h.get("content") or "").strip()[:520]
+            issue_d, eff_d, _ = resolve_item_dates(h)
+            v_status = "NOT_VALIDATED"
+            if validator is not None and excerpt:
+                res = validator.validate(claim=question, evidence=excerpt, is_mock_source=False)
+                if res.status == "PASS":
+                    v_status = "VALID"
+                    valid_cnt += 1
+                elif res.status == "FAIL":
+                    v_status = "INVALID"
+            citations.append(
+                {
+                    "document_id": h.get("document_id") or h.get("document_number") or h.get("doc_code"),
+                    "version_id": h.get("version_id"),
+                    "chunk_id": h.get("chunk_id"),
+                    "document_name": str(h.get("document_name") or "Văn bản pháp luật"),
+                    "document_number": h.get("document_number"),
+                    "article": h.get("article"),
+                    "clause": h.get("clause"),
+                    "point": h.get("point"),
+                    "url": h.get("url"),
+                    "issue_date": issue_d.isoformat() if issue_d else None,
+                    "effective_date": eff_d.isoformat() if eff_d else None,
+                    "excerpt": excerpt,
+                    "validation_status": v_status,
+                }
+            )
+
+        if valid_cnt == len(citations) and valid_cnt > 0:
+            overall_status = "VALID"
+        elif valid_cnt > 0:
+            overall_status = "PARTIALLY_VALID"
+        else:
+            overall_status = "NOT_VALIDATED"
+
+        top_lines = []
+        for idx, c in enumerate(citations[:3], 1):
+            ref = f"{c['document_name']}" + (f" — {c['article']}" if c.get("article") else "")
+            top_lines.append(f"[{idx}] {ref}: {c['excerpt'][:260]}...")
+
+        date_header = f" (áp dụng tại ngày {normalized_as_of})" if normalized_as_of else ""
+        answer = (
+            f"Căn cứ đối chiếu dữ liệu pháp luật thật{date_header}:\n\n"
+            + "\n\n".join(top_lines)
+            + "\n\nLưu ý: Kết quả mang tính hỗ trợ tra cứu theo văn bản gốc đã đối chiếu, không thay thế tư vấn pháp lý chính thức."
         )
-
-    if valid_cnt == len(citations) and valid_cnt > 0:
-        overall_status = "VALID"
-    elif valid_cnt > 0:
-        overall_status = "PARTIALLY_VALID"
-    else:
-        overall_status = "NOT_VALIDATED"
-
-    top_lines = []
-    for idx, c in enumerate(citations[:3], 1):
-        ref = f"{c['document_name']}" + (f" — {c['article']}" if c.get("article") else "")
-        top_lines.append(f"[{idx}] {ref}: {c['excerpt'][:260]}...")
-
-    answer = (
-        f"Căn cứ đối chiếu dữ liệu pháp luật thật (từ kho `feature/rag` của Hiền & `feature/agent` của Ánh):\n\n"
-        + "\n\n".join(top_lines)
-        + "\n\nLưu ý: Kết quả mang tính hỗ trợ tra cứu theo văn bản gốc đã đối chiếu, không thay thế tư vấn pháp lý chính thức."
-    )
-    return {
-        "answer": answer,
-        "citations": citations,
-        "citation_status": overall_status,
-        "request_id": request_id,
-    }
+        return {
+            "answer": answer,
+            "citations": citations,
+            "citation_status": overall_status,
+            "request_id": request_id,
+            "conversation_id": eff_conversation_id,
+            "as_of_date": normalized_as_of,
+            "app_mode": "degraded" if runtime_app_mode == "live" else runtime_app_mode,
+            "is_mock": False,
+            "self_correction_attempts": 0,
+            "limitations": limitations,
+        }
+    finally:
+        _CURRENT_AS_OF_DATE.reset(token)
 
 
 def _embed_query_hf_api(query: str) -> list[float]:

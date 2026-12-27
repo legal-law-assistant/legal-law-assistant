@@ -19,5 +19,6 @@ def answer_question(request: AskRequest) -> AskResponse:
     payload = run_team_ask(
         question=request.question,
         conversation_id=request.conversation_id,
+        as_of_date=request.as_of_date,
     )
     return AskResponse(**payload)
