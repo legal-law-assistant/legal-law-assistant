@@ -11,26 +11,44 @@ Kiểm thử toàn diện cho luồng `feature/rag` đã nâng cấp và tích h
 """
 from __future__ import annotations
 
+import importlib
 import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-from rag import (
-    VietnameseLegalRetriever,
-    build_backend_legal_json,
-    build_unified_payload,
-    chunk_processed_directory,
-    clean_and_parse_document,
-    dong_ket_noi,
-    hit_to_retrieved_evidence,
-    index_chunks_to_qdrant,
-    make_chunks,
-    tim_kiem,
-    to_legal_document_chunk,
-    validate_chunk_list,
+REQUIRED_RAG_EXPORTS = (
+    "VietnameseLegalRetriever",
+    "build_backend_legal_json",
+    "build_unified_payload",
+    "chunk_processed_directory",
+    "clean_and_parse_document",
+    "dong_ket_noi",
+    "hit_to_retrieved_evidence",
+    "index_chunks_to_qdrant",
+    "make_chunks",
+    "tim_kiem",
+    "to_legal_document_chunk",
+    "validate_chunk_list",
 )
+
+
+def _require_rag_branch_exports() -> dict[str, object]:
+    """
+    Giữ nguyên kiểm thử hợp đồng gốc của nhánh `rag/` (Nguyễn Thanh Hiền phụ trách).
+    KHÔNG skip, KHÔNG xfail, KHÔNG đổi sang `_compat` để giả lập RAG PASS.
+    Import bên trong test để pytest collect toàn bộ suite không bị crash ở bước collection,
+    đồng thời báo rõ danh sách symbol còn thiếu (BLOCKED) trên `rag/__init__.py`.
+    """
+    rag_mod = importlib.import_module("rag")
+    missing = [name for name in REQUIRED_RAG_EXPORTS if not hasattr(rag_mod, name)]
+    assert not missing, (
+        "BLOCKED (rag/ của Hiền chưa export đủ hợp đồng gốc trên rag/__init__.py): "
+        f"thiếu {len(missing)}/{len(REQUIRED_RAG_EXPORTS)} symbol: {', '.join(missing)}. "
+        "Xem kiểm thử compatibility tách biệt tại backend/tests/test_rag_compat_pipeline.py."
+    )
+    return {name: getattr(rag_mod, name) for name in REQUIRED_RAG_EXPORTS}
 
 SAMPLE_TRAFFIC_TXT = """CHÍNH PHỦ
 CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM
@@ -95,6 +113,9 @@ c) Ít nhất 03 ngày làm việc nếu làm việc theo hợp đồng lao đ�
 
 
 def test_lam_sach_luat_extracts_structure_and_evidence_based_metadata(tmp_path: Path):
+    exports = _require_rag_branch_exports()
+    clean_and_parse_document = exports["clean_and_parse_document"]
+    build_backend_legal_json = exports["build_backend_legal_json"]
     src = tmp_path / "168-2024-ND-CP.txt"
     src.write_text(SAMPLE_TRAFFIC_TXT, encoding="utf-8")
 
@@ -125,6 +146,11 @@ def test_lam_sach_luat_extracts_structure_and_evidence_based_metadata(tmp_path: 
 
 
 def test_chia_chunk_preserves_metadata_uniqueness_and_converts_to_legal_chunk(tmp_path: Path):
+    exports = _require_rag_branch_exports()
+    clean_and_parse_document = exports["clean_and_parse_document"]
+    chunk_processed_directory = exports["chunk_processed_directory"]
+    validate_chunk_list = exports["validate_chunk_list"]
+    to_legal_document_chunk = exports["to_legal_document_chunk"]
     raw_dir = tmp_path / "processed"
     (raw_dir / "giao_thong").mkdir(parents=True)
     (raw_dir / "lao_dong").mkdir(parents=True)
@@ -169,6 +195,10 @@ def test_chia_chunk_preserves_metadata_uniqueness_and_converts_to_legal_chunk(tm
 
 
 def test_unified_payload_contains_both_vietnamese_and_backend_fields(tmp_path: Path):
+    exports = _require_rag_branch_exports()
+    clean_and_parse_document = exports["clean_and_parse_document"]
+    make_chunks = exports["make_chunks"]
+    build_unified_payload = exports["build_unified_payload"]
     f1 = tmp_path / "168-2024-ND-CP.txt"
     f1.write_text(SAMPLE_TRAFFIC_TXT, encoding="utf-8")
     _, doc1, _ = clean_and_parse_document(f1, linh_vuc="giao_thong")
@@ -196,6 +226,14 @@ def test_unified_payload_contains_both_vietnamese_and_backend_fields(tmp_path: P
     reason="qdrant-client chưa được cài trong môi trường kiểm thử",
 )
 def test_end_to_end_qdrant_indexing_safe_upsert_and_retrieval(tmp_path: Path):
+    exports = _require_rag_branch_exports()
+    clean_and_parse_document = exports["clean_and_parse_document"]
+    chunk_processed_directory = exports["chunk_processed_directory"]
+    index_chunks_to_qdrant = exports["index_chunks_to_qdrant"]
+    tim_kiem = exports["tim_kiem"]
+    VietnameseLegalRetriever = exports["VietnameseLegalRetriever"]
+    hit_to_retrieved_evidence = exports["hit_to_retrieved_evidence"]
+    dong_ket_noi = exports["dong_ket_noi"]
     processed_dir = tmp_path / "processed"
     (processed_dir / "giao_thong").mkdir(parents=True)
     (processed_dir / "lao_dong").mkdir(parents=True)
