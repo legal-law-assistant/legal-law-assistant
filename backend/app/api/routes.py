@@ -216,7 +216,13 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
     llm_last_error: str | None = None
     try:
         from backend.services.team_bridge import get_integration_status as _get_int_status
-        _int = _get_int_status()
+        import inspect as _inspect
+
+        _int = (
+            _get_int_status(lightweight=True)
+            if "lightweight" in _inspect.signature(_get_int_status).parameters
+            else _get_int_status()
+        )
         supa_connected = bool(_int.get("supabase_connected"))
         supa_docs = int(_int.get("supabase_documents") or 0)
         supa_chunks = int(_int.get("supabase_chunks") or 0)

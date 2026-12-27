@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from collections import defaultdict
@@ -378,7 +379,14 @@ def process_chat(
     else:
         retriever = legal_ingestion_service.get_retriever()
         local_qdrant_ready, _ = retriever.is_available()
-        if local_qdrant_ready:
+        has_supabase_cloud = bool((os.getenv("SUPABASE_DB_URL") or "").strip())
+        has_llm_key = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
+        try:
+            import agent.runner  # type: ignore  # noqa: F401
+            agent_ready = True
+        except Exception:
+            agent_ready = False
+        if local_qdrant_ready or not (has_supabase_cloud and has_llm_key and agent_ready):
             orchestrator = LegalAgentOrchestrator(
                 retriever=retriever,
                 validator=CitationValidator(),
