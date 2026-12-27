@@ -100,7 +100,28 @@ def test_chat_demo_mode_schema_and_history_lifecycle():
     assert client.get(f"/api/history/{req_id}", headers=headers).status_code == 404
 
 
-def test_chat_live_mode_does_not_fabricate_pass_without_qdrant_or_llm():
+def test_chat_live_mode_does_not_fabricate_pass_without_qdrant_or_llm(monkeypatch):
+    from backend.app.core.config import get_settings
+    from backend.app.services.legal_ingestion_service import legal_ingestion_service
+
+    class _UnavailableRetriever:
+        def check_connection(self):
+            return False, "Qdrant test disabled"
+
+        def is_available(self):
+            return False, "Qdrant test disabled"
+
+        def search(self, query, top_k=5, as_of_date=None, domain=None):
+            return []
+
+    settings = get_settings()
+    monkeypatch.setattr(legal_ingestion_service, "get_retriever", lambda: _UnavailableRetriever())
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    monkeypatch.delenv("SUPABASE_DB_URL", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+
     runtime_state.app_mode = "live"
     try:
         resp = client.post(
