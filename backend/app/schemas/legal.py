@@ -892,8 +892,21 @@ class EvaluationVariantMetric(BaseModel):
     self_correction_rate: float | None = None
 
 
+class EvaluationSampleResult(BaseModel):
+    question_id: str
+    question: str
+    category: str = ""
+    domain: str = ""
+    is_answerable: bool = True
+    expected_sources: list[str] = Field(default_factory=list)
+    retrieved_sources: list[str] = Field(default_factory=list)
+    hit_at_5: bool | None = None
+    status: str = "NOT_EVALUATED"
+    latency_ms: float = 0.0
+
+
 class EvaluationRunRequest(BaseModel):
-    sample_size: int = Field(default=50, ge=5, le=100)
+    sample_size: int = Field(default=30, ge=1, le=100)
     difficulty_splits: list[str] = Field(
         default_factory=lambda: ["Easy", "Medium", "Multi-document", "Hard", "Citation-focused"]
     )
@@ -903,12 +916,16 @@ class EvaluationResultsResponse(BaseModel):
     has_results: bool
     run_id: str | None = None
     run_mode: str
-    is_mock: bool = True
+    execution_status: str = "not_run"  # not_run | partial_retrieval | completed
+    is_mock: bool = False
     dataset_size: int = 0
+    evaluated_answerable_count: int = 0
+    refusal_case_count: int = 0
     difficulty_splits: list[str] = Field(
         default_factory=lambda: ["Easy", "Medium", "Multi-document", "Hard", "Citation-focused"]
     )
     variants: list[EvaluationVariantMetric] = Field(default_factory=list)
+    samples: list[EvaluationSampleResult] = Field(default_factory=list)
     note: str = ""
     created_at: datetime | None = None
 

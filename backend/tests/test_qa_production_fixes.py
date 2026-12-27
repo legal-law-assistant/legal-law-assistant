@@ -234,3 +234,44 @@ def test_qa05_unified_ask_v1_persistence_dedup_and_user_isolation(tmp_path):
         assert len(convs_a) == 1
         assert len(convs_b) == 0
     eng.dispose()
+
+
+def test_qa06_evaluation_real_retrieval_and_honest_na(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from backend.app.core.database import Base
+    from backend.app.schemas.legal import EvaluationRunRequest
+    from backend.app.services.data_service import LegalDataService
+
+    eng = create_engine(f"sqlite:///{(tmp_path / 'qa06.db').as_posix()}", future=True)
+    Base.metadata.create_all(bind=eng)
+    S = sessionmaker(bind=eng)
+    svc = LegalDataService()
+    with S() as db:
+        # Trước khi chạy: has_results=False, execution_status='not_run'
+        empty = svc.get_latest_evaluation(db, "live")
+        assert empty.has_results is False
+        assert empty.execution_status == "not_run"
+
+        # Chạy thực tế trên 10 câu (bao gồm cả câu có đáp án + đối chiếu sample vs aggregate)
+        res = svc.run_evaluation(
+            db,
+            payload=EvaluationRunRequest(sample_size=10, difficulty_splits=["Easy", "Hard"]),
+            current_mode="live",
+        )
+        assert res.has_results is True
+        assert res.execution_status == "partial_retrieval"
+        assert res.dataset_size == len(res.samples) == 10
+
+        rag_var = next(v for v in res.variants if "rag" in v.variant.lower() and "agent" not in v.variant.lower())
+        # Chỉ số LLM chưa chạy phải giữ None (N/A), tuyệt đối không bịa 0% hay 100%
+        assert rag_var.answer_accuracy is None
+        assert rag_var.citation_accuracy is None
+        assert rag_var.hallucination_rate is None
+
+        # Đối chiếu công thức Recall@5 khớp đúng với danh sách sample có đáp án
+        ans_samples = [s for s in res.samples if s.is_answerable]
+        hits = sum(1 for s in ans_samples if s.hit_at_5)
+        expected_recall = round(hits / len(ans_samples), 4) if ans_samples else None
+        assert rag_var.recall_at_k == expected_recall
+    eng.dispose()
