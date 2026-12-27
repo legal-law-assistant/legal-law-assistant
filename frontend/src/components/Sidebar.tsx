@@ -28,9 +28,13 @@ const ADMIN_ITEMS = [
   { href: '/settings', label: 'Cấu hình hệ thống', icon: Settings },
 ];
 
+const ADMIN_PREFIXES = ['/admin', '/documents', '/citations', '/evaluation', '/settings'];
+
 export function Sidebar() {
   const pathname = usePathname();
-  const isAdminRoute = pathname.startsWith('/admin');
+  const isAdminRoute = ADMIN_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`)
+  );
   const items = isAdminRoute ? ADMIN_ITEMS : USER_ITEMS;
 
   return (
