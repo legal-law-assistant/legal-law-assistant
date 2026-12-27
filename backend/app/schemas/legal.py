@@ -254,6 +254,8 @@ class ChatResponse(BaseModel):
     is_mock: bool = True
     app_mode: AppMode = "demo"
     processing_time_ms: int = 0
+    history_saved: bool = True
+    history_save_error: str | None = None
     created_at: datetime | None = None
 
 

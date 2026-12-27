@@ -379,10 +379,16 @@ def ask_v1_endpoint(
     from backend.schemas import AskRequest, AskResponse
     from backend.services.chat_service import answer_question
     from backend.app.services.chat_service import (
+        IdempotencyConflictError,
+        acquire_inflight_slot,
         find_existing_ask_v1_turn,
         load_server_conversation_history,
         persist_ask_v1_turn,
+        release_inflight_slot,
     )
+    import logging as _logging
+
+    _log = _logging.getLogger(__name__)
 
     try:
         req = AskRequest.model_validate(request)
@@ -392,45 +398,68 @@ def ask_v1_endpoint(
             detail=[{"loc": list(e.get("loc", ())), "msg": e.get("msg", "Dữ liệu không hợp lệ")} for e in exc.errors()],
         ) from exc
 
-    # 1. Chống gửi trùng request_id -> trả kết quả đã lưu mà không gọi Agent lần 2
+    # 1. Chống gửi trùng request_id trong DB (kiểm tra cả user_id và nội dung câu hỏi/as_of_date)
     if req.request_id:
-        existing = find_existing_ask_v1_turn(db, req.request_id, current_user)
+        try:
+            existing = find_existing_ask_v1_turn(
+                db, req.request_id, current_user, question=req.question, as_of_date=req.as_of_date
+            )
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if existing is not None:
             return AskResponse(**existing)
 
-    # 2. Nạp lịch sử hội thoại từ Database theo đúng (current_user.id, conversation_id)
-    #    Tuyệt đối KHÔNG tin tưởng history do client tự khai báo.
-    server_history = load_server_conversation_history(
-        db,
-        conversation_id=req.conversation_id,
-        current_user=current_user,
-        current_question=req.question,
-    )
-
-    # 3. Thực thi truy vấn 1 lần duy nhất
-    t0 = _time.perf_counter()
-    resp = answer_question(req, server_history=server_history)
-    elapsed_ms = int(round((_time.perf_counter() - t0) * 1000.0))
-
-    resp_dict = resp.model_dump()
-    if req.request_id:
-        resp_dict["request_id"] = req.request_id
-    if req.conversation_id:
-        resp_dict["conversation_id"] = req.conversation_id
-
-    # 3. Lưu thống nhất vào QueryHistoryORM, AgentRunLogORM, CitationRecordORM theo đúng user_id
+    # 1b. Single-flight lock cho các request ĐỒNG THỜI cùng request_id -> chỉ gọi Agent/Gemini đúng 1 lần
     try:
-        resp_dict = persist_ask_v1_turn(
+        is_leader, slot = acquire_inflight_slot(req.request_id, current_user, req.question, req.as_of_date)
+    except IdempotencyConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not is_leader and slot is not None:
+        return AskResponse(**slot)
+
+    try:
+        # 2. Nạp lịch sử hội thoại từ Database theo đúng (current_user.id, conversation_id)
+        server_history = load_server_conversation_history(
             db,
-            question=req.question,
-            ask_response=resp_dict,
+            conversation_id=req.conversation_id,
             current_user=current_user,
-            elapsed_ms=elapsed_ms,
-            as_of_date=req.as_of_date,
+            current_question=req.question,
         )
-    except Exception:
-        db.rollback()
-    return AskResponse(**resp_dict)
+
+        # 3. Thực thi truy vấn 1 lần duy nhất
+        t0 = _time.perf_counter()
+        resp = answer_question(req, server_history=server_history)
+        elapsed_ms = int(round((_time.perf_counter() - t0) * 1000.0))
+
+        resp_dict = resp.model_dump()
+        if req.request_id:
+            resp_dict["request_id"] = req.request_id
+        if req.conversation_id:
+            resp_dict["conversation_id"] = req.conversation_id
+
+        # 4. Lưu thống nhất vào DB; nếu DB lỗi -> log rõ ràng + rollback + giữ nguyên câu trả lời + báo history_saved=False
+        try:
+            resp_dict = persist_ask_v1_turn(
+                db,
+                question=req.question,
+                ask_response=resp_dict,
+                current_user=current_user,
+                elapsed_ms=elapsed_ms,
+                as_of_date=req.as_of_date,
+            )
+            resp_dict["history_saved"] = True
+            resp_dict["history_save_error"] = None
+        except Exception:
+            _log.exception("Không thể lưu lịch sử hội thoại cho request_id=%s", resp_dict.get("request_id"))
+            db.rollback()
+            resp_dict["history_saved"] = False
+            resp_dict["history_save_error"] = "Không thể lưu lịch sử vào cơ sở dữ liệu; câu trả lời hiện tại vẫn được giữ nguyên."
+
+        release_inflight_slot(req.request_id, current_user, slot, result=resp_dict)
+        return AskResponse(**resp_dict)
+    except Exception as exc:
+        release_inflight_slot(req.request_id, current_user, slot, error=exc)
+        raise
 
 
 @router.get("/api/chat/conversations", response_model=list[ConversationSummary], tags=["Legal Chat"])

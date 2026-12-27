@@ -182,6 +182,8 @@ export function LegalChatWorkspace({
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
   const convEpochRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const pendingRequestRef = useRef<{ requestId: string; fingerprint: string } | null>(null);
 
   const ACTIVE_CONV_STORAGE_KEY = 'legal_ai_active_conversation_id';
 
@@ -287,29 +289,46 @@ export function LegalChatWorkspace({
 
   async function handleSubmit(overrideQuestion?: string) {
     const raw = (overrideQuestion ?? question).trim();
-    if (!raw || loading) return;
+    if (!raw || loading || inFlightRef.current) return;
     if (raw.length > 2000) {
       setError('Câu hỏi vượt quá giới hạn tối đa 2.000 ký tự. Vui lòng rút gọn và thử lại.');
       return;
     }
 
+    inFlightRef.current = true;
     const requestEpoch = convEpochRef.current;
     const targetConvId = conversationId;
+    const fingerprint = `${targetConvId || ''}|${asOfDate || ''}|${raw}`;
+    let requestId: string;
+    if (pendingRequestRef.current && pendingRequestRef.current.fingerprint === fingerprint) {
+      // Giữ nguyên request_id khi retry cùng một yêu cầu
+      requestId = pendingRequestRef.current.requestId;
+    } else {
+      requestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      pendingRequestRef.current = { requestId, fingerprint };
+    }
     const controller = new AbortController();
     activeAbortRef.current = controller;
 
     setLoading(true);
     setError(null);
     try {
-      const res = await legalApi.chat(raw, targetConvId, false, asOfDate || null, controller.signal);
+      const res = await legalApi.chat(raw, targetConvId, false, asOfDate || null, controller.signal, requestId);
       // Bỏ qua phản hồi nếu người dùng đã chuyển hội thoại hoặc đăng xuất trong khi chờ
       if (convEpochRef.current !== requestEpoch) return;
+      pendingRequestRef.current = null;
       const resolvedCid = res.conversation_id || targetConvId;
       setConversationId(resolvedCid);
       persistActiveConvId(resolvedCid);
       setMessages((prev) => [...prev, res]);
       if (!overrideQuestion) setQuestion('');
-      refreshUserAndConversations();
+      // Chỉ cập nhật danh sách hội thoại (không gọi lại /api/status và /api/auth/me sau mỗi tin nhắn)
+      if (hasStoredToken()) {
+        legalApi.getConversations(historySearch || undefined).then(setConversations).catch(() => {});
+      }
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     } catch (err: any) {
       if (convEpochRef.current !== requestEpoch) return;
@@ -326,6 +345,7 @@ export function LegalChatWorkspace({
         setRuntimeHealth('offline');
       }
     } finally {
+      inFlightRef.current = false;
       if (activeAbortRef.current === controller) {
         activeAbortRef.current = null;
       }

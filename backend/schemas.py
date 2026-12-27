@@ -220,6 +220,16 @@ class AskResponse(BaseModel):
         description="Đánh dấu Agent có sử dụng ngữ cảnh lịch sử hội thoại hay không",
     )
 
+    history_saved: bool = Field(
+        default=True,
+        description="Trạng thái lưu lịch sử hội thoại vào cơ sở dữ liệu",
+    )
+
+    history_save_error: str | None = Field(
+        default=None,
+        description="Thông báo lỗi nếu lưu lịch sử thất bại (vẫn giữ nguyên câu trả lời)",
+    )
+
     limitations: list[str] = Field(
         default_factory=list,
         description="Các giới hạn hoặc cảnh báo hiệu lực/ngữ cảnh nếu có",

@@ -300,12 +300,18 @@ export const legalApi = {
     conversationId: string | null = null,
     _simulateSelfCorrection = false,
     asOfDate: string | null = null,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    requestId?: string | null
   ): Promise<ChatResponse> => {
     const cleanDate = asOfDate?.trim() || null;
     if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
       throw new Error('Ngày hiệu lực không hợp lệ. Vui lòng chọn đúng định dạng YYYY-MM-DD.');
     }
+    const effectiveRequestId =
+      requestId?.trim() ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const res = await apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
@@ -314,12 +320,20 @@ export const legalApi = {
         question,
         conversation_id: conversationId || null,
         as_of_date: cleanDate,
+        request_id: effectiveRequestId,
       }),
     });
     const elapsed = Math.round(
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started
     );
-    return mapTeamAskToChatResponse(res, question, res.conversation_id ?? conversationId, elapsed);
+    const mapped = mapTeamAskToChatResponse(res, question, res.conversation_id ?? conversationId, elapsed);
+    if ((res as any).history_saved === false) {
+      mapped.limitations = [
+        ...(mapped.limitations || []),
+        (res as any).history_save_error || 'Không thể lưu lịch sử vào cơ sở dữ liệu.',
+      ];
+    }
+    return mapped;
   },
   getConversations: (search?: string) =>
     !getStoredToken()

@@ -1,11 +1,86 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import os
+import threading
 import time
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
+
+logger = logging.getLogger(__name__)
+
+
+class IdempotencyConflictError(ValueError):
+    """Cùng request_id nhưng khác người dùng hoặc khác nội dung câu hỏi / ngày hiệu lực."""
+
+
+_INFLIGHT_LOCK = threading.Lock()
+_INFLIGHT_SLOTS: dict[tuple[str, str], dict] = {}
+
+
+def _request_fingerprint(question: str, as_of_date: str | None) -> str:
+    norm = f"{(question or '').strip()}|{(as_of_date or '').strip()}"
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def acquire_inflight_slot(
+    request_id: str | None,
+    current_user: UserORM | None,
+    question: str,
+    as_of_date: str | None,
+) -> tuple[bool, dict | None]:
+    """
+    Single-flight coordinator chống gọi Agent/Gemini trùng khi nhiều request đồng thời gửi cùng request_id:
+    - Trả `(True, slot)` cho leader (được phép gọi Agent 1 lần duy nhất).
+    - Follower chờ leader hoàn tất rồi nhận lại kết quả `(False, result_dict)` mà không gọi Agent lần 2.
+    - Nếu cùng request_id nhưng khác nội dung câu hỏi/as_of_date -> raise IdempotencyConflictError (HTTP 409).
+    """
+    rid = (request_id or "").strip()
+    if not rid:
+        return True, None
+    user_scope = current_user.id if current_user is not None else "guest"
+    key = (user_scope, rid)
+    fp = _request_fingerprint(question, as_of_date)
+
+    with _INFLIGHT_LOCK:
+        existing = _INFLIGHT_SLOTS.get(key)
+        if existing is None:
+            slot = {"event": threading.Event(), "fp": fp, "result": None, "error": None}
+            _INFLIGHT_SLOTS[key] = slot
+            return True, slot
+        if existing["fp"] != fp:
+            raise IdempotencyConflictError("Trùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.")
+        wait_event = existing["event"]
+
+    wait_event.wait(timeout=95.0)
+    if existing.get("error") is not None:
+        raise existing["error"]
+    if existing.get("result") is not None:
+        return False, dict(existing["result"])
+    return True, None
+
+
+def release_inflight_slot(
+    request_id: str | None,
+    current_user: UserORM | None,
+    slot: dict | None,
+    *,
+    result: dict | None = None,
+    error: Exception | None = None,
+) -> None:
+    if slot is None:
+        return
+    rid = (request_id or "").strip()
+    user_scope = current_user.id if current_user is not None else "guest"
+    slot["result"] = dict(result) if isinstance(result, dict) else result
+    slot["error"] = error
+    slot["event"].set()
+    with _INFLIGHT_LOCK:
+        if _INFLIGHT_SLOTS.get((user_scope, rid)) is slot:
+            _INFLIGHT_SLOTS.pop((user_scope, rid), None)
 
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
@@ -169,8 +244,15 @@ def find_existing_ask_v1_turn(
     db: Session,
     request_id: str | None,
     current_user: UserORM | None,
+    *,
+    question: str | None = None,
+    as_of_date: str | None = None,
 ) -> dict | None:
-    """Chống gọi Agent 2 lần và chống ghi trùng lịch sử nếu client gửi lại cùng request_id."""
+    """
+    Chống gọi Agent 2 lần và chống ghi trùng lịch sử nếu client gửi lại cùng request_id:
+    - Không bao giờ trả kết quả của người dùng/khách khác (raise IdempotencyConflictError -> HTTP 409).
+    - Phát hiện cùng request_id nhưng khác nội dung câu hỏi hoặc as_of_date (raise IdempotencyConflictError -> HTTP 409).
+    """
     if not request_id or not request_id.strip():
         return None
     row = db.get(QueryHistoryORM, request_id.strip())
@@ -178,9 +260,14 @@ def find_existing_ask_v1_turn(
         return None
     uid = current_user.id if current_user else None
     if row.user_id != uid:
-        return None
-    cits = json.loads(row.citations_json or "[]")
+        raise IdempotencyConflictError("request_id đã được sử dụng bởi tài khoản hoặc phiên khác.")
     structured = json.loads(row.structured_result_json or "{}")
+    if question is not None:
+        same_q = (row.question or "").strip() == question.strip()
+        same_date = (structured.get("as_of_date") or "").strip() == (as_of_date or "").strip()
+        if not same_q or not same_date:
+            raise IdempotencyConflictError("Cùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.")
+    cits = json.loads(row.citations_json or "[]")
     return {
         "answer": row.answer,
         "citations": [
@@ -359,12 +446,22 @@ def process_chat(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # Chống ghi trùng lịch sử và chống gọi Agent 2 lần nếu retry cùng request_id
+    # Chống ghi trùng lịch sử, kiểm tra xung đột user/nội dung và chống gọi Agent 2 lần nếu retry cùng request_id
     eff_req_id = (request.request_id or "").strip() or None
     if eff_req_id:
         existing_row = db.get(QueryHistoryORM, eff_req_id)
         uid = current_user.id if current_user else None
-        if existing_row is not None and existing_row.user_id == uid:
+        if existing_row is not None:
+            if existing_row.user_id != uid:
+                raise HTTPException(status_code=409, detail="request_id đã được sử dụng bởi tài khoản hoặc phiên khác.")
+            st_meta = json.loads(existing_row.structured_result_json or "{}")
+            same_q = (existing_row.question or "").strip() == request.question.strip()
+            same_d = (st_meta.get("as_of_date") or "").strip() == (request.as_of_date or "").strip()
+            if not same_q or not same_d:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Cùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.",
+                )
             return _row_to_chat_response(existing_row)
 
     settings = get_settings()
