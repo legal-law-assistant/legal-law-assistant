@@ -74,19 +74,19 @@ export function LegalCampus3D({
       camera={{ position: ZONES.overview.cameraPos, fov: 42, near: 0.5, far: 220 }}
       gl={{ antialias: true, powerPreference: 'high-performance' }}
       onCreated={({ gl }) => {
-        gl.setClearColor('#050E22', 1);
+        gl.setClearColor('#080B1E', 1);
       }}
       className="w-full h-full"
     >
-      <color attach="background" args={['#050E22']} />
-      <fogExp2 attach="fog" args={['#06122B', 0.0082]} />
+      <color attach="background" args={['#080B1E']} />
+      <fogExp2 attach="fog" args={['#160E33', 0.0082]} />
 
-      {/* Cinematic Navy, Cyan & Warm Gold Key Lighting */}
-      <hemisphereLight args={['#DBEAFE', '#050E22', 1.1]} />
+      {/* Mystical Dark Fantasy Violet, Cyan & Warm Gold Key Lighting */}
+      <hemisphereLight args={['#DDD6FE', '#080B1E', 1.15]} />
       <directionalLight
         position={[24, 34, 22]}
         intensity={1.55}
-        color="#FFF7E6"
+        color="#F4DDA8"
         castShadow
         shadow-mapSize-width={1024}
         shadow-mapSize-height={1024}
