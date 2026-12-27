@@ -539,6 +539,12 @@ def _normalize_pg_dsn(raw_url: str) -> str:
     return dsn
 
 
+import threading
+
+_SUPA_CONN_LOCK = threading.Lock()
+_SUPA_REUSABLE_CONN: dict[str, Any] = {"dsn": "", "conn": None, "cur_factory": None}
+
+
 def _open_supabase_connection(raw_url: str, timeout: int = 10):
     """Mở kết nối PostgreSQL hỗ trợ cả psycopg2 và psycopg v3 (không log URL/secret)."""
     dsn = _normalize_pg_dsn(raw_url)
@@ -552,6 +558,31 @@ def _open_supabase_connection(raw_url: str, timeout: int = 10):
         from psycopg.rows import dict_row  # type: ignore
 
         return psycopg.connect(dsn, connect_timeout=timeout, row_factory=dict_row), None
+
+
+def _acquire_supabase_connection(raw_url: str, timeout: int = 10):
+    """Tái sử dụng kết nối PostgreSQL an toàn cho worker (tránh lặp ~2s TCP+TLS handshake mỗi truy vấn)."""
+    dsn = _normalize_pg_dsn(raw_url)
+    with _SUPA_CONN_LOCK:
+        conn = _SUPA_REUSABLE_CONN.get("conn")
+        if conn is not None and _SUPA_REUSABLE_CONN.get("dsn") == dsn:
+            closed = getattr(conn, "closed", 1)
+            if not closed:
+                return conn, _SUPA_REUSABLE_CONN.get("cur_factory")
+        conn, cf = _open_supabase_connection(raw_url, timeout=timeout)
+        _SUPA_REUSABLE_CONN.update({"dsn": dsn, "conn": conn, "cur_factory": cf})
+        return conn, cf
+
+
+def _reset_supabase_connection() -> None:
+    with _SUPA_CONN_LOCK:
+        conn = _SUPA_REUSABLE_CONN.get("conn")
+        _SUPA_REUSABLE_CONN.update({"dsn": "", "conn": None, "cur_factory": None})
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def _matches_exact_article_label(candidate: str | None, query_article: str | None) -> bool:
@@ -866,7 +897,7 @@ def _search_supabase_fts(
     for attempt in range(2):
         conn = None
         try:
-            conn, cur_factory = _open_supabase_connection(supa_url, timeout=10)
+            conn, cur_factory = _acquire_supabase_connection(supa_url, timeout=10)
             cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
             with cur:
                 # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
@@ -986,15 +1017,10 @@ def _search_supabase_fts(
             break
         except Exception as exc:
             last_exc = exc
-            if attempt == 0 and "OperationalError" in type(exc).__name__:
+            _reset_supabase_connection()
+            if attempt == 0:
                 continue
             break
-        finally:
-            if conn is not None:
-                try:
-                    conn.close()
-                except Exception:
-                    pass
 
     if last_exc is not None:
         raise last_exc
