@@ -16,6 +16,13 @@ import json
 import os
 from pathlib import Path
 
+try:
+    from .hieu_luc import TRUONG_NGAY
+    from .ket_noi_pg import ket_noi
+except ImportError:
+    from hieu_luc import TRUONG_NGAY
+    from ket_noi_pg import ket_noi
+
 
 def _vec_literal(vec: list[float]) -> str:
     return "[" + ",".join(f"{x:.7g}" for x in vec) + "]"
@@ -33,26 +40,34 @@ def main() -> None:
     if not a.db_url:
         raise SystemExit("Thiếu --db-url hoặc biến môi trường SUPABASE_DB_URL.")
 
-    import psycopg2
-    from psycopg2.extras import execute_values
     from qdrant_client import QdrantClient
 
-    schema_sql = (Path(__file__).resolve().parent / "supabase_pgvector_schema.sql").read_text(encoding="utf-8")
+    goc = Path(__file__).resolve().parent
+    schema_sql = (goc / "supabase_pgvector_schema.sql").read_text(encoding="utf-8")
+    migration_sql = (goc / "migrations" / "001_hieu_luc.sql").read_text(encoding="utf-8")
     src = QdrantClient(url=a.nguon) if a.nguon.startswith(("http://", "https://")) else QdrantClient(path=a.nguon)
-    conn = psycopg2.connect(a.db_url)
+    conn = ket_noi(a.db_url)
     try:
         with conn.cursor() as cur:
             cur.execute(schema_sql)
+            cur.execute(migration_sql)
         conn.commit()
 
         sql = """
         INSERT INTO public.phap_luat_chunks (
             id, chunk_id, embedding, linh_vuc, file_goc, ten_van_ban, so_hieu,
             loai_van_ban, ngay_ban_hanh, dieu, khoan, diem, chuong, phan,
-            ten_phan, trich_dan, noi_dung, payload
-        ) VALUES %s
+            ten_phan, trich_dan, noi_dung, payload,
+            ngay_hieu_luc, ngay_het_hieu_luc, version_date, ngay_hop_nhat, version_id
+        ) VALUES (%s::uuid, %s, %s::vector, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
+                  %s::date, %s::date, %s::date, %s::date, %s)
         ON CONFLICT (id) DO UPDATE SET
             ngay_ban_hanh = EXCLUDED.ngay_ban_hanh,
+            ngay_hieu_luc = EXCLUDED.ngay_hieu_luc,
+            ngay_het_hieu_luc = EXCLUDED.ngay_het_hieu_luc,
+            version_date = EXCLUDED.version_date,
+            ngay_hop_nhat = EXCLUDED.ngay_hop_nhat,
+            version_id = EXCLUDED.version_id,
             payload = EXCLUDED.payload
         """
 
@@ -94,10 +109,12 @@ def main() -> None:
                         str(pl.get("trich_dan") or ""),
                         str(pl.get("noi_dung") or ""),
                         json.dumps(pl, ensure_ascii=False),
+                        *(pl.get(t) or None for t in TRUONG_NGAY),
+                        str(pl.get("version_id") or ""),
                     )
                 )
             with conn.cursor() as cur:
-                execute_values(cur, sql, rows, page_size=a.batch)
+                cur.executemany(sql, rows)
             conn.commit()
             total += len(rows)
             print(f"  đã nạp {total}/{a.expected_points} points", end="\r")

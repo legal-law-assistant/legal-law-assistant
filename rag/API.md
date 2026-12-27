@@ -8,7 +8,7 @@ Rà trên `develop` tại `d9b3873`. `rag/__init__.py` để trống: nhập th�
 |---|---|---|
 | `rag.truy_xuat` | `tim_kiem(cau_hoi, k=5, linh_vuc=None, cau_hinh=..., as_of_date=None) -> list[dict]` | `backend/services/team_bridge.py`, `agent/eval/evaluate.py` |
 | `rag.pgvector_retriever` | `get_pgvector_stats(db_url=None) -> dict` | `backend/services/team_bridge.py` |
-| `rag.pgvector_retriever` | `search_pgvector(query_vector, k=5, linh_vuc=None, db_url=None) -> list[dict]` | chưa có nơi nào gọi |
+| `rag.pgvector_retriever` | `search_pgvector(query_vector, k=5, linh_vuc=None, db_url=None, as_of_date=None) -> list[dict]` | chưa có nơi nào gọi |
 | `rag.chia_chunk` | `make_chunks(doc, max_chars) -> Iterator[dict]` | nội bộ `rag/` |
 | `rag.nhung_qdrant` | `load_embedder(model_name, thu_nghiem)`, `open_client(path, url)`, `point_id(chunk_id)` | nội bộ `rag/` |
 | `rag.hieu_luc` | `gan_metadata(rows, thu_cong=None)`, `con_hieu_luc(payload, as_of_date) -> bool`, `loc_theo_ngay(rows, as_of_date)`, `chuan_hoa_ngay(value)` | nội bộ `rag/` (mới) |

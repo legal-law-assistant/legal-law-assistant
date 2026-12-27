@@ -118,6 +118,32 @@ def test_chia_chunk_giu_metadata():
     assert (rows[0]["ngay_ban_hanh"], rows[0]["ngay_hieu_luc"]) == ("2024-01-05", "2024-03-01")
 
 
+@pytest.mark.parametrize("linh_vuc", [None, "lao_dong"])
+@pytest.mark.parametrize("ngay", [None, "2026-12-01"])
+def test_cau_sql_du_tham_so(monkeypatch, linh_vuc, ngay):
+    """Kết nối giả: chỉ kiểm tra số %s khớp số tham số, không thay cho chạy thử trên Supabase."""
+    from rag import pgvector_retriever as pr
+
+    da_goi = []
+
+    class Cur:
+        description = [("so_hieu",)]
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *a: False
+        execute = lambda self, sql, ts=(): da_goi.append((sql, ts))
+        fetchall = lambda self: []
+
+    class Conn:
+        cursor = lambda self: Cur()
+        close = lambda self: None
+
+    monkeypatch.setattr(pr, "ket_noi", lambda url: Conn())
+    pr.search_pgvector([0.0] * 1024, linh_vuc=linh_vuc, db_url="gia", as_of_date=ngay)
+    sql, ts = da_goi[-1]
+    assert sql.count("%s") == len(ts) and sql.count("%") == len(ts)
+    assert ts.count(ngay) == (5 if ngay else 0)
+
+
 def test_qdrant_nap_va_truy_xuat(tmp_path, monkeypatch, kho):
     pytest.importorskip("qdrant_client")
     from rag import nhung_qdrant
