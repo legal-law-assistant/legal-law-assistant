@@ -87,42 +87,63 @@ class GeminiRESTClient(BaseLLMClient):
         if generation_config:
             payload["generationConfig"] = generation_config
         headers = {"Content-Type": "application/json", "x-goog-api-key": self.api_key}
-        with httpx.Client(timeout=self.timeout_seconds) as client:
-            for attempt in range(4):
-                resp = client.post(url, json=payload, headers=headers)
-                if resp.status_code == 429 and attempt < 3:
-                    retry_after = resp.headers.get("Retry-After")
-                    wait_s = float(retry_after) if retry_after and retry_after.isdigit() else float(2 ** (attempt + 1))
-                    time.sleep(min(wait_s, 15.0))
+        import logging
+        logger = logging.getLogger(__name__)
+        stage = ("validate" if "CITATION_VALIDATOR" in system_prompt else
+                 "decompose" if "phân rã câu hỏi" in system_prompt else "generate")
+        # One HTTP retry at most for 429; bound backoff by the remaining per-call budget.
+        started = time.monotonic()
+        from agent.request_budget import remaining_seconds
+        stage_cap = {"decompose": 8.0, "generate": 20.0, "validate": 12.0}[stage]
+        budget = min(float(self.timeout_seconds), stage_cap, remaining_seconds())
+        for attempt in range(2):
+            remaining = min(budget - (time.monotonic() - started), remaining_seconds())
+            if remaining <= 0:
+                raise GeminiAPIError(f"Gemini model={self.model}: request budget exhausted")
+            call_started = time.monotonic()
+            try:
+                with httpx.Client(timeout=httpx.Timeout(remaining, connect=min(5.0, remaining))) as client:
+                    resp = client.post(url, json=payload, headers=headers)
+            except httpx.HTTPError as exc:
+                logger.warning("agent_gemini stage=%s http_attempt=%d error=%s elapsed_ms=%.1f",
+                               stage, attempt + 1, type(exc).__name__, (time.monotonic()-call_started)*1000)
+                raise GeminiAPIError(f"Gemini model={self.model}: {type(exc).__name__}") from exc
+            logger.info("agent_gemini stage=%s http_attempt=%d status=%d elapsed_ms=%.1f",
+                        stage, attempt + 1, resp.status_code, (time.monotonic()-call_started)*1000)
+            if resp.status_code == 429 and attempt == 0:
+                retry_after = resp.headers.get("Retry-After")
+                wait_s = float(retry_after) if retry_after and retry_after.isdigit() else 2.0
+                if wait_s <= 3.0 and time.monotonic() - started + wait_s < budget:
+                    time.sleep(wait_s)
                     continue
-                if resp.is_error:
-                    try:
-                        error = resp.json().get("error", {})
-                        if not isinstance(error, dict):
-                            error = {}
-                    except (ValueError, AttributeError):
+            if resp.is_error:
+                try:
+                    error = resp.json().get("error", {})
+                    if not isinstance(error, dict):
                         error = {}
-                    status = str(error.get("status") or "UNKNOWN")
-                    if not re.fullmatch(r"[A-Z_]{1,80}", status):
-                        status = "UNKNOWN"
-                    fields, reasons = [], []
-                    for detail in error.get("details") or []:
-                        if not isinstance(detail, dict):
-                            continue
-                        reason = str(detail.get("reason") or "")
-                        if re.fullmatch(r"[A-Z_]{1,80}", reason):
-                            reasons.append(reason)
-                        for violation in detail.get("fieldViolations") or []:
-                            if isinstance(violation, dict):
-                                field = str(violation.get("field") or "")
-                                if re.fullmatch(r"[a-zA-Z0-9_.\[\]]{1,120}", field):
-                                    fields.append(field)
-                    raise GeminiAPIError(
-                        f"Gemini model={self.model} HTTP {resp.status_code} status={status} "
-                        f"fields={','.join(fields) or '-'} reasons={','.join(reasons) or '-'}"
-                    )
-                data = resp.json()
-                break
+                except (ValueError, AttributeError):
+                    error = {}
+                status = str(error.get("status") or "UNKNOWN")
+                if not re.fullmatch(r"[A-Z_]{1,80}", status):
+                    status = "UNKNOWN"
+                fields, reasons = [], []
+                for detail in error.get("details") or []:
+                    if not isinstance(detail, dict):
+                        continue
+                    reason = str(detail.get("reason") or "")
+                    if re.fullmatch(r"[A-Z_]{1,80}", reason):
+                        reasons.append(reason)
+                    for violation in detail.get("fieldViolations") or []:
+                        if isinstance(violation, dict):
+                            field = str(violation.get("field") or "")
+                            if re.fullmatch(r"[a-zA-Z0-9_.\[\]]{1,120}", field):
+                                fields.append(field)
+                raise GeminiAPIError(
+                    f"Gemini model={self.model} HTTP {resp.status_code} status={status} "
+                    f"fields={','.join(fields) or '-'} reasons={','.join(reasons) or '-'}"
+                )
+            data = resp.json()
+            break
         candidates = data.get("candidates") or []
         if not candidates:
             raise GeminiAPIError(f"Gemini model={self.model}: no candidate returned")

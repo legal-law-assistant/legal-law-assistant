@@ -25,6 +25,7 @@ class AgentState(TypedDict, total=False):
 
     # Answer generation & citation extraction
     generation: str
+    generation_error: str
     explanation: str
     extracted_citations: list[str]
     structured_citations: list[CitationItem]
