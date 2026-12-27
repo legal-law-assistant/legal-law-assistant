@@ -168,17 +168,34 @@ def build_admin_dashboard(db: Session, ingestion_service: LegalIngestionService)
             detail=q_avail_detail if q_avail else q_conn_detail,
         )
 
-    # 3. LLM health
+    # 3. LLM health (không báo online/LIVE chỉ vì có biến môi trường key)
     llm_ok = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
-    llm_status = ServiceHealthItem(
-        name="LLM API",
-        status="online" if llm_ok else ("demo" if mode == "demo" else "not_configured"),
-        detail=(
-            f"Đã cấu hình model {runtime_state.llm_model or settings.llm_model}"
-            if llm_ok
-            else "Chưa cấu hình GOOGLE_API_KEY / LLM_API_KEY trong biến môi trường"
-        ),
-    )
+    llm_rt = "unverified"
+    llm_err = None
+    try:
+        from backend.services.team_bridge import get_llm_runtime_state as _get_llm_rt
+
+        rt_info = _get_llm_rt()
+        llm_rt = str(rt_info.get("status") or "unverified")
+        llm_err = rt_info.get("last_error")
+    except Exception:
+        pass
+
+    model_name = runtime_state.llm_model or settings.llm_model
+    if not llm_ok:
+        llm_st = "demo" if mode == "demo" else "not_configured"
+        llm_det = "Chưa cấu hình GOOGLE_API_KEY / LLM_API_KEY trong biến môi trường"
+    elif llm_rt == "live":
+        llm_st = "online"
+        llm_det = f"Đã xác thực gọi LLM thực tế thành công ({model_name})"
+    elif llm_rt == "degraded":
+        llm_st = "degraded"
+        llm_det = f"Đã cấu hình {model_name} nhưng lượt gọi gần nhất lỗi ({llm_err or 'LLMError'})"
+    else:
+        llm_st = "configured"
+        llm_det = f"Đã cấu hình khóa cho {model_name} (chưa xác thực cuộc gọi thực tế)"
+
+    llm_status = ServiceHealthItem(name="LLM API", status=llm_st, detail=llm_det)  # type: ignore[arg-type]
 
     backend_status = ServiceHealthItem(
         name="FastAPI Backend",

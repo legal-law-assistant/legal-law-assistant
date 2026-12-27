@@ -327,7 +327,7 @@ export interface QuestionsResponse {
 
 export interface ServiceHealthItem {
   name: string;
-  status: 'online' | 'offline' | 'not_configured' | 'demo';
+  status: 'online' | 'configured' | 'degraded' | 'offline' | 'not_configured' | 'demo';
   detail: string;
 }
 

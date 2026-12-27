@@ -354,7 +354,7 @@ def test_qa09_health_liveness_and_readiness_checks(monkeypatch):
     assert live_resp.status_code == 200
     assert live_resp.json()["status"] == "ok"
 
-    # 2. Readiness: Supabase hợp lệ (dù Qdrant tắt) + LLM cấu hình -> READY 200
+    # 2. Key chỉ tồn tại trong env nhưng chưa xác thực gọi thực tế -> KHÔNG báo LIVE/ready, phải báo configured/degraded
     prev_mode = runtime_state.app_mode
     runtime_state.app_mode = "live"
     monkeypatch.setenv("GOOGLE_API_KEY", "test-only-dummy-key-not-secret")
@@ -366,9 +366,34 @@ def test_qa09_health_liveness_and_readiness_checks(monkeypatch):
             "qdrant_connected": False,
             "rag_module_connected": True,
             "agent_langgraph_connected": True,
+            "llm_runtime_status": "unverified",
+            "llm_last_error": None,
         },
     )
     try:
+        r_cfg = client.get("/health/ready")
+        assert r_cfg.status_code == 200
+        b_cfg = r_cfg.json()
+        assert b_cfg["status"] == "degraded"
+        assert b_cfg["checks"]["llm"] == "configured"
+        assert "test-only-dummy-key" not in r_cfg.text
+
+        st_cfg = client.get("/api/status").json()
+        assert st_cfg["llm"]["status"] == "configured"
+
+        # 3. Khi đã xác thực gọi LLM thực tế (live) + Supabase ok + Agent ok -> READY 200 & llm=online
+        monkeypatch.setattr(
+            tb,
+            "get_integration_status",
+            lambda force_refresh=False: {
+                "supabase_connected": True,
+                "qdrant_connected": False,
+                "rag_module_connected": True,
+                "agent_langgraph_connected": True,
+                "llm_runtime_status": "live",
+                "llm_last_error": None,
+            },
+        )
         r_ok = client.get("/health/ready")
         assert r_ok.status_code == 200
         body = r_ok.json()
@@ -376,10 +401,28 @@ def test_qa09_health_liveness_and_readiness_checks(monkeypatch):
         assert body["checks"]["database"] == "ok"
         assert body["checks"]["supabase"] == "ok"
         assert body["checks"]["retrieval"] == "ok"
-        # Không được lộ secret trong response
-        assert "test-only-dummy-key" not in r_ok.text
+        assert body["checks"]["llm"] == "ok"
+        assert client.get("/api/status").json()["llm"]["status"] == "online"
 
-        # 3. Readiness khi thiếu Retrieval -> 503 not_ready
+        # 4. Khi lượt gọi LLM thực tế lỗi -> degraded
+        monkeypatch.setattr(
+            tb,
+            "get_integration_status",
+            lambda force_refresh=False: {
+                "supabase_connected": True,
+                "qdrant_connected": False,
+                "rag_module_connected": True,
+                "agent_langgraph_connected": True,
+                "llm_runtime_status": "degraded",
+                "llm_last_error": "QuotaExceededError",
+            },
+        )
+        r_deg = client.get("/health/ready")
+        assert r_deg.status_code == 200
+        assert r_deg.json()["status"] == "degraded"
+        assert r_deg.json()["checks"]["llm"] == "degraded"
+
+        # 5. Readiness khi thiếu Retrieval -> 503 not_ready
         monkeypatch.setattr(
             tb,
             "get_integration_status",
@@ -388,6 +431,7 @@ def test_qa09_health_liveness_and_readiness_checks(monkeypatch):
                 "qdrant_connected": False,
                 "rag_module_connected": False,
                 "agent_langgraph_connected": False,
+                "llm_runtime_status": "live",
             },
         )
         r_bad = client.get("/health/ready")

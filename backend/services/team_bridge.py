@@ -35,6 +35,17 @@ logger = logging.getLogger(__name__)
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 _CACHE: dict[str, Any] = {}
+_LLM_RUNTIME_STATE: dict[str, Any] = {"status": "unverified", "last_error": None}
+
+
+def record_llm_runtime_state(ok: bool, error: str | None = None) -> None:
+    """Ghi nhận trạng thái gọi LLM thực tế (không bao giờ kết luận LIVE chỉ từ biến môi trường)."""
+    _LLM_RUNTIME_STATE["status"] = "live" if ok else "degraded"
+    _LLM_RUNTIME_STATE["last_error"] = None if ok else (error or "LLMError")
+
+
+def get_llm_runtime_state() -> dict[str, Any]:
+    return dict(_LLM_RUNTIME_STATE)
 
 
 def _tokenize(text: str) -> set[str]:
@@ -1359,8 +1370,12 @@ def run_team_ask(
                         if lim not in existing_lim:
                             existing_lim.append(lim)
                     agent_resp["limitations"] = existing_lim
+                    if agent_override is None and has_llm_key and not agent_resp.get("is_mock"):
+                        record_llm_runtime_state(True)
                     return agent_resp
         except Exception as exc:
+            if agent_override is None and has_llm_key:
+                record_llm_runtime_state(False, type(exc).__name__)
             logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
             limitations.append(f"LangGraph Agent không khả dụng cục bộ ({type(exc).__name__}); đang đối chiếu trực tiếp nguồn văn bản thật.")
 
@@ -1926,6 +1941,8 @@ def get_integration_status(force_refresh: bool = False) -> dict[str, Any]:
         "embedding_error": emb_err,
         "llm_provider": llm_provider,
         "llm_configured": llm_configured,
+        "llm_runtime_status": _LLM_RUNTIME_STATE["status"],
+        "llm_last_error": _LLM_RUNTIME_STATE["last_error"],
         "retrieval_mode": retrieval_mode,
         "real_rag_documents_count": summary["rag_branch"]["documents_count"],
         "real_rag_article_chunks": summary["rag_branch"]["parsed_article_chunks"],

@@ -941,7 +941,7 @@ class EvaluationResultsResponse(BaseModel):
 
 class ServiceHealthItem(BaseModel):
     name: str
-    status: Literal["online", "offline", "not_configured", "demo"]
+    status: Literal["online", "configured", "degraded", "offline", "not_configured", "demo"]
     detail: str
 
 
