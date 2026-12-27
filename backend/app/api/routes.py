@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -127,30 +128,57 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
     settings = get_settings()
     mode = runtime_state.app_mode
 
+    # Check Supabase Cloud integration status (never touch read-only local Qdrant on Vercel)
+    supa_connected = False
+    supa_docs = 0
+    supa_chunks = 0
+    try:
+        from backend.services.team_bridge import get_integration_status as _get_int_status
+        _int = _get_int_status()
+        supa_connected = bool(_int.get("supabase_connected"))
+        supa_docs = int(_int.get("supabase_documents") or 0)
+        supa_chunks = int(_int.get("supabase_chunks") or 0)
+    except Exception:
+        pass
+
     try:
         db.execute(text("SELECT 1"))
-        db_kind = "PostgreSQL" if settings.database_url.startswith("postgres") else "SQLite (local fallback)"
+        if supa_connected:
+            db_kind = f"Supabase PostgreSQL Cloud ({supa_docs} văn bản / {supa_chunks:,} chunks)"
+        elif settings.database_url.startswith("postgres"):
+            db_kind = "PostgreSQL"
+        else:
+            db_kind = "SQLite (local fallback)"
         db_item = ServiceHealthItem(name="Database", status="online", detail=f"Đang hoạt động ({db_kind})")
     except Exception as exc:
         db_item = ServiceHealthItem(name="Database", status="offline", detail=str(exc))
 
-    retriever = legal_ingestion_service.get_retriever()
-    qdrant_connected, qdrant_conn_detail = retriever.check_connection()
-    qdrant_has_vectors, qdrant_vec_detail = retriever.is_available()
-    qdrant_item = ServiceHealthItem(
-        name="Qdrant Vector DB",
-        status="online" if qdrant_connected else ("demo" if mode == "demo" else "offline"),
-        detail=qdrant_vec_detail if qdrant_has_vectors else qdrant_conn_detail,
-    )
+    if supa_connected:
+        qdrant_connected = True
+        qdrant_has_vectors = supa_chunks > 0
+        qdrant_item = ServiceHealthItem(
+            name="Supabase Vector / FTS",
+            status="online",
+            detail=f"Supabase Cloud FTS/pgvector: {supa_docs} văn bản / {supa_chunks:,} chunks sẵn sàng.",
+        )
+    else:
+        retriever = legal_ingestion_service.get_retriever()
+        qdrant_connected, qdrant_conn_detail = retriever.check_connection()
+        qdrant_has_vectors, qdrant_vec_detail = retriever.is_available()
+        qdrant_item = ServiceHealthItem(
+            name="Qdrant Vector DB",
+            status="online" if qdrant_connected else ("demo" if mode == "demo" else "offline"),
+            detail=qdrant_vec_detail if qdrant_has_vectors else qdrant_conn_detail,
+        )
 
-    llm_configured = bool(settings.llm_api_key.strip())
+    llm_configured = bool((settings.llm_api_key or os.getenv("GOOGLE_API_KEY") or "").strip())
     llm_item = ServiceHealthItem(
         name="LLM Tiếng Việt",
         status="online" if llm_configured else ("demo" if mode == "demo" else "not_configured"),
         detail=(
-            f"Đã cấu hình model {runtime_state.llm_model}"
+            f"Đã cấu hình model {runtime_state.llm_model or settings.llm_model}"
             if llm_configured
-            else "Chưa cấu hình LLM_API_KEY trong biến môi trường (.env)"
+            else "Chưa cấu hình GOOGLE_API_KEY / LLM_API_KEY trong biến môi trường"
         ),
     )
 
@@ -166,16 +194,20 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
         llm=llm_item,
         rag=ServiceHealthItem(
             name="RAG Pipeline",
-            status="online" if qdrant_has_vectors else ("online" if qdrant_connected else "demo"),
+            status="online" if (supa_connected or qdrant_has_vectors or qdrant_connected) else "demo",
             detail=(
-                "Sẵn sàng truy xuất chunk pháp luật từ các phiên bản ACTIVE trên Qdrant."
-                if qdrant_has_vectors
-                else "Pipeline nạp & embedding đã sẵn sàng; cần nạp văn bản thật từ data/legal_documents/."
+                f"Sẵn sàng truy xuất {supa_chunks:,} chunks từ {supa_docs} văn bản trên Supabase Cloud."
+                if supa_connected
+                else (
+                    "Sẵn sàng truy xuất chunk pháp luật từ các phiên bản ACTIVE trên Qdrant."
+                    if qdrant_has_vectors
+                    else "Pipeline nạp & embedding đã sẵn sàng; cần nạp văn bản thật từ data/legal_documents/."
+                )
             ),
         ),
         agent=ServiceHealthItem(
             name="LangGraph Agent",
-            status="online" if (mode == "live" and qdrant_has_vectors) else "demo",
+            status="online" if (mode == "live" and llm_configured and (supa_connected or qdrant_has_vectors)) else "demo",
             detail=f"Luồng phân rã đa vấn đề + self-correction (tối đa {runtime_state.max_self_correction_attempts} lượt).",
         ),
         citation_validator=ServiceHealthItem(
@@ -184,7 +216,7 @@ def get_system_status(db: Session = Depends(get_db)) -> SystemStatusResponse:
             detail="Rule-based 6 tiêu chí + LLM hook đã sẵn sàng (không tự gán PASS cho nguồn giả lập).",
         ),
         question_bank_loaded=loaded_q,
-        legal_corpus_loaded=docs.loaded,
+        legal_corpus_loaded=bool(docs.loaded or supa_docs > 0),
     )
 
 
@@ -405,7 +437,7 @@ def list_legal_documents(
     qdrant_sync_status: str | None = Query(default=None),
     db: Session = Depends(get_db),
 ) -> LegalDocumentListResponse:
-    return legal_ingestion_service.list_documents(
+    res = legal_ingestion_service.list_documents(
         db,
         search=search,
         document_type=document_type,
@@ -413,6 +445,95 @@ def list_legal_documents(
         status=status,
         qdrant_sync_status=qdrant_sync_status,
     )
+    if res.total_documents > 0:
+        return res
+
+    # Fallback to Supabase Cloud corpus (65 docs / 6.632 chunks) on Vercel serverless
+    try:
+        from datetime import datetime, timezone
+        from backend.services.team_bridge import list_qdrant_documents as _list_cloud_docs
+
+        cloud = _list_cloud_docs(limit=200)
+        raw_docs = cloud.get("documents") or []
+        if not raw_docs:
+            return res
+
+        now = datetime.now(timezone.utc)
+        all_items: list[LegalDocumentSummary] = []
+        doc_types: set[str] = set()
+        authorities: set[str] = set()
+        statuses: set[str] = set()
+        total_chunks = 0
+
+        for idx, d in enumerate(raw_docs):
+            doc_id = str(d.get("doc_id") or d.get("id") or f"SUPA-DOC-{idx+1:03d}")
+            title = str(d.get("title") or d.get("doc_name") or doc_id)
+            doc_num = d.get("doc_number") or d.get("so_hieu") or None
+            d_type = d.get("doc_type") or d.get("domain") or "Văn bản pháp luật"
+            auth = d.get("issuing_authority") or d.get("co_quan") or "Cơ quan Nhà nước"
+            st = d.get("status") or "Còn hiệu lực"
+            chunks = int(d.get("chunks_count") or d.get("chunk_count") or 0)
+            total_chunks += chunks
+            doc_types.add(str(d_type))
+            authorities.add(str(auth))
+            statuses.add(str(st))
+
+            all_items.append(
+                LegalDocumentSummary(
+                    document_id=doc_id,
+                    title=title,
+                    document_number=str(doc_num) if doc_num else None,
+                    document_type=str(d_type),
+                    issuing_authority=str(auth),
+                    status=str(st),
+                    source="Supabase Cloud",
+                    file_path=f"supabase://legal_documents/{doc_id}",
+                    checksum="supabase-cloud",
+                    ingestion_date=now,
+                    updated_at=now,
+                    version="1.0",
+                    current_version_number=1,
+                    version_count=1,
+                    uploaded_by="supabase-sync",
+                    chunk_count=chunks,
+                    qdrant_sync_status="synced",
+                    qdrant_synced_chunks=chunks,
+                    qdrant_collection="supabase_fts",
+                )
+            )
+
+        filtered = all_items
+        if search:
+            q_low = search.strip().lower()
+            filtered = [
+                it for it in filtered
+                if q_low in it.title.lower()
+                or (it.document_number and q_low in it.document_number.lower())
+                or (it.document_type and q_low in it.document_type.lower())
+            ]
+        if document_type:
+            filtered = [it for it in filtered if (it.document_type or "").lower() == document_type.strip().lower()]
+        if issuing_authority:
+            filtered = [it for it in filtered if (it.issuing_authority or "").lower() == issuing_authority.strip().lower()]
+        if status:
+            filtered = [it for it in filtered if (it.status or "").lower() == status.strip().lower()]
+
+        return LegalDocumentListResponse(
+            loaded=True,
+            total_documents=len(all_items),
+            total_versions=len(all_items),
+            total_chunks=int(cloud.get("total_points") or total_chunks),
+            synced_documents=len(all_items),
+            failed_documents=0,
+            pending_files_in_dir=0,
+            document_types=sorted(doc_types),
+            issuing_authorities=sorted(authorities),
+            statuses=sorted(statuses),
+            items=filtered,
+            note=f"Đang đồng bộ trực tiếp từ Supabase PostgreSQL Cloud ({len(all_items)} văn bản / {int(cloud.get('total_points') or total_chunks):,} chunks).",
+        )
+    except Exception:
+        return res
 
 
 @router.get("/api/legal-documents/stats", response_model=LegalDocumentsStatsResponse, tags=["Legal Documents"])
