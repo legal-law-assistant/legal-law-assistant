@@ -139,12 +139,12 @@ export function LegalAiWorldExperience() {
         setBackendOnline(false);
         setRuntimeHealth('offline');
       }
+      const isLiveMode = statusRes.status === 'fulfilled' && statusRes.value.app_mode === 'live';
       const localDocs = docsRes.status === 'fulfilled' ? docsRes.value.items || [] : [];
       const localChunks = docsRes.status === 'fulfilled' ? docsRes.value.total_chunks || 0 : 0;
-      if (localDocs.length > 0) {
-        setDocuments(localDocs);
-        setTotalChunks(localChunks);
-      } else if (qDocsRes.status === 'fulfilled' && Array.isArray(qDocsRes.value?.items) && qDocsRes.value.items.length > 0) {
+      const hasSupaDocs =
+        qDocsRes.status === 'fulfilled' && Array.isArray(qDocsRes.value?.items) && qDocsRes.value.items.length > 0;
+      if (hasSupaDocs && (isLiveMode || localDocs.length === 0)) {
         const mappedDocs: LegalDocumentSummary[] = qDocsRes.value.items.map((d: any, idx: number) => ({
           document_id: String(d.file_goc || `supa_${idx}`),
           title: String(d.ten_van_ban || d.file_goc || 'Văn bản pháp luật'),
@@ -167,6 +167,9 @@ export function LegalAiWorldExperience() {
             ? Number(summaryRes.value?.qdrant_corpus?.total_chunks || 0)
             : mappedDocs.reduce((acc, item) => acc + (item.chunk_count || 0), 0);
         setTotalChunks(supaChunks);
+      } else if (localDocs.length > 0) {
+        setDocuments(localDocs);
+        setTotalChunks(localChunks);
       }
       const localQs = qRes.status === 'fulfilled' ? qRes.value.items || [] : [];
       const localQTotal = qRes.status === 'fulfilled' ? qRes.value.total_questions || 0 : 0;
