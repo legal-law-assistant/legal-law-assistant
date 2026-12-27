@@ -49,7 +49,7 @@ export function Campus2DFallback({
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#22D3EE]">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#35D9F2]">
               Chế độ Bản đồ Campus 2D (Fallback Mode)
             </div>
             <h2 className="text-lg sm:text-xl font-extrabold text-white mt-0.5">
@@ -62,7 +62,7 @@ export function Campus2DFallback({
           <button
             type="button"
             onClick={onOpenApp}
-            className="px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-[#2563EB] to-[#06B6D4] text-white shadow-cyanGlow flex items-center gap-2 hover:brightness-110 transition"
+            className="px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-[#8B5CF6] to-[#35D9F2] text-white shadow-cyanGlow flex items-center gap-2 hover:brightness-110 transition"
           >
             <MessageSquare className="w-4 h-4" />
             <span>Mở Giao diện Tra cứu Pháp luật</span>
@@ -81,8 +81,8 @@ export function Campus2DFallback({
                 onClick={() => onSelectZone(id)}
                 className={`cursor-pointer glass-panel rounded-2xl p-5 transition border ${positionClass} ${
                   isActive
-                    ? 'border-[#22D3EE] ring-2 ring-[#22D3EE]/30 shadow-cyanGlow'
-                    : 'border-blue-400/25 hover:border-[#22D3EE]/60'
+                    ? 'border-[#35D9F2] ring-2 ring-[#35D9F2]/30 shadow-cyanGlow'
+                    : 'border-blue-400/25 hover:border-[#35D9F2]/60'
                 }`}
               >
                 <div className="flex items-start justify-between gap-3">
@@ -94,7 +94,7 @@ export function Campus2DFallback({
                       <Icon className="w-5 h-5" />
                     </div>
                     <div>
-                      <div className="text-[10px] font-bold tracking-wider text-[#22D3EE]">{z.code}</div>
+                      <div className="text-[10px] font-bold tracking-wider text-[#35D9F2]">{z.code}</div>
                       <h3 className="text-sm font-bold text-white">{z.name}</h3>
                     </div>
                   </div>
@@ -119,7 +119,7 @@ export function Campus2DFallback({
 
         {/* 11 Legal Discovery Domains Quick Grid */}
         <div className="glass-panel rounded-2xl p-5 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold text-[#D4AF37] uppercase tracking-wider">
+          <div className="flex items-center gap-2 text-xs font-bold text-[#D6B36A] uppercase tracking-wider">
             <BookOpen className="w-4 h-4" />
             <span>Khu vực 01 · 11 Lĩnh vực Pháp luật (Legal Discovery)</span>
           </div>
@@ -133,8 +133,8 @@ export function Campus2DFallback({
                   onClick={() => onSelectDomain(dom.id)}
                   className={`text-left px-3 py-2.5 rounded-xl border transition ${
                     selected
-                      ? 'bg-[#2563EB]/30 border-[#22D3EE] text-white shadow-cyanGlow'
-                      : 'bg-[#06122B]/70 border-blue-400/20 text-slate-200 hover:border-[#22D3EE]/50'
+                      ? 'bg-[#8B5CF6]/30 border-[#35D9F2] text-white shadow-cyanGlow'
+                      : 'bg-[#100C2A]/70 border-blue-400/20 text-slate-200 hover:border-[#35D9F2]/50'
                   }`}
                 >
                   <div className="flex items-center gap-2">
