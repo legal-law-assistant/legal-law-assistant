@@ -965,14 +965,14 @@ def _search_supabase_fts(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                    loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload,
+                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
                                    ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
+                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
                                      to_tsquery('simple', %s)
                                    ) AS score
                             FROM public.phap_luat_chunks
                             WHERE linh_vuc = %s
-                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
+                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
                                   @@ to_tsquery('simple', %s)
                             ORDER BY score DESC
                             LIMIT %s;
@@ -984,13 +984,13 @@ def _search_supabase_fts(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                    loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload,
+                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
                                    ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
+                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
                                      to_tsquery('simple', %s)
                                    ) AS score
                             FROM public.phap_luat_chunks
-                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
+                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
                                   @@ to_tsquery('simple', %s)
                             ORDER BY score DESC
                             LIMIT %s;
@@ -1017,7 +1017,7 @@ def _search_supabase_fts(
                                     """
                                     SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                            loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                           chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
+                                           chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.08 AS score
                                     FROM public.phap_luat_chunks
                                     WHERE linh_vuc = %s AND noi_dung ILIKE %s
                                     LIMIT 15;
@@ -1029,7 +1029,7 @@ def _search_supabase_fts(
                                     """
                                     SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                            loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                           chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
+                                           chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.08 AS score
                                     FROM public.phap_luat_chunks
                                     WHERE noi_dung ILIKE %s
                                     LIMIT 15;
@@ -1051,24 +1051,24 @@ def _search_supabase_fts(
                                 """
                                 SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                        loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
+                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.25 AS score
                                 FROM public.phap_luat_chunks
-                                WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s)
+                                WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s OR coalesce(payload->>'ten_dieu','') ILIKE %s)
                                 LIMIT %s;
                                 """,
-                                (eff_domain, like_pat, like_pat, int(top_k)),
+                                (eff_domain, like_pat, like_pat, like_pat, int(top_k)),
                             )
                         else:
                             cur.execute(
                                 """
                                 SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                        loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
+                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.25 AS score
                                 FROM public.phap_luat_chunks
-                                WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s
+                                WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s OR coalesce(payload->>'ten_dieu','') ILIKE %s
                                 LIMIT %s;
                                 """,
-                                (like_pat, like_pat, int(top_k)),
+                                (like_pat, like_pat, like_pat, int(top_k)),
                             )
                         rows = [dict(r) for r in cur.fetchall()]
             last_exc = None
@@ -1091,7 +1091,7 @@ def _search_supabase_fts(
 
     def _rerank_score(r: dict[str, Any]) -> float:
         base = float(r.get("score") or 0.0)
-        text = f"{r.get('ten_van_ban', '')} {r.get('trich_dan', '')} {r.get('noi_dung', '')}".lower()
+        text = f"{r.get('ten_van_ban', '')} {r.get('trich_dan', '')} {r.get('ten_dieu') or ''} {r.get('noi_dung', '')}".lower()
         t_tok = _tokenize(text)
         coverage = len(q_tok_set & t_tok) / max(len(q_tok_set), 1)
         bigram_hits = sum(1 for bg in q_bigrams if bg in text)
@@ -1100,6 +1100,9 @@ def _search_supabase_fts(
         so = str(r.get("so_hieu") or "").lower()
         if so and so in q_low:
             bonus += 3.0
+        # Tên Điều thường nói đúng chủ đề câu hỏi (vd. "Hình thức xử lý kỷ luật lao động") nhưng không có trong noi_dung
+        title_tok = _tokenize(str(r.get("ten_dieu") or ""))
+        bonus += 2.0 * len(q_tok_set & title_tok) / max(len(title_tok), 1)
         dieu = str(r.get("dieu") or "").strip()
         if dieu and re.search(rf"điều\s+{re.escape(dieu)}\b", q_low):
             bonus += 3.0
