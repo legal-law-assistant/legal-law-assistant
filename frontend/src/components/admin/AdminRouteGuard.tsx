@@ -5,6 +5,9 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { legalApi } from '../../services/api';
 
+const ADMIN_VERIFIED_TOKEN_KEY = 'legal_ai_admin_verified_token';
+const TOKEN_KEY = 'legal_ai_access_token';
+
 export function AdminRouteGuard({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const isDashboardRoot = pathname === '/admin';
@@ -18,12 +21,31 @@ export function AdminRouteGuard({ children }: { children: React.ReactNode }) {
       setStatus('authorized');
       return;
     }
+
+    const token = typeof window !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
+    if (!token) {
+      setErrorMsg('Vui lòng đăng nhập tài khoản Quản trị viên (ADMIN).');
+      setStatus('denied');
+      return;
+    }
+
+    // If this exact JWT was already verified as ADMIN in this session, keep authorized across tab switches
+    if (typeof window !== 'undefined' && sessionStorage.getItem(ADMIN_VERIFIED_TOKEN_KEY) === token) {
+      setStatus('authorized');
+      return;
+    }
+
     let active = true;
     setStatus('checking');
     legalApi
       .getAdminDashboard()
       .then(() => {
-        if (active) setStatus('authorized');
+        if (active) {
+          if (typeof window !== 'undefined') {
+            sessionStorage.setItem(ADMIN_VERIFIED_TOKEN_KEY, token);
+          }
+          setStatus('authorized');
+        }
       })
       .catch((err: any) => {
         if (active) {
