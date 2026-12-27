@@ -305,3 +305,20 @@ def test_qa07_domain_detection_mandatory_eval_cases_and_multi_domain():
     assert _detect_legal_domain("Trong trường hợp người lao động bị nợ lương thì xử phạt công ty thế nào?") == "lao_dong"
     # Câu đa lĩnh vực (giao thông + lao động) -> trả None để truy xuất đa lĩnh vực
     assert _detect_legal_domain("Tài xế lái xe gây tai nạn giao thông khi đang đi làm có được hưởng tai nạn lao động không?") is None
+
+
+def test_qa08_integration_status_ttl_cache_and_invalidation():
+    import time
+    from backend.services.team_bridge import get_integration_status, invalidate_retrieval_cache
+
+    invalidate_retrieval_cache("v-qa08")
+    t0 = time.perf_counter()
+    s1 = get_integration_status(force_refresh=True)
+    cold_ms = (time.perf_counter() - t0) * 1000.0
+
+    t1 = time.perf_counter()
+    s2 = get_integration_status()
+    warm_ms = (time.perf_counter() - t1) * 1000.0
+
+    assert s1["retrieval_mode"] == s2["retrieval_mode"]
+    assert warm_ms < 20.0, f"Expected cached warm status <20ms, got {warm_ms:.2f}ms (cold={cold_ms:.2f}ms)"

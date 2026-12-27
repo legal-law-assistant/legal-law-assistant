@@ -496,11 +496,38 @@ def is_item_effective_on(item: dict[str, Any], as_of: date) -> bool:
 
 
 def invalidate_retrieval_cache(new_corpus_version: str | None = None) -> None:
-    """Xóa cache truy xuất khi cập nhật phiên bản dữ liệu pháp luật."""
+    """Xóa cache truy xuất và cache trạng thái khi cập nhật phiên bản dữ liệu pháp luật."""
     global _CORPUS_VERSION
     if new_corpus_version:
         _CORPUS_VERSION = new_corpus_version
     _FTS_CACHE.clear()
+    _CACHE.pop("integration_status_ttl", None)
+
+
+def _normalize_pg_dsn(raw_url: str) -> str:
+    dsn = (raw_url or "").strip()
+    if dsn.startswith("postgresql+psycopg://"):
+        return dsn.replace("postgresql+psycopg://", "postgresql://", 1)
+    if dsn.startswith("postgresql+psycopg2://"):
+        return dsn.replace("postgresql+psycopg2://", "postgresql://", 1)
+    if dsn.startswith("postgres://"):
+        return dsn.replace("postgres://", "postgresql://", 1)
+    return dsn
+
+
+def _open_supabase_connection(raw_url: str, timeout: int = 10):
+    """Mở kết nối PostgreSQL hỗ trợ cả psycopg2 và psycopg v3 (không log URL/secret)."""
+    dsn = _normalize_pg_dsn(raw_url)
+    try:
+        import psycopg2  # type: ignore
+        from psycopg2.extras import RealDictCursor  # type: ignore
+
+        return psycopg2.connect(dsn, connect_timeout=timeout), RealDictCursor
+    except ImportError:
+        import psycopg  # type: ignore
+        from psycopg.rows import dict_row  # type: ignore
+
+        return psycopg.connect(dsn, connect_timeout=timeout, row_factory=dict_row), None
 
 
 def _matches_exact_article_label(candidate: str | None, query_article: str | None) -> bool:
@@ -1713,21 +1740,27 @@ def _probe_supabase_status() -> dict[str, Any]:
             "supabase_error": "SUPABASE_DB_URL is not configured",
         }
     try:
-        import psycopg2
-
-        conn = psycopg2.connect(supa_url, connect_timeout=10)
+        conn, _ = _open_supabase_connection(supa_url, timeout=10)
         try:
             with conn.cursor() as cur:
                 cur.execute(
-                    "SELECT COUNT(*)::int, COUNT(DISTINCT file_goc)::int "
+                    "SELECT COUNT(*)::int AS cnt, COUNT(DISTINCT file_goc)::int AS docs "
                     "FROM public.phap_luat_chunks WHERE file_goc <> '';"
                 )
-                row = cur.fetchone() or (0, 0)
+                row = cur.fetchone()
+            if isinstance(row, dict):
+                cnt_val = int(row.get("cnt") or 0)
+                docs_val = int(row.get("docs") or 0)
+            elif row:
+                cnt_val = int(row[0] or 0)
+                docs_val = int(row[1] or 0)
+            else:
+                cnt_val, docs_val = 0, 0
             return {
                 "supabase_configured": True,
                 "supabase_connected": True,
-                "supabase_chunks": int(row[0] or 0),
-                "supabase_documents": int(row[1] or 0),
+                "supabase_chunks": cnt_val,
+                "supabase_documents": docs_val,
                 "supabase_error": None,
             }
         finally:
@@ -1742,8 +1775,19 @@ def _probe_supabase_status() -> dict[str, Any]:
         }
 
 
-def get_integration_status() -> dict[str, Any]:
-    """Báo cáo trạng thái kết nối thực tế giữa Backend (Hân) với RAG (Hiền), Agent (Ánh), Supabase, Qdrant và LLM."""
+_INTEGRATION_STATUS_TTL_SEC = 30.0
+
+
+def get_integration_status(force_refresh: bool = False) -> dict[str, Any]:
+    """Báo cáo trạng thái kết nối thực tế giữa Backend (Hân) với RAG (Hiền), Agent (Ánh), Supabase, Qdrant và LLM (có TTL cache 30s)."""
+    import time as _time
+
+    if not force_refresh:
+        cached = _CACHE.get("integration_status_ttl")
+        if cached is not None:
+            ts, payload = cached
+            if (_time.monotonic() - ts) <= _INTEGRATION_STATUS_TTL_SEC:
+                return dict(payload)
     rag_module = False
     agent_module = False
     llm_provider = "unavailable"
@@ -1777,7 +1821,7 @@ def get_integration_status() -> dict[str, Any]:
     else:
         retrieval_mode = "real_corpus_lexical"
     summary = get_team_data_summary()
-    return {
+    result = {
         "rag_module_connected": rag_module or summary["rag_branch"]["documents_count"] > 0,
         "agent_langgraph_connected": agent_module,
         "supabase_configured": supabase_info["supabase_configured"],
@@ -1804,3 +1848,5 @@ def get_integration_status() -> dict[str, Any]:
         "real_agent_seed_chunks": summary["agent_branch"]["seed_article_chunks"],
         "real_agent_eval_questions": summary["agent_branch"]["eval_questions_count"],
     }
+    _CACHE["integration_status_ttl"] = (_time.monotonic(), result)
+    return dict(result)
