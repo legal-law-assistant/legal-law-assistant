@@ -525,6 +525,7 @@ def invalidate_retrieval_cache(new_corpus_version: str | None = None) -> None:
         _CORPUS_VERSION = new_corpus_version
     _FTS_CACHE.clear()
     _CACHE.pop("integration_status_ttl", None)
+    _CACHE.pop("integration_status_light_ttl", None)
 
 
 def _normalize_pg_dsn(raw_url: str) -> str:
@@ -1525,7 +1526,47 @@ def get_qdrant_domain_stats() -> dict[str, Any]:
                 _CACHE["qdrant_domain_stats"] = pg_stats
                 return pg_stats
         except Exception as exc:
-            logger.warning("Không thể thống kê Supabase pgvector: %s", exc)
+            logger.warning("rag.pgvector_retriever.get_pgvector_stats fallback (%s) -> truy vấn trực tiếp qua _open_supabase_connection.", type(exc).__name__)
+            try:
+                conn, cf = _open_supabase_connection(supa_url, timeout=10)
+                try:
+                    cur = conn.cursor(cursor_factory=cf) if cf else conn.cursor()
+                    with cur:
+                        cur.execute(
+                            """
+                            SELECT linh_vuc, COUNT(DISTINCT file_goc)::int AS docs, COUNT(*)::int AS chunks
+                            FROM public.phap_luat_chunks
+                            WHERE file_goc <> ''
+                            GROUP BY linh_vuc
+                            ORDER BY linh_vuc;
+                            """
+                        )
+                        by_dom: dict[str, dict[str, int]] = {}
+                        tot_docs = 0
+                        tot_chunks = 0
+                        for row in cur.fetchall():
+                            rd = dict(row)
+                            lv = str(rd.get("linh_vuc") or "khac")
+                            d_cnt = int(rd.get("docs") or 0)
+                            c_cnt = int(rd.get("chunks") or 0)
+                            by_dom[lv] = {"documents_count": d_cnt, "chunks_count": c_cnt}
+                            tot_docs += d_cnt
+                            tot_chunks += c_cnt
+                        if tot_chunks > 0:
+                            pg_stats = {
+                                "connected": True,
+                                "collection": "phap_luat_chunks",
+                                "total_chunks": tot_chunks,
+                                "total_documents": tot_docs,
+                                "vector_dim": 1024,
+                                "by_domain": by_dom,
+                            }
+                            _CACHE["qdrant_domain_stats"] = pg_stats
+                            return pg_stats
+                finally:
+                    conn.close()
+            except Exception as exc2:
+                logger.warning("Không thể thống kê Supabase pgvector: %s", type(exc2).__name__)
 
     info = _probe_qdrant_status()
     result: dict[str, Any] = {
@@ -1878,12 +1919,13 @@ def _probe_supabase_status() -> dict[str, Any]:
 _INTEGRATION_STATUS_TTL_SEC = 30.0
 
 
-def get_integration_status(force_refresh: bool = False) -> dict[str, Any]:
+def get_integration_status(force_refresh: bool = False, *, lightweight: bool = False) -> dict[str, Any]:
     """Báo cáo trạng thái kết nối thực tế giữa Backend (Hân) với RAG (Hiền), Agent (Ánh), Supabase, Qdrant và LLM (có TTL cache 30s)."""
     import time as _time
 
+    cache_key = "integration_status_light_ttl" if lightweight else "integration_status_ttl"
     if not force_refresh:
-        cached = _CACHE.get("integration_status_ttl")
+        cached = _CACHE.get(cache_key) or _CACHE.get("integration_status_ttl")
         if cached is not None:
             ts, payload = cached
             if (_time.monotonic() - ts) <= _INTEGRATION_STATUS_TTL_SEC:
@@ -1911,6 +1953,45 @@ def get_integration_status(force_refresh: bool = False) -> dict[str, Any]:
         pass
 
     supabase_info = _probe_supabase_status()
+    if lightweight:
+        # Readiness probe không tải mô hình embedding nặng hay đọc toàn bộ corpus .txt
+        qdrant_info = (
+            {
+                "qdrant_connected": False,
+                "qdrant_mode": "supabase_cloud",
+                "qdrant_collection": "phap_luat_chunks",
+                "qdrant_points": supabase_info["supabase_chunks"],
+                "qdrant_dim": 0,
+                "qdrant_url": None,
+                "qdrant_error": None,
+                "embedding_model": "",
+            }
+            if supabase_info["supabase_connected"]
+            else _probe_qdrant_status()
+        )
+        result = {
+            "rag_module_connected": rag_module or supabase_info["supabase_connected"] or qdrant_info["qdrant_connected"],
+            "agent_langgraph_connected": agent_module,
+            "supabase_configured": supabase_info["supabase_configured"],
+            "supabase_connected": supabase_info["supabase_connected"],
+            "supabase_chunks": supabase_info["supabase_chunks"],
+            "supabase_documents": supabase_info["supabase_documents"],
+            "supabase_error": supabase_info["supabase_error"],
+            "qdrant_connected": qdrant_info["qdrant_connected"],
+            "qdrant_mode": qdrant_info["qdrant_mode"],
+            "qdrant_collection": qdrant_info["qdrant_collection"],
+            "qdrant_points": qdrant_info["qdrant_points"],
+            "qdrant_dim": qdrant_info["qdrant_dim"],
+            "qdrant_url": qdrant_info["qdrant_url"],
+            "qdrant_error": qdrant_info["qdrant_error"],
+            "llm_provider": llm_provider,
+            "llm_configured": llm_configured,
+            "llm_runtime_status": _LLM_RUNTIME_STATE["status"],
+            "llm_last_error": _LLM_RUNTIME_STATE["last_error"],
+            "retrieval_mode": "supabase_fts" if supabase_info["supabase_connected"] else "real_corpus_lexical",
+        }
+        _CACHE[cache_key] = (_time.monotonic(), result)
+        return dict(result)
     qdrant_info = _probe_qdrant_status()
     emb_ok, emb_err = _probe_embedding_backend()
     semantic_live = bool(qdrant_info["qdrant_connected"] and qdrant_info["qdrant_mode"] == "server" and emb_ok)

@@ -149,8 +149,13 @@ def readiness_check(db: Session = Depends(get_db)) -> JSONResponse:
     llm_runtime_status = "unverified"
     try:
         from backend.services.team_bridge import get_integration_status as _get_int_status
+        import inspect as _inspect
 
-        info = _get_int_status()
+        info = (
+            _get_int_status(lightweight=True)
+            if "lightweight" in _inspect.signature(_get_int_status).parameters
+            else _get_int_status()
+        )
         supa_ok = bool(info.get("supabase_connected"))
         qdrant_ok = bool(info.get("qdrant_connected"))
         rag_ok = bool(info.get("rag_module_connected") or supa_ok or qdrant_ok)
