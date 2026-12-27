@@ -3,9 +3,11 @@ from __future__ import annotations
 import os
 from functools import lru_cache
 from pathlib import Path
+from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+load_dotenv(PROJECT_ROOT / ".env", override=False)
 
 
 class Settings(BaseSettings):
@@ -19,15 +21,23 @@ class Settings(BaseSettings):
     app_full_name: str = "Trợ lý tra cứu pháp luật sử dụng RAG, Agent và cơ chế tự kiểm tra trích dẫn"
     app_env: str = os.getenv("APP_ENV", "development")  # development | production
     software_version: str = os.getenv("SOFTWARE_VERSION", "1.0.0")
-    app_mode: str = os.getenv("APP_MODE", "demo")  # demo | live
+    app_mode: str = (
+        os.getenv("APP_MODE")
+        or (
+            "live"
+            if (os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY"))
+            and bool((os.getenv("QDRANT_URL") or "").strip())
+            else "demo"
+        )
+    )  # demo | live
     app_host: str = "0.0.0.0"
     app_port: int = 8000
 
     # Authentication & RBAC (bắt buộc cấu hình qua env trong production)
-    jwt_secret_key: str = os.getenv("JWT_SECRET_KEY", "")
+    jwt_secret_key: str = os.getenv("JWT_SECRET_KEY") or os.getenv("SECRET_KEY") or ""
     jwt_expire_minutes: int = int(os.getenv("JWT_EXPIRE_MINUTES", "720"))
-    default_admin_email: str = os.getenv("DEFAULT_ADMIN_EMAIL", "admin@legalai.vn")
-    default_admin_password: str = os.getenv("DEFAULT_ADMIN_PASSWORD", "")
+    default_admin_email: str = os.getenv("ADMIN_EMAIL") or os.getenv("DEFAULT_ADMIN_EMAIL") or "admin@legalai.vn"
+    default_admin_password: str = os.getenv("ADMIN_PASSWORD") or os.getenv("DEFAULT_ADMIN_PASSWORD") or ""
     default_user_email: str = os.getenv("DEFAULT_USER_EMAIL", "user@legalai.vn")
     default_user_password: str = os.getenv("DEFAULT_USER_PASSWORD", "")
 
@@ -41,13 +51,14 @@ class Settings(BaseSettings):
         )
     )
 
-    # Vector DB (Qdrant): auto | remote | local
+    # Vector DB (Qdrant): auto | remote | local (on Vercel use /tmp/qdrant_storage)
     qdrant_mode: str = os.getenv("QDRANT_MODE", "auto")
     qdrant_url: str = os.getenv("QDRANT_URL", "http://localhost:6333")
+    qdrant_api_key: str = os.getenv("QDRANT_API_KEY", "")
     qdrant_collection: str = os.getenv("QDRANT_COLLECTION", "vietnam_legal_docs")
     qdrant_local_path: str = os.getenv(
         "QDRANT_LOCAL_PATH",
-        str(PROJECT_ROOT / "data" / "qdrant_storage"),
+        "/tmp/qdrant_storage" if os.getenv("VERCEL") else str(PROJECT_ROOT / "data" / "qdrant_storage"),
     )
 
     # LLM & Embedding (never hardcode API keys)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
 import re
 import threading
 import uuid
@@ -268,15 +269,18 @@ class QdrantLegalRetriever:
         qdrant_local_path: str | None = None,
     ) -> None:
         self.qdrant_url = (qdrant_url or "http://localhost:6333").rstrip("/")
+        self.qdrant_api_key = (os.getenv("QDRANT_API_KEY") or "").strip() or None
         self.collection_name = collection_name
         self.embedding_model = embedding_model
         self.qdrant_mode = (qdrant_mode or "auto").lower()
-        self.qdrant_local_path = qdrant_local_path or str(Path("data") / "qdrant_storage")
+        default_local = "/tmp/qdrant_storage" if os.getenv("VERCEL") else str(Path("data") / "qdrant_storage")
+        self.qdrant_local_path = qdrant_local_path or default_local
         self._active_backend: str = self.qdrant_mode
 
     def _probe_remote_server(self, timeout: float = 0.8) -> tuple[bool, str]:
         try:
-            resp = httpx.get(f"{self.qdrant_url}/collections", timeout=timeout)
+            headers = {"api-key": self.qdrant_api_key} if self.qdrant_api_key else {}
+            resp = httpx.get(f"{self.qdrant_url}/collections", headers=headers, timeout=timeout)
             if resp.status_code == 200:
                 return True, f"Qdrant Server ({self.qdrant_url})"
             return False, f"Qdrant Server phản hồi HTTP {resp.status_code} tại {self.qdrant_url}"
@@ -289,18 +293,18 @@ class QdrantLegalRetriever:
         except ImportError as exc:
             raise QdrantConnectionError("Chưa cài đặt thư viện qdrant-client.") from exc
 
-        if self.qdrant_mode == "remote":
+        if self.qdrant_mode == "remote" or (self.qdrant_api_key and self.qdrant_url.startswith("https://")):
             ok, msg = self._probe_remote_server(timeout=1.5)
             if not ok:
                 raise QdrantConnectionError(msg)
             self._active_backend = f"remote ({self.qdrant_url})"
-            return QdrantClient(url=self.qdrant_url, timeout=5.0)
+            return QdrantClient(url=self.qdrant_url, api_key=self.qdrant_api_key, timeout=5.0)
 
         if self.qdrant_mode == "auto":
             ok, _ = self._probe_remote_server(timeout=0.6)
             if ok:
                 self._active_backend = f"remote ({self.qdrant_url})"
-                return QdrantClient(url=self.qdrant_url, timeout=5.0)
+                return QdrantClient(url=self.qdrant_url, api_key=self.qdrant_api_key, timeout=5.0)
 
         storage_path = Path(self.qdrant_local_path).resolve()
         storage_path.mkdir(parents=True, exist_ok=True)

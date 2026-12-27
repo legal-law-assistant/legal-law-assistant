@@ -461,40 +461,45 @@ def _ensure_additive_columns(target_engine) -> None:
 
 
 def seed_default_users(db: Session) -> None:
-    """Khởi tạo tài khoản quản trị viên và người dùng mẫu nếu bảng users đang trống."""
+    """Khởi tạo tài khoản quản trị viên từ ADMIN_EMAIL/ADMIN_PASSWORD nếu chưa có (chạy nhiều lần không tạo trùng)."""
     from backend.app.core.security import hash_password
 
     settings = get_settings()
-    if db.query(UserORM).count() > 0:
-        return
-
     now = datetime.now(timezone.utc)
-    admin_id = f"USR-ADMIN-{uuid.uuid5(uuid.NAMESPACE_DNS, settings.default_admin_email.lower()).hex[:6].upper()}"
-    user_id = f"USR-DEMO-{uuid.uuid5(uuid.NAMESPACE_DNS, settings.default_user_email.lower()).hex[:6].upper()}"
-    db.add(
-        UserORM(
-            id=admin_id,
-            username="admin",
-            email=settings.default_admin_email.lower(),
-            full_name="Quản trị viên hệ thống Legal AI",
-            password_hash=hash_password(settings.default_admin_password),
-            role="admin",
-            is_active=True,
-            created_at=now,
+    admin_email = settings.default_admin_email.lower()
+    user_email = settings.default_user_email.lower()
+
+    existing_admin = db.execute(select(UserORM).where(UserORM.email == admin_email)).scalar_one_or_none()
+    if existing_admin is None:
+        admin_id = f"USR-ADMIN-{uuid.uuid5(uuid.NAMESPACE_DNS, admin_email).hex[:6].upper()}"
+        db.add(
+            UserORM(
+                id=admin_id,
+                username="admin" if db.execute(select(UserORM).where(UserORM.username == "admin")).scalar_one_or_none() is None else admin_email.split("@")[0],
+                email=admin_email,
+                full_name="Quản trị viên hệ thống Legal AI",
+                password_hash=hash_password(settings.default_admin_password),
+                role="admin",
+                is_active=True,
+                created_at=now,
+            )
         )
-    )
-    db.add(
-        UserORM(
-            id=user_id,
-            username="sinhvien",
-            email=settings.default_user_email.lower(),
-            full_name="Người dùng tra cứu (Sinh viên)",
-            password_hash=hash_password(settings.default_user_password),
-            role="user",
-            is_active=True,
-            created_at=now,
+
+    existing_user = db.execute(select(UserORM).where(UserORM.email == user_email)).scalar_one_or_none()
+    if existing_user is None and db.query(UserORM).count() == 0:
+        user_id = f"USR-DEMO-{uuid.uuid5(uuid.NAMESPACE_DNS, user_email).hex[:6].upper()}"
+        db.add(
+            UserORM(
+                id=user_id,
+                username="sinhvien",
+                email=user_email,
+                full_name="Người dùng tra cứu (Sinh viên)",
+                password_hash=hash_password(settings.default_user_password),
+                role="user",
+                is_active=True,
+                created_at=now,
+            )
         )
-    )
     db.commit()
 
 

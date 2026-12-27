@@ -68,12 +68,12 @@ export function AdminRouteGuard({ children }: { children: React.ReactNode }) {
 
   if (status === 'denied') {
     return (
-      <div className="max-w-md mx-auto mt-10 p-6 rounded-2xl border border-rose-500/40 bg-rose-950/30 text-center space-y-3">
-        <div className="text-sm font-bold text-rose-200">Không có quyền truy cập trang Quản trị</div>
-        <p className="text-xs text-slate-300">{errorMsg}</p>
+      <div className="max-w-md mx-auto mt-10 p-6 rounded-2xl border border-red-200 bg-red-50 text-center space-y-3 shadow-sm">
+        <div className="text-sm font-bold text-red-800">Không có quyền truy cập trang Quản trị</div>
+        <p className="text-xs font-medium text-red-700">{errorMsg}</p>
         <Link
           href="/admin"
-          className="inline-flex items-center justify-center px-4 py-2 rounded-xl text-xs font-semibold bg-violet-600 text-white hover:bg-violet-500 transition"
+          className="inline-flex items-center justify-center px-4 py-2 rounded-xl text-xs font-semibold bg-red-700 text-white hover:bg-red-800 transition"
         >
           Đăng nhập Admin Portal
         </Link>
