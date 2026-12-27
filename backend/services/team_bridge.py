@@ -539,10 +539,14 @@ def _normalize_pg_dsn(raw_url: str) -> str:
     return dsn
 
 
+import queue
 import threading
+from contextlib import contextmanager
 
-_SUPA_CONN_LOCK = threading.Lock()
-_SUPA_REUSABLE_CONN: dict[str, Any] = {"dsn": "", "conn": None, "cur_factory": None}
+_SUPA_POOL_LOCK = threading.Lock()
+_SUPA_POOL_MAX = 5
+_SUPA_POOL_DSN: str = ""
+_SUPA_POOL: "queue.LifoQueue[tuple[Any, Any]]" = queue.LifoQueue(maxsize=_SUPA_POOL_MAX)
 
 
 def _open_supabase_connection(raw_url: str, timeout: int = 10):
@@ -552,37 +556,92 @@ def _open_supabase_connection(raw_url: str, timeout: int = 10):
         import psycopg2  # type: ignore
         from psycopg2.extras import RealDictCursor  # type: ignore
 
-        return psycopg2.connect(dsn, connect_timeout=timeout), RealDictCursor
+        conn = psycopg2.connect(dsn, connect_timeout=timeout)
+        conn.autocommit = True
+        return conn, RealDictCursor
     except ImportError:
         import psycopg  # type: ignore
         from psycopg.rows import dict_row  # type: ignore
 
-        return psycopg.connect(dsn, connect_timeout=timeout, row_factory=dict_row), None
-
-
-def _acquire_supabase_connection(raw_url: str, timeout: int = 10):
-    """Tái sử dụng kết nối PostgreSQL an toàn cho worker (tránh lặp ~2s TCP+TLS handshake mỗi truy vấn)."""
-    dsn = _normalize_pg_dsn(raw_url)
-    with _SUPA_CONN_LOCK:
-        conn = _SUPA_REUSABLE_CONN.get("conn")
-        if conn is not None and _SUPA_REUSABLE_CONN.get("dsn") == dsn:
-            closed = getattr(conn, "closed", 1)
-            if not closed:
-                return conn, _SUPA_REUSABLE_CONN.get("cur_factory")
-        conn, cf = _open_supabase_connection(raw_url, timeout=timeout)
-        _SUPA_REUSABLE_CONN.update({"dsn": dsn, "conn": conn, "cur_factory": cf})
-        return conn, cf
+        conn = psycopg.connect(dsn, connect_timeout=timeout, row_factory=dict_row, autocommit=True)
+        return conn, None
 
 
 def _reset_supabase_connection() -> None:
-    with _SUPA_CONN_LOCK:
-        conn = _SUPA_REUSABLE_CONN.get("conn")
-        _SUPA_REUSABLE_CONN.update({"dsn": "", "conn": None, "cur_factory": None})
-        if conn is not None:
+    """Đóng toàn bộ kết nối đang rảnh trong pool (tránh rò rỉ kết nối khi đổi DSN hoặc reset)."""
+    global _SUPA_POOL_DSN
+    with _SUPA_POOL_LOCK:
+        _SUPA_POOL_DSN = ""
+        while True:
             try:
-                conn.close()
-            except Exception:
-                pass
+                conn, _ = _SUPA_POOL.get_nowait()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            except queue.Empty:
+                break
+
+
+@contextmanager
+def _checkout_supabase_connection(raw_url: str, timeout: int = 10):
+    """
+    Cấp phát kết nối PostgreSQL độc quyền cho từng request đồng thời (thread-safe bounded pool, tối đa 5 kết nối):
+    - Mỗi request sở hữu riêng 1 kết nối (`autocommit=True`), không dùng chung transaction hay cursor.
+    - Nếu phát sinh lỗi: đóng ngay kết nối lỗi, không trả lại pool.
+    - Nếu hoàn tất bình thường: trả về pool (nếu pool đầy thì đóng sạch để tránh connection leak).
+    """
+    global _SUPA_POOL_DSN
+    dsn = _normalize_pg_dsn(raw_url)
+    conn = None
+    cf = None
+    with _SUPA_POOL_LOCK:
+        if _SUPA_POOL_DSN != dsn:
+            while True:
+                try:
+                    old_conn, _ = _SUPA_POOL.get_nowait()
+                    try:
+                        old_conn.close()
+                    except Exception:
+                        pass
+                except queue.Empty:
+                    break
+            _SUPA_POOL_DSN = dsn
+        while True:
+            try:
+                cand, cand_cf = _SUPA_POOL.get_nowait()
+                if not getattr(cand, "closed", 1):
+                    conn, cf = cand, cand_cf
+                    break
+            except queue.Empty:
+                break
+    if conn is None:
+        conn, cf = _open_supabase_connection(raw_url, timeout=timeout)
+
+    broken = False
+    try:
+        yield conn, cf
+    except Exception:
+        broken = True
+        try:
+            if not getattr(conn, "autocommit", True):
+                conn.rollback()
+        except Exception:
+            pass
+        try:
+            conn.close()
+        except Exception:
+            pass
+        raise
+    finally:
+        if not broken and conn is not None and not getattr(conn, "closed", 1):
+            try:
+                _SUPA_POOL.put_nowait((conn, cf))
+            except queue.Full:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
 
 def _matches_exact_article_label(candidate: str | None, query_article: str | None) -> bool:
@@ -895,124 +954,123 @@ def _search_supabase_fts(
     rows: list[dict[str, Any]] = []
     last_exc: Exception | None = None
     for attempt in range(2):
-        conn = None
         try:
-            conn, cur_factory = _acquire_supabase_connection(supa_url, timeout=10)
-            cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
-            with cur:
-                # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
-                fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
-                if eff_domain:
-                    cur.execute(
-                        """
-                        SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                               loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                               chuong, phan, ten_phan, trich_dan, noi_dung, payload,
-                               ts_rank(
-                                 to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
-                                 to_tsquery('simple', %s)
-                               ) AS score
-                        FROM public.phap_luat_chunks
-                        WHERE linh_vuc = %s
-                          AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
-                              @@ to_tsquery('simple', %s)
-                        ORDER BY score DESC
-                        LIMIT %s;
-                        """,
-                        (fts_query, eff_domain, fts_query, candidate_limit),
-                    )
-                else:
-                    cur.execute(
-                        """
-                        SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                               loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                               chuong, phan, ten_phan, trich_dan, noi_dung, payload,
-                               ts_rank(
-                                 to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
-                                 to_tsquery('simple', %s)
-                               ) AS score
-                        FROM public.phap_luat_chunks
-                        WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
-                              @@ to_tsquery('simple', %s)
-                        ORDER BY score DESC
-                        LIMIT %s;
-                        """,
-                        (fts_query, fts_query, candidate_limit),
-                    )
-                rows = [dict(r) for r in cur.fetchall()]
-
-                # 1b) Truy vấn cụm từ mở rộng (UNION + dedup theo chunk_id trước rerank)
-                phrase_hints: list[str] = []
-                if "giáo viên" in q_low or "chế độ" in q_low or "nhà giáo" in q_low:
-                    phrase_hints.extend(["%phụ cấp ưu đãi nghề%", "%chính sách đặc thù%đãi ngộ%"])
-                if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-                    phrase_hints.extend(["%hành vi xâm phạm tính mạng%", "%thiệt hại thực tế phải được bồi thường%"])
-                if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-                    phrase_hints.extend(["%tuổi nghỉ hưu%lộ trình%", "%tuổi nghỉ hưu thấp nhất%"])
-                if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-                    phrase_hints.extend(["%không chấp hành hiệu lệnh của đèn tín hiệu giao thông%"])
-                if phrase_hints:
-                    seen_ids = {str(r.get("chunk_id") or "") for r in rows}
-                    for pat in phrase_hints:
-                        if eff_domain:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE linh_vuc = %s AND noi_dung ILIKE %s
-                                LIMIT 15;
-                                """,
-                                (eff_domain, pat),
-                            )
-                        else:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE noi_dung ILIKE %s
-                                LIMIT 15;
-                                """,
-                                (pat,),
-                            )
-                        for extra in cur.fetchall():
-                            ed = dict(extra)
-                            eid = str(ed.get("chunk_id") or "")
-                            if eid and eid not in seen_ids:
-                                seen_ids.add(eid)
-                                rows.append(ed)
-
-                # 2) Fallback ILIKE nếu FTS trả 0 kết quả
-                if not rows and tokens:
-                    like_pat = f"%{tokens[0]}%"
+            with _checkout_supabase_connection(supa_url, timeout=10) as (conn, cur_factory):
+                cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+                with cur:
+                    # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
+                    fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
                     if eff_domain:
                         cur.execute(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                    loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
+                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload,
+                                   ts_rank(
+                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
+                                     to_tsquery('simple', %s)
+                                   ) AS score
                             FROM public.phap_luat_chunks
-                            WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s)
+                            WHERE linh_vuc = %s
+                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
+                                  @@ to_tsquery('simple', %s)
+                            ORDER BY score DESC
                             LIMIT %s;
                             """,
-                            (eff_domain, like_pat, like_pat, int(top_k)),
+                            (fts_query, eff_domain, fts_query, candidate_limit),
                         )
                     else:
                         cur.execute(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
                                    loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
+                                   chuong, phan, ten_phan, trich_dan, noi_dung, payload,
+                                   ts_rank(
+                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,'')),
+                                     to_tsquery('simple', %s)
+                                   ) AS score
                             FROM public.phap_luat_chunks
-                            WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s
+                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(noi_dung,''))
+                                  @@ to_tsquery('simple', %s)
+                            ORDER BY score DESC
                             LIMIT %s;
                             """,
-                            (like_pat, like_pat, int(top_k)),
+                            (fts_query, fts_query, candidate_limit),
                         )
                     rows = [dict(r) for r in cur.fetchall()]
+
+                    # 1b) Truy vấn cụm từ mở rộng (UNION + dedup theo chunk_id trước rerank)
+                    phrase_hints: list[str] = []
+                    if "giáo viên" in q_low or "chế độ" in q_low or "nhà giáo" in q_low:
+                        phrase_hints.extend(["%phụ cấp ưu đãi nghề%", "%chính sách đặc thù%đãi ngộ%"])
+                    if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
+                        phrase_hints.extend(["%hành vi xâm phạm tính mạng%", "%thiệt hại thực tế phải được bồi thường%"])
+                    if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
+                        phrase_hints.extend(["%tuổi nghỉ hưu%lộ trình%", "%tuổi nghỉ hưu thấp nhất%"])
+                    if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
+                        phrase_hints.extend(["%không chấp hành hiệu lệnh của đèn tín hiệu giao thông%"])
+                    if phrase_hints:
+                        seen_ids = {str(r.get("chunk_id") or "") for r in rows}
+                        for pat in phrase_hints:
+                            if eff_domain:
+                                cur.execute(
+                                    """
+                                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                           chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
+                                    FROM public.phap_luat_chunks
+                                    WHERE linh_vuc = %s AND noi_dung ILIKE %s
+                                    LIMIT 15;
+                                    """,
+                                    (eff_domain, pat),
+                                )
+                            else:
+                                cur.execute(
+                                    """
+                                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                           chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.08 AS score
+                                    FROM public.phap_luat_chunks
+                                    WHERE noi_dung ILIKE %s
+                                    LIMIT 15;
+                                    """,
+                                    (pat,),
+                                )
+                            for extra in cur.fetchall():
+                                ed = dict(extra)
+                                eid = str(ed.get("chunk_id") or "")
+                                if eid and eid not in seen_ids:
+                                    seen_ids.add(eid)
+                                    rows.append(ed)
+
+                    # 2) Fallback ILIKE nếu FTS trả 0 kết quả
+                    if not rows and tokens:
+                        like_pat = f"%{tokens[0]}%"
+                        if eff_domain:
+                            cur.execute(
+                                """
+                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
+                                FROM public.phap_luat_chunks
+                                WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s)
+                                LIMIT %s;
+                                """,
+                                (eff_domain, like_pat, like_pat, int(top_k)),
+                            )
+                        else:
+                            cur.execute(
+                                """
+                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                       chuong, phan, ten_phan, trich_dan, noi_dung, payload, 0.25 AS score
+                                FROM public.phap_luat_chunks
+                                WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s
+                                LIMIT %s;
+                                """,
+                                (like_pat, like_pat, int(top_k)),
+                            )
+                        rows = [dict(r) for r in cur.fetchall()]
             last_exc = None
             break
         except Exception as exc:
@@ -1410,8 +1468,16 @@ def run_team_ask(
         except Exception as exc:
             if agent_override is None and has_llm_key:
                 record_llm_runtime_state(False, type(exc).__name__)
+            err_name = type(exc).__name__
+            if any(tok in err_name.lower() for tok in ("timeout", "gemini", "apierror", "connection")):
+                limitations.append(
+                    f"Lỗi hệ thống/timeout khi gọi dịch vụ AI ({err_name}) — kết quả chưa thể xác minh, không phải kết luận pháp lý."
+                )
+            else:
+                limitations.append(
+                    f"LangGraph Agent không khả dụng cục bộ ({err_name}); đang đối chiếu trực tiếp nguồn văn bản thật."
+                )
             logger.warning("Không thể chạy LangGraph Agent (%s) -> chuyển sang bộ điều phối dữ liệu thật nội bộ.", exc)
-            limitations.append(f"LangGraph Agent không khả dụng cục bộ ({type(exc).__name__}); đang đối chiếu trực tiếp nguồn văn bản thật.")
 
         hits = retrieve_unified_real_evidence(question, top_k=4, as_of_date=normalized_as_of)
         if not hits:

@@ -335,7 +335,11 @@ def persist_ask_v1_turn(
                 created_at=now,
             )
         )
-    db.commit()
+    from sqlalchemy.exc import IntegrityError
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
     return ask_response
 
 

@@ -711,3 +711,72 @@ def test_as01_no_redundant_local_embedding_probe_when_supabase_as_of_filters_to_
     )
     assert hits == []
     assert probe_called["count"] == 0
+
+
+def test_02_concurrent_supabase_pool_isolation_and_timeout_distinction(monkeypatch):
+    """[02] 5 luồng đồng thời dùng kết nối độc quyền (không chung cursor/transaction), đóng sạch khi lỗi, phân biệt timeout với thiếu căn cứ."""
+    import concurrent.futures
+    import time
+    import backend.services.team_bridge as tb
+
+    tb._reset_supabase_connection()
+    created = []
+    active_ids = set()
+    active_lock = tb.threading.Lock()
+    overlap_detected = False
+
+    class _FakeConn:
+        def __init__(self, idx):
+            self.idx = idx
+            self.closed = 0
+            self.autocommit = True
+
+        def close(self):
+            self.closed = 1
+
+    def _fake_open(raw_url, timeout=10):
+        c = _FakeConn(len(created) + 1)
+        created.append(c)
+        return c, None
+
+    monkeypatch.setattr(tb, "_open_supabase_connection", _fake_open)
+
+    def _worker(i):
+        nonlocal overlap_detected
+        with tb._checkout_supabase_connection("postgresql://u:p@h:5432/db") as (conn, _):
+            with active_lock:
+                if conn.idx in active_ids:
+                    overlap_detected = True
+                active_ids.add(conn.idx)
+            time.sleep(0.05)
+            with active_lock:
+                active_ids.discard(conn.idx)
+        return i
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        results = list(ex.map(_worker, range(5)))
+
+    assert results == [0, 1, 2, 3, 4]
+    assert overlap_detected is False
+    assert len(created) <= 5
+    # Kiểm tra lỗi -> kết nối bị đóng ngay, không trả lại pool
+    try:
+        with tb._checkout_supabase_connection("postgresql://u:p@h:5432/db") as (conn, _):
+            broken_conn = conn
+            raise RuntimeError("simulated drop")
+    except RuntimeError:
+        pass
+    assert broken_conn.closed == 1
+    tb._reset_supabase_connection()
+
+    # Phân biệt lỗi hệ thống/timeout Gemini với thiếu căn cứ pháp luật
+    class _TimeoutAgent:
+        def ask_backend(self, question, conversation_id=None, request_id=None, *, as_of_date=None, history=None):
+            raise TimeoutError("Gemini ReadTimeout")
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-only-dummy")
+    res = tb.run_team_ask(
+        "Đi xe máy vượt đèn đỏ bị phạt bao nhiêu?",
+        agent_override=_TimeoutAgent(),
+    )
+    assert any("timeout" in lim.lower() and "không phải kết luận pháp lý" in lim.lower() for lim in res.get("limitations") or [])
