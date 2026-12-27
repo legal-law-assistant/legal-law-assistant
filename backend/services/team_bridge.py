@@ -1201,6 +1201,7 @@ def retrieve_unified_real_evidence(
     if not effective_domain and not explicit_multi_domain:
         effective_domain = _detect_legal_domain(query)
 
+    supa_succeeded = False
     if (os.getenv("SUPABASE_DB_URL") or "").strip():
         try:
             supa_hits = _search_supabase_fts(
@@ -1209,27 +1210,33 @@ def retrieve_unified_real_evidence(
                 domain=effective_domain,
                 as_of_date=eff_as_of_str,
             )
+            supa_succeeded = True
             if supa_hits:
                 return supa_hits
+            # Nếu Supabase Cloud đã kết nối thành công nhưng lọc as_of_date còn 0 hit (thiếu metadata/chưa hiệu lực)
+            # -> trả [] ngay theo nguyên tắc fail-closed, KHÔNG khởi tạo embedding local dư thừa (~24s).
+            if parsed_as_of is not None:
+                return []
         except Exception as exc:
             logger.warning("Supabase FTS truy xuất lỗi (%s) -> thử phương án dự phòng.", exc)
 
     root = _find_repo_root()
     cfg_path = root / "data" / "chunks" / "qdrant_cau_hinh.json"
-    emb_ok, _ = _probe_embedding_backend()
-    if emb_ok and cfg_path.exists():
-        try:
-            from rag.truy_xuat import tim_kiem  # type: ignore
+    if cfg_path.exists():
+        emb_ok, _ = _probe_embedding_backend()
+        if emb_ok:
+            try:
+                from rag.truy_xuat import tim_kiem  # type: ignore
 
-            raw_hits = tim_kiem(query, k=top_k * 2 if parsed_as_of else top_k, linh_vuc=effective_domain, cau_hinh=str(cfg_path))
-            if raw_hits:
-                mapped_q = [_map_qdrant_hit(h, i, fallback_domain=effective_domain) for i, h in enumerate(raw_hits)]
-                if parsed_as_of is not None:
-                    mapped_q = [m for m in mapped_q if is_item_effective_on(m, parsed_as_of)]
-                if mapped_q:
-                    return mapped_q[:top_k]
-        except Exception as exc:
-            logger.info("Qdrant semantic retrieval chưa kích hoạt (%s) -> truy xuất trên bộ văn bản thật tích hợp.", exc)
+                raw_hits = tim_kiem(query, k=top_k * 2 if parsed_as_of else top_k, linh_vuc=effective_domain, cau_hinh=str(cfg_path))
+                if raw_hits:
+                    mapped_q = [_map_qdrant_hit(h, i, fallback_domain=effective_domain) for i, h in enumerate(raw_hits)]
+                    if parsed_as_of is not None:
+                        mapped_q = [m for m in mapped_q if is_item_effective_on(m, parsed_as_of)]
+                    if mapped_q:
+                        return mapped_q[:top_k]
+            except Exception as exc:
+                logger.info("Qdrant semantic retrieval chưa kích hoạt (%s) -> truy xuất trên bộ văn bản thật tích hợp.", exc)
 
     q_tokens = _tokenize(query)
     if not q_tokens:

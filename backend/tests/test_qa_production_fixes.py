@@ -686,3 +686,28 @@ def test_multiturn_3turns_isolation_retry_idempotency_and_relogin(tmp_path):
         assert len(msgs_after.json()) == 3
     finally:
         runtime_state.app_mode = prev_mode
+
+
+def test_as01_no_redundant_local_embedding_probe_when_supabase_as_of_filters_to_zero(monkeypatch):
+    """[01] Khi Supabase Cloud đã kết nối nhưng lọc as_of_date còn 0 hit -> trả [] ngay, không gọi _probe_embedding_backend()."""
+    import backend.services.team_bridge as tb
+
+    monkeypatch.setenv("SUPABASE_DB_URL", "postgresql://dummy:dummy@localhost:5432/dummy")
+    monkeypatch.setattr(tb, "_search_supabase_fts", lambda *a, **kw: [])
+
+    probe_called = {"count": 0}
+
+    def _forbidden_probe():
+        probe_called["count"] += 1
+        raise AssertionError("_probe_embedding_backend() không được gọi khi Supabase đã kết nối và as_of_date lọc còn 0 hit")
+
+    monkeypatch.setattr(tb, "_probe_embedding_backend", _forbidden_probe)
+
+    hits = tb.retrieve_unified_real_evidence(
+        "Đi xe máy vượt đèn đỏ bị phạt bao nhiêu?",
+        top_k=5,
+        domain="giao_thong",
+        as_of_date="2024-06-01",
+    )
+    assert hits == []
+    assert probe_called["count"] == 0
