@@ -23,7 +23,7 @@ Người phụ trách: Hiền.
 Chưa làm:
 - Chưa có reranker và chưa có tìm kiếm lai (hybrid).
 - Chưa tự loại các văn bản đã bị sửa đổi hoặc thay thế. Cờ `la_vbhn` và `la_van_ban_sua_doi` có trong payload để phía Agent xử lý.
-- Chưa có ngày có hiệu lực và tình trạng hết hiệu lực; mới có `ngay_ban_hanh`.
+- Đã có `ngay_hieu_luc` cho cả 65 văn bản; `ngay_het_hieu_luc` mới có ở vài điều khoản, để trống không có nghĩa là chắc chắn còn hiệu lực.
 - Chưa chọn được ngưỡng từ chối câu ngoài phạm vi (bộ câu hỏi mới có 3 câu ngoài phạm vi).
 - Giao thông là nhóm yếu nhất (Recall@10 = 80% khi chấm chặt): Điều dài bị chia nhiều chunk nên đôi khi đúng Điều nhưng sai chunk. Ví dụ câu vượt đèn đỏ: hạng 1 là Điều 7 khoản 1 (biển báo), chunk đúng nằm xa hơn.
 
@@ -104,7 +104,18 @@ python rag/nhung_qdrant.py --chunks data/chunks/chunks.jsonl --qdrant-path data/
 
 Nhúng 6.632 chunk bằng bge-m3 nên chạy trên Colab; có thể thử nhanh bằng `--gioi-han 200`, hoặc `--thu-nghiem` để kiểm tra đường ống mà không tải model.
 
-Thêm ngày ban hành (không cần nhúng lại): chạy `python rag/bo_sung_ngay_ban_hanh.py` để xem trước. 61 trên 65 văn bản lấy được ngày từ `header_raw`; 4 văn bản còn lại điền tay qua `data/chunks/ngay_ban_hanh_thu_cong.csv`. Thêm `--cap-nhat-chunks` để ghi vào `chunks.jsonl` (có sao lưu `.bak`) và `--cap-nhat-qdrant` để cập nhật payload Qdrant. Văn bản hợp nhất (VBHN) mang ngày hợp nhất, không phải ngày luật gốc.
+Thêm ngày ban hành (không cần nhúng lại): chạy `python rag/bo_sung_ngay_ban_hanh.py` để xem trước. 61 trên 65 văn bản lấy được ngày từ `header_raw`; 4 văn bản còn lại điền tay qua `data/chunks/ngay_ban_hanh_thu_cong.csv`. Thêm `--cap-nhat-chunks` để ghi vào `chunks.jsonl` (có sao lưu `.bak`) và `--cap-nhat-qdrant` để cập nhật payload Qdrant. Với văn bản hợp nhất (VBHN), `ngay_ban_hanh` đi theo `so_hieu` đang lưu: số hiệu luật gốc thì là ngày luật gốc, số VBHN thì là ngày hợp nhất. Muốn lấy ngày hợp nhất, dùng `ngay_hop_nhat`.
+
+Thêm ngày hiệu lực (chạy sau bước ngày ban hành, không nhúng lại): `python rag/bo_sung_hieu_luc.py` để xem trước, rồi thêm `--cap-nhat-chunks` hoặc `--cap-nhat-qdrant`.
+
+| Trường | Nghĩa |
+|---|---|
+| `ngay_hieu_luc` | Từ ngày này toàn bộ chunk có hiệu lực. Lấy từ điều khoản thi hành, không suy từ `ngay_ban_hanh` |
+| `ngay_het_hieu_luc` | Ngày cuối cùng còn hiệu lực, tính cả ngày đó |
+| `ngay_hop_nhat` | Ngày xác thực văn bản hợp nhất |
+| `version_id`, `version_date` | Mã ổn định và ngày của bản đang lưu (VBHN: ngày hợp nhất; văn bản gốc: ngày ban hành) |
+
+Trống nghĩa là chưa có căn cứ. Ngày riêng của từng Điều, Khoản và ngày điền tay ghi trong `rag/hieu_luc_thu_cong.csv`, kèm `can_cu`. Chunk chứa nhiều mốc lấy khoảng thời gian mà toàn bộ chunk cùng có hiệu lực.
 
 ## Truy xuất
 
@@ -124,6 +135,7 @@ python rag/truy_xuat.py "Tuổi nghỉ hưu của lao động nữ" --k 5 --linh
 
 - `linh_vuc`: `giao_thong`, `giao_duc`, `lao_dong`, `dan_su`, hoặc `None` để tìm tất cả.
 - Mỗi kết quả là payload của chunk cộng `diem_tuong_dong` (cosine). Các trường chính: `chunk_id`, `van_ban`, `so_hieu`, `ten_van_ban`, `loai_van_ban`, `linh_vuc`, `la_vbhn`, `la_van_ban_sua_doi`, `phan`, `chuong`, `dieu`, `ten_dieu`, `khoan`, `diem`, `trich_dan`, `noi_dung`, `text`, và `ngay_ban_hanh` (`YYYY-MM-DD`) nếu Qdrant đã nạp bản có ngày.
+- `as_of_date="2025-06-01"`: chỉ lấy chunk chắc chắn có hiệu lực tại ngày đó. Chunk thiếu `ngay_hieu_luc` và VBHN thiếu `ngay_hop_nhat` bị loại.
 - Model chỉ nạp một lần ở lần gọi đầu (lần đầu tải khoảng 2,3 GB).
 - Cấu hình (model, collection, nơi đặt Qdrant) đọc từ `data/chunks/qdrant_cau_hinh.json`, file này do `nhung_qdrant.py` tạo, không có sẵn trên Git.
 
