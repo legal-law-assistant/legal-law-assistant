@@ -357,11 +357,16 @@ def update_app_mode(
 # ---------------------------------------------------------------------------
 @router.post("/api/chat", response_model=ChatResponse, tags=["Legal Chat"])
 def chat_endpoint(
+    http_request: Request,
     payload: ChatRequest,
     current_user: UserORM | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
-    return process_chat(db, payload, current_user=current_user)
+    from backend.app.services.chat_service import resolve_principal_scope
+
+    guest_header = http_request.headers.get("X-Guest-Session") if http_request is not None else None
+    principal_scope = resolve_principal_scope(current_user, guest_header)
+    return process_chat(db, payload, current_user=current_user, principal_scope=principal_scope)
 
 
 @router.post("/api/v1/ask", tags=["Legal Chat"])
@@ -381,6 +386,7 @@ def ask_v1_endpoint(
     from backend.services.chat_service import answer_question
     from backend.app.services.chat_service import (
         IdempotencyConflictError,
+        IdempotencyInProgressError,
         acquire_inflight_slot,
         find_existing_ask_v1_turn,
         load_server_conversation_history,
@@ -403,11 +409,17 @@ def ask_v1_endpoint(
     guest_header = http_request.headers.get("X-Guest-Session") if http_request is not None else None
     principal_scope = resolve_principal_scope(current_user, guest_header)
 
-    # 1. Chống gửi trùng request_id trong DB (kiểm tra cả user_id và nội dung câu hỏi/as_of_date)
+    # 1. Chống gửi trùng request_id trong DB (kiểm tra user_id, principal_scope, question, conversation_id, as_of_date)
     if req.request_id:
         try:
             existing = find_existing_ask_v1_turn(
-                db, req.request_id, current_user, question=req.question, as_of_date=req.as_of_date
+                db,
+                req.request_id,
+                current_user,
+                principal_scope=principal_scope,
+                question=req.question,
+                as_of_date=req.as_of_date,
+                conversation_id=req.conversation_id,
             )
         except IdempotencyConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -424,9 +436,21 @@ def ask_v1_endpoint(
             conversation_id=req.conversation_id,
             principal_scope=principal_scope,
         )
-    except IdempotencyConflictError as exc:
+    except (IdempotencyConflictError, IdempotencyInProgressError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not is_leader and slot is not None:
+        if req.request_id:
+            existing_after = find_existing_ask_v1_turn(
+                db,
+                req.request_id,
+                current_user,
+                principal_scope=principal_scope,
+                question=req.question,
+                as_of_date=req.as_of_date,
+                conversation_id=req.conversation_id,
+            )
+            if existing_after is not None:
+                return AskResponse(**existing_after)
         return AskResponse(**slot)
 
     try:
@@ -458,6 +482,7 @@ def ask_v1_endpoint(
                 current_user=current_user,
                 elapsed_ms=elapsed_ms,
                 as_of_date=req.as_of_date,
+                principal_scope=principal_scope,
             )
             resp_dict["history_saved"] = True
             resp_dict["history_save_error"] = None
