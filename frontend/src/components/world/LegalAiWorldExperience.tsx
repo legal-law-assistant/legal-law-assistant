@@ -42,6 +42,7 @@ import { Campus2DFallback } from './Campus2DFallback';
 import { PresentationOverlay } from './PresentationOverlay';
 import { SourceDocumentModal } from './SourceDocumentModal';
 import { VideoShowcaseModal } from './VideoShowcaseModal';
+import { JusticeStoryIntro } from './JusticeStoryIntro';
 import { ZoneInspectorDrawer } from './ZoneInspectorDrawer';
 
 const LegalCampus3D = dynamic(
@@ -90,7 +91,16 @@ export function LegalAiWorldExperience() {
   const [validatorStatus, setValidatorStatus] = useState<CitationStatus>('UNVERIFIED');
 
   // Modals & App handoff state
+  const [showStoryIntro, setShowStoryIntro] = useState(false);
   const [activeVideoId, setActiveVideoId] = useState<VideoId | null>(null);
+
+  useEffect(() => {
+    try {
+      if (!window.sessionStorage.getItem('legal_ai_story_seen')) {
+        setShowStoryIntro(true);
+      }
+    } catch {}
+  }, []);
   const [sourceDocModal, setSourceDocModal] = useState<{
     docId: string;
     title: string;
@@ -392,6 +402,16 @@ export function LegalAiWorldExperience() {
 
             <button
               type="button"
+              onClick={() => setShowStoryIntro(true)}
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-violet-500/20 hover:bg-violet-500/30 text-violet-200 border border-violet-400/40 flex items-center gap-1.5"
+              title="Xem câu chuyện — The Journey of Justice"
+            >
+              <PlayCircle className="w-3.5 h-3.5 text-[#35D9F2]" />
+              <span className="hidden lg:inline">Xem câu chuyện</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveVideoId('video-01')}
               className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#22D3EE] border border-cyan-400/40 flex items-center gap-1.5"
             >
@@ -601,6 +621,18 @@ export function LegalAiWorldExperience() {
           onOpenVideo={(vid) => setActiveVideoId(vid)}
           onOpenLiveDemo={() => handleModeSwitch('app')}
           onExit={() => handleModeSwitch('explore')}
+        />
+      )}
+
+      {showStoryIntro && (
+        <JusticeStoryIntro
+          onComplete={() => {
+            try {
+              window.sessionStorage.setItem('legal_ai_story_seen', '1');
+            } catch {}
+            setShowStoryIntro(false);
+            focusZone('overview', false);
+          }}
         />
       )}
 
