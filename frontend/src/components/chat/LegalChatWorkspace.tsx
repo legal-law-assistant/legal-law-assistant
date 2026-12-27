@@ -28,7 +28,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { clearAuthToken, legalApi, setAuthToken } from '../../services/api';
+import {
+  clearAuthToken,
+  deriveRuntimeHealthState,
+  legalApi,
+  setAuthToken,
+  type RuntimeHealthState,
+} from '../../services/api';
 import type {
   ChatResponse,
   ConversationSummary,
@@ -147,6 +153,8 @@ export function LegalChatWorkspace({
   const [sampleQuestions, setSampleQuestions] = useState<QuestionItem[]>([]);
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
   const [backendOnline, setBackendOnline] = useState(true);
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('demo');
+  const [statusNote, setStatusNote] = useState<string>('');
 
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
   const [sourceDocModal, setSourceDocModal] = useState<{
@@ -191,10 +199,24 @@ export function LegalChatWorkspace({
     ]);
 
     if (statusRes.status === 'fulfilled') {
+      const st = statusRes.value;
       setBackendOnline(true);
-      setAppMode(statusRes.value.app_mode);
+      setAppMode(st.app_mode);
+      const nextHealth = deriveRuntimeHealthState(st, true);
+      setRuntimeHealth(nextHealth);
+      if (nextHealth === 'degraded') {
+        const missing: string[] = [];
+        if (st.llm?.status !== 'online') missing.push(st.llm?.detail || 'LLM chưa cấu hình');
+        if (st.rag?.status !== 'online' && st.qdrant?.status !== 'online') missing.push('RAG/Vector chưa sẵn sàng');
+        if (st.database?.status !== 'online') missing.push('Database offline');
+        setStatusNote(missing.join(' · '));
+      } else {
+        setStatusNote('');
+      }
     } else {
       setBackendOnline(false);
+      setRuntimeHealth('offline');
+      setStatusNote('');
     }
 
     if (meRes.status === 'fulfilled') {
@@ -494,24 +516,49 @@ export function LegalChatWorkspace({
               <div className="w-8 h-8 rounded-xl bg-[#0F2544] text-white flex items-center justify-center shrink-0">
                 <Scale className="w-4 h-4" />
               </div>
-              <div className="min-w-0">
+              <div className="min-w-0 flex items-center gap-2">
                 <span className="text-sm font-bold text-[#0F2544] truncate block">
                   Trợ lý Pháp luật AI
+                </span>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                    runtimeHealth === 'live'
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : runtimeHealth === 'degraded'
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : runtimeHealth === 'demo'
+                          ? 'bg-slate-100 text-slate-700 border-slate-300'
+                          : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                  title={statusNote || `Trạng thái hệ thống: ${runtimeHealth.toUpperCase()}`}
+                >
+                  {runtimeHealth.toUpperCase()}
                 </span>
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <label className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
-              <Calendar className="w-3.5 h-3.5 text-[#0F2544]" />
+            <label className="flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+              <Calendar className="w-3.5 h-3.5 text-[#0F2544] shrink-0" />
               <span className="hidden lg:inline">Ngày hiệu lực:</span>
               <input
                 type="date"
+                aria-label="Ngày hiệu lực văn bản"
                 value={asOfDate}
                 onChange={(e) => setAsOfDate(e.target.value)}
-                className="bg-transparent text-xs text-slate-800 focus:outline-none"
+                className="bg-transparent text-xs text-slate-800 focus:outline-none w-[112px] sm:w-auto"
               />
+              {asOfDate && (
+                <button
+                  type="button"
+                  onClick={() => setAsOfDate('')}
+                  aria-label="Xóa ngày hiệu lực"
+                  className="text-slate-400 hover:text-slate-700"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
             </label>
 
             {embeddedInWorld && onSwitchMode ? (
@@ -565,7 +612,16 @@ export function LegalChatWorkspace({
               </div>
             )}
 
-            {appMode === 'demo' && backendOnline && messages.length === 0 && (
+            {runtimeHealth === 'degraded' && backendOnline && (
+              <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-2.5 text-xs text-amber-900 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>
+                  Hệ thống đang ở trạng thái <strong>DEGRADED</strong>: {statusNote || 'Một thành phần AI/CSDL chưa sẵn sàng đầy đủ.'}
+                </span>
+              </div>
+            )}
+
+            {runtimeHealth === 'demo' && backendOnline && messages.length === 0 && (
               <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-2.5 text-xs text-slate-600 flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>
@@ -776,28 +832,46 @@ export function LegalChatWorkspace({
 
                         {/* D. Trạng thái kiểm chứng */}
                         <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <div className="flex items-center gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
                               D. Kiểm chứng:
                             </span>
                             {isVerifiedPass ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                PASS · Đã xác minh căn cứ
+                                VALID · Đã xác minh căn cứ
+                              </span>
+                            ) : m.citation_status === 'NEEDS_REVIEW' ? (
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                                <ShieldAlert className="w-3.5 h-3.5" />
+                                PARTIALLY_VALID · Xác minh một phần
                               </span>
                             ) : isFail ? (
                               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-50 text-rose-700 border border-rose-200">
                                 <XCircle className="w-3.5 h-3.5" />
-                                Không đạt kiểm chứng — Cần đối chiếu thêm
+                                INVALID · Không đạt kiểm chứng
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 border border-slate-300">
                                 <ShieldAlert className="w-3.5 h-3.5" />
-                                Chưa đủ bằng chứng để xác minh{m.is_mock ? ' (Chế độ DEMO)' : ''}
+                                NOT_VALIDATED · Chưa đủ bằng chứng{m.is_mock ? ' (Chế độ DEMO)' : ''}
+                              </span>
+                            )}
+                            {m.as_of_date && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-blue-50 text-blue-700 border border-blue-200">
+                                <Calendar className="w-3 h-3" />
+                                Hiệu lực: {m.as_of_date}
                               </span>
                             )}
                           </div>
                         </div>
+                        {m.limitations && m.limitations.length > 0 && (
+                          <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 px-3 py-2 text-[11px] text-amber-900 space-y-0.5">
+                            {m.limitations.map((lim, i) => (
+                              <div key={i}>• {lim}</div>
+                            ))}
+                          </div>
+                        )}
                         <p className="text-[11px] text-slate-400 leading-snug">{m.disclaimer}</p>
                       </div>
                     </div>

@@ -52,30 +52,44 @@ function mapTeamAskToChatResponse(
   elapsedMs: number
 ): ChatResponse {
   const mappedCitations = (res.citations || []).map((c) => ({
+    document_id: c.document_id ?? null,
+    version_id: c.version_id ?? null,
+    chunk_id: c.chunk_id ?? null,
     document_name: c.document_name,
     document_number: c.document_number ?? null,
     article: c.article ?? null,
     clause: c.clause ?? null,
     point: c.point ?? null,
+    issue_date: c.issue_date ?? null,
+    effective_date: c.effective_date ?? null,
     evidence: c.excerpt || '',
     quoted_text: c.excerpt || null,
     source_url: c.url ?? null,
     validation_status: mapTeamCitationStatus(c.validation_status),
   }));
   const mappedStatus = mapTeamCitationStatus(res.citation_status);
+  const actualMode = res.app_mode === 'live' ? 'live' : 'demo';
+  const actualIsMock = typeof res.is_mock === 'boolean' ? res.is_mock : actualMode !== 'live';
+  const actualAttempts = typeof res.self_correction_attempts === 'number' ? res.self_correction_attempts : 0;
   return {
     request_id: res.request_id,
-    conversation_id: conversationId,
+    conversation_id: res.conversation_id ?? conversationId,
     question,
+    as_of_date: res.as_of_date ?? null,
     answer: res.answer,
     conclusion: res.answer,
     explanation: '',
-    limitations: [],
+    limitations: res.limitations || [],
     analysis: [],
     citations: mappedCitations,
     citation_status: mappedStatus,
     verification_label: res.citation_status || 'NOT_VALIDATED',
-    self_correction: { attempts: 0, performed: false, max_attempts: 0, steps: [] },
+    self_correction: {
+      attempts: actualAttempts,
+      performed: actualAttempts > 0,
+      max_attempts: actualAttempts,
+      steps: [],
+    },
     processing_status: {
       current_step: 1,
       total_steps: 1,
@@ -92,10 +106,25 @@ function mapTeamAskToChatResponse(
       ],
     },
     disclaimer: 'Thông tin chỉ mang tính tham khảo; đối chiếu văn bản gốc khi áp dụng.',
-    is_mock: false,
-    app_mode: 'live',
+    is_mock: actualIsMock,
+    app_mode: actualMode,
     processing_time_ms: elapsedMs,
   };
+}
+
+export type RuntimeHealthState = 'live' | 'degraded' | 'demo' | 'offline';
+
+export function deriveRuntimeHealthState(
+  status: SystemStatusResponse | null | undefined,
+  backendOnline: boolean
+): RuntimeHealthState {
+  if (!backendOnline || !status) return 'offline';
+  if (status.app_mode !== 'live') return 'demo';
+  const dbOk = status.database?.status === 'online';
+  const ragOk = status.rag?.status === 'online' || status.qdrant?.status === 'online';
+  const llmOk = status.llm?.status === 'online';
+  if (dbOk && ragOk && llmOk) return 'live';
+  return 'degraded';
 }
 
 function getStoredToken(): string {
@@ -159,25 +188,32 @@ export const legalApi = {
   getAdminQueryDetail: (requestId: string) =>
     apiFetch<AdminQueryDetailResponse>(`/api/admin/queries/${encodeURIComponent(requestId)}`),
 
-  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator)
+  // Chat qua endpoint thực tế POST /api/v1/ask (giữ nguyên Supabase FTS + CitationValidator + lưu lịch sử & as_of_date)
   chat: async (
     question: string,
     conversationId: string | null = null,
     _simulateSelfCorrection = false,
-    _asOfDate: string | null = null
+    asOfDate: string | null = null,
+    signal?: AbortSignal
   ): Promise<ChatResponse> => {
+    const cleanDate = asOfDate?.trim() || null;
+    if (cleanDate && !/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+      throw new Error('Ngày hiệu lực không hợp lệ. Vui lòng chọn đúng định dạng YYYY-MM-DD.');
+    }
     const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const res = await apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         question,
         conversation_id: conversationId || null,
+        as_of_date: cleanDate,
       }),
     });
     const elapsed = Math.round(
       (typeof performance !== 'undefined' ? performance.now() : Date.now()) - started
     );
-    return mapTeamAskToChatResponse(res, question, conversationId, elapsed);
+    return mapTeamAskToChatResponse(res, question, res.conversation_id ?? conversationId, elapsed);
   },
   getConversations: (search?: string) =>
     !getStoredToken()
@@ -305,10 +341,14 @@ export const legalApi = {
 
   // Các endpoint chuẩn nhóm & health
   getHealth: () => apiFetch<{ status: string; service: string }>('/health'),
-  askV1: (question: string, conversationId: string | null = null) =>
+  askV1: (question: string, conversationId: string | null = null, asOfDate: string | null = null) =>
     apiFetch<TeamAskResponse>('/api/v1/ask', {
       method: 'POST',
-      body: JSON.stringify({ question, conversation_id: conversationId }),
+      body: JSON.stringify({
+        question,
+        conversation_id: conversationId,
+        as_of_date: asOfDate || null,
+      }),
     }),
   getIntegrationStatus: () => apiFetch<TeamIntegrationStatus>('/api/v1/integration-status'),
   getQdrantDocuments: (domain?: string) =>

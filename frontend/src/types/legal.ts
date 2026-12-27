@@ -392,12 +392,17 @@ export interface AdminQueryDetailResponse {
 export type TeamCitationStatus = 'NOT_VALIDATED' | 'VALID' | 'INVALID' | 'PARTIALLY_VALID';
 
 export interface TeamAskCitation {
+  document_id?: string | null;
+  version_id?: string | null;
+  chunk_id?: string | null;
   document_name: string;
   document_number?: string | null;
   article?: string | null;
   clause?: string | null;
   point?: string | null;
   url?: string | null;
+  issue_date?: string | null;
+  effective_date?: string | null;
   excerpt: string;
   validation_status: TeamCitationStatus;
 }
@@ -407,6 +412,12 @@ export interface TeamAskResponse {
   citations: TeamAskCitation[];
   citation_status: TeamCitationStatus;
   request_id: string;
+  conversation_id?: string | null;
+  as_of_date?: string | null;
+  app_mode?: 'live' | 'demo' | 'degraded' | null;
+  is_mock?: boolean | null;
+  self_correction_attempts?: number;
+  limitations?: string[];
 }
 
 export interface TeamIntegrationStatus {
