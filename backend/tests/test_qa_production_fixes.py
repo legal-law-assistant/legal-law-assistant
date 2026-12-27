@@ -232,7 +232,9 @@ def test_qa05_unified_ask_v1_persistence_dedup_and_user_isolation(tmp_path):
         cached = find_existing_ask_v1_turn(db, "REQ-QA05-DEDUP-1", user_a)
         assert cached is not None
         assert cached["conversation_id"] == saved["conversation_id"]
-        assert find_existing_ask_v1_turn(db, "REQ-QA05-DEDUP-1", user_b) is None
+        from backend.app.services.chat_service import IdempotencyConflictError
+        with pytest.raises(IdempotencyConflictError):
+            find_existing_ask_v1_turn(db, "REQ-QA05-DEDUP-1", user_b)
 
         # Persist lần 2 cùng request_id không được tạo duplicate row
         persist_ask_v1_turn(
@@ -780,3 +782,99 @@ def test_02_concurrent_supabase_pool_isolation_and_timeout_distinction(monkeypat
         agent_override=_TimeoutAgent(),
     )
     assert any("timeout" in lim.lower() and "không phải kết luận pháp lý" in lim.lower() for lim in res.get("limitations") or [])
+
+
+def test_pr66_concurrent_idempotency_conflict_isolation_and_db_save_failure(monkeypatch, tmp_path):
+    """[NV1-NV2] 5 request đồng thời cùng request_id chỉ gọi Agent 1 lần; khác nội dung/user -> 409; lỗi DB vẫn giữ câu trả lời và báo history_saved=False."""
+    import concurrent.futures
+    import time
+    from fastapi.testclient import TestClient
+    from backend.app.main import app
+    import backend.services.chat_service as root_cs
+    import backend.app.services.chat_service as app_cs
+    from backend.schemas import AskResponse
+
+    client = TestClient(app)
+    call_count = {"n": 0}
+    call_lock = __import__("threading").Lock()
+
+    def _slow_answer(req, *, server_history=None):
+        with call_lock:
+            call_count["n"] += 1
+        time.sleep(0.15)
+        return AskResponse(
+            answer="Theo Điều 7 Nghị định 168/2024/NĐ-CP, mức phạt vượt đèn đỏ xe mô tô là 4–6 triệu đồng.",
+            citations=[],
+            citation_status="VALID",
+            request_id=req.request_id or "REQ-FALLBACK",
+            conversation_id=req.conversation_id or "CONV-IDEM",
+            retry_count=0,
+            history_used=bool(server_history),
+        )
+
+    monkeypatch.setattr(root_cs, "answer_question", _slow_answer)
+
+    # Tạo 2 tài khoản thật độc lập
+    def _mk_user(tag: str) -> dict[str, str]:
+        email = f"idem_{tag}_{tmp_path.name}@example.com"
+        client.post(
+            "/api/auth/register",
+            json={"username": f"idem_{tag}_{tmp_path.name}"[:30], "email": email, "password": "StrongPass#123", "full_name": tag},
+        )
+        r = client.post("/api/auth/login", json={"identifier": email, "password": "StrongPass#123"})
+        assert r.status_code == 200
+        return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+    h_u1 = _mk_user("u1")
+    h_u2 = _mk_user("u2")
+    shared_rid = f"REQ-CONC-{tmp_path.name}"
+
+    # 1. 5 request ĐỒNG THỜI cùng request_id của User 1 -> Agent chỉ được gọi ĐÚNG 1 LẦN
+    def _send_u1(_i):
+        return client.post(
+            "/api/v1/ask",
+            json={"question": "Đi xe máy vượt đèn đỏ bị phạt bao nhiêu?", "request_id": shared_rid},
+            headers=h_u1,
+        )
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+        resps = list(ex.map(_send_u1, range(5)))
+
+    assert all(r.status_code == 200 for r in resps)
+    assert call_count["n"] == 1, f"Expected Agent called 1 time, got {call_count['n']}"
+    assert all(r.json()["request_id"] == shared_rid for r in resps)
+
+    # 2. Cùng request_id nhưng KHÁC nội dung -> HTTP 409 Conflict
+    r_diff = client.post(
+        "/api/v1/ask",
+        json={"question": "Câu hỏi hoàn toàn khác với cùng request_id?", "request_id": shared_rid},
+        headers=h_u1,
+    )
+    assert r_diff.status_code == 409
+
+    # 3. User 2 hoặc Guest gửi trùng request_id của User 1 -> HTTP 409 (không lộ kết quả User 1)
+    assert client.post(
+        "/api/v1/ask",
+        json={"question": "Đi xe máy vượt đèn đỏ bị phạt bao nhiêu?", "request_id": shared_rid},
+        headers=h_u2,
+    ).status_code == 409
+    assert client.post(
+        "/api/v1/ask",
+        json={"question": "Đi xe máy vượt đèn đỏ bị phạt bao nhiêu?", "request_id": shared_rid},
+    ).status_code == 409
+
+    # 4. Lỗi lưu DB -> KHÔNG làm mất câu trả lời hợp lệ, báo rõ history_saved=False + history_save_error
+    def _broken_persist(*_a, **_kw):
+        raise RuntimeError("Simulated DB connection lost")
+
+    monkeypatch.setattr(app_cs, "persist_ask_v1_turn", _broken_persist)
+    r_dbfail = client.post(
+        "/api/v1/ask",
+        json={"question": "Đi xe máy vượt đèn đỏ bị phạt bao nhiêu?", "request_id": f"REQ-DBFAIL-{tmp_path.name}"},
+        headers=h_u1,
+    )
+    assert r_dbfail.status_code == 200
+    body_fail = r_dbfail.json()
+    assert "Nghị định 168/2024/NĐ-CP" in body_fail["answer"]
+    assert body_fail["history_saved"] is False
+    assert body_fail["history_save_error"]
