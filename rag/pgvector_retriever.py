@@ -22,7 +22,7 @@ except ImportError:
 COT = """chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu, loai_van_ban, ngay_ban_hanh,
        COALESCE(ngay_hieu_luc::text, '') AS ngay_hieu_luc,
        COALESCE(ngay_het_hieu_luc::text, '') AS ngay_het_hieu_luc,
-       version_id,
+       COALESCE(version_id, '') AS version_id,
        COALESCE(version_date::text, '') AS version_date,
        COALESCE(ngay_hop_nhat::text, '') AS ngay_hop_nhat,
        COALESCE(payload->>'la_vbhn', 'false') = 'true' AS la_vbhn,

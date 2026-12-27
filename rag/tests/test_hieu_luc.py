@@ -144,6 +144,36 @@ def test_cau_sql_du_tham_so(monkeypatch, linh_vuc, ngay):
     assert ts.count(ngay) == (5 if ngay else 0)
 
 
+def test_migration_chi_them_cot():
+    import re
+
+    def lenh(ten):
+        s = (GOC / "rag/migrations" / ten).read_text(encoding="utf-8")
+        return " ".join(re.sub(r"--.*", "", s).split())
+
+    cot = {"ngay_hieu_luc": "DATE", "ngay_het_hieu_luc": "DATE", "version_id": "TEXT",
+           "version_date": "DATE", "ngay_hop_nhat": "DATE"}
+    assert set(cot) == set(hl.TRUONG_HIEU_LUC)
+    dau = "ALTER TABLE public.phap_luat_chunks "
+    assert lenh("001_them_ngay_hieu_luc.sql") == dau + ", ".join(
+        f"ADD COLUMN IF NOT EXISTS {k} {v}" for k, v in cot.items()) + ";"
+    assert lenh("001_them_ngay_hieu_luc_rollback.sql") == dau + ", ".join(
+        f"DROP COLUMN IF EXISTS {k}" for k in cot) + ";"
+
+
+def test_thieu_cot_thi_dung():
+    from rag.bo_sung_hieu_luc import kiem_tra_cot
+
+    class Cur:
+        def __init__(self, cot): self.cot = cot
+        def execute(self, sql): assert sql.startswith("SELECT")
+        def fetchall(self): return [(c,) for c in self.cot]
+
+    kiem_tra_cot(Cur(hl.TRUONG_HIEU_LUC))
+    with pytest.raises(RuntimeError):
+        kiem_tra_cot(Cur(["ngay_ban_hanh"]))
+
+
 def test_qdrant_nap_va_truy_xuat(tmp_path, monkeypatch, kho):
     pytest.importorskip("qdrant_client")
     from rag import nhung_qdrant

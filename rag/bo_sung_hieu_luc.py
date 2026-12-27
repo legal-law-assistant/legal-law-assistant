@@ -7,7 +7,7 @@ vào chunks.jsonl, payload Qdrant và Supabase. KHÔNG nhúng lại, KHÔNG sử
     python rag/bo_sung_hieu_luc.py                       # xem trước, chỉ ghi data/reports/hieu_luc.csv
     python rag/bo_sung_hieu_luc.py --cap-nhat-chunks     # ghi chunks.jsonl (sao lưu .bak)
     python rag/bo_sung_hieu_luc.py --cap-nhat-qdrant     # cập nhật payload Qdrant
-    python rag/bo_sung_hieu_luc.py --cap-nhat-supabase   # migration + cập nhật bảng, cần SUPABASE_DB_URL
+    python rag/bo_sung_hieu_luc.py --cap-nhat-supabase   # CHƯA DUYỆT; xem rag/migrations/README.md
 
 Ngày riêng của từng Điều/Khoản và ngày điền tay nằm ở rag/hieu_luc_thu_cong.csv, dòng nào cũng phải có can_cu.
 """
@@ -28,7 +28,6 @@ except ImportError:
     from hieu_luc import FILE_THU_CONG, TRUONG_HIEU_LUC, doc_thu_cong, gan_metadata
     from ket_noi_pg import ket_noi
 
-MIGRATION = Path(__file__).resolve().parent / "migrations" / "001_hieu_luc.sql"
 SQL_CAP_NHAT = """
 UPDATE public.phap_luat_chunks SET
     ngay_hieu_luc = %s::date, ngay_het_hieu_luc = %s::date, version_id = %s,
@@ -42,12 +41,21 @@ def _phan_moi(r: dict) -> dict:
     return {k: r[k] for k in TRUONG_HIEU_LUC}
 
 
+def kiem_tra_cot(cur) -> None:
+    """Chỉ đọc. Script không tự đổi cấu trúc bảng; thiếu cột thì dừng."""
+    cur.execute("SELECT attname FROM pg_attribute WHERE attrelid = 'public.phap_luat_chunks'::regclass"
+                " AND attnum > 0 AND NOT attisdropped")
+    thieu = set(TRUONG_HIEU_LUC) - {r[0] for r in cur.fetchall()}
+    if thieu:
+        raise RuntimeError(f"Bảng chưa có cột {sorted(thieu)}; xem rag/migrations/README.md. Chưa thay đổi gì.")
+
+
 def cap_nhat_supabase(rows: list[dict], db_url: str, thu_cong: dict) -> list[dict]:
     """Một giao dịch duy nhất: lỗi ở bất kỳ bước nào thì không thay đổi gì. Trả về bảng căn cứ."""
     conn = ket_noi(db_url)
     try:
         with conn.cursor() as cur:
-            cur.execute(MIGRATION.read_text(encoding="utf-8"))
+            kiem_tra_cot(cur)
             cur.execute("SELECT chunk_id, ngay_ban_hanh FROM public.phap_luat_chunks")
             trong_db = {cid: ngay or "" for cid, ngay in cur.fetchall()}
             if set(trong_db) != {r["chunk_id"] for r in rows}:
@@ -58,7 +66,7 @@ def cap_nhat_supabase(rows: list[dict], db_url: str, thu_cong: dict) -> list[dic
                 (r["ngay_hieu_luc"] or None, r["ngay_het_hieu_luc"] or None, r["version_id"],
                  r["version_date"] or None, r["ngay_hop_nhat"] or None,
                  json.dumps(_phan_moi(r), ensure_ascii=False), r["chunk_id"]) for r in rows])
-            cur.execute("SELECT COUNT(*), COUNT(ngay_hieu_luc), COUNT(NULLIF(version_id, '')) FROM public.phap_luat_chunks")
+            cur.execute("SELECT COUNT(*), COUNT(ngay_hieu_luc), COUNT(version_id) FROM public.phap_luat_chunks")
             tong, co_ngay, co_ma = cur.fetchone()
             can = sum(1 for r in rows if r["ngay_hieu_luc"])
             if (tong, co_ngay, co_ma) != (len(rows), can, len(rows)):
@@ -108,13 +116,13 @@ def main() -> None:
     ap.add_argument("--cau-hinh", default="data/chunks/qdrant_cau_hinh.json")
     ap.add_argument("--thu-cong", default=str(FILE_THU_CONG))
     ap.add_argument("--bao-cao", default="data/reports/hieu_luc.csv")
-    ap.add_argument("--db-url", default=os.getenv("SUPABASE_DB_URL", ""))
+    ap.add_argument("--db-url", default=os.getenv("SUPABASE_TEST_DB_URL", ""))
     ap.add_argument("--cap-nhat-chunks", action="store_true")
     ap.add_argument("--cap-nhat-qdrant", action="store_true")
     ap.add_argument("--cap-nhat-supabase", action="store_true")
     a = ap.parse_args()
     if a.cap_nhat_supabase and not a.db_url:
-        raise SystemExit("Thiếu SUPABASE_DB_URL hoặc --db-url.")
+        raise SystemExit("Thiếu SUPABASE_TEST_DB_URL hoặc --db-url (cố ý không đọc SUPABASE_DB_URL).")
 
     rows = [json.loads(l) for l in Path(a.chunks).read_text(encoding="utf-8").splitlines() if l.strip()]
     if not rows or len({r["chunk_id"] for r in rows}) != len(rows):

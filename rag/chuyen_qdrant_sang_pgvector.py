@@ -17,9 +17,11 @@ import os
 from pathlib import Path
 
 try:
+    from .bo_sung_hieu_luc import kiem_tra_cot
     from .hieu_luc import TRUONG_NGAY
     from .ket_noi_pg import ket_noi
 except ImportError:
+    from bo_sung_hieu_luc import kiem_tra_cot
     from hieu_luc import TRUONG_NGAY
     from ket_noi_pg import ket_noi
 
@@ -44,13 +46,12 @@ def main() -> None:
 
     goc = Path(__file__).resolve().parent
     schema_sql = (goc / "supabase_pgvector_schema.sql").read_text(encoding="utf-8")
-    migration_sql = (goc / "migrations" / "001_hieu_luc.sql").read_text(encoding="utf-8")
     src = QdrantClient(url=a.nguon) if a.nguon.startswith(("http://", "https://")) else QdrantClient(path=a.nguon)
     conn = ket_noi(a.db_url)
     try:
         with conn.cursor() as cur:
             cur.execute(schema_sql)
-            cur.execute(migration_sql)
+            kiem_tra_cot(cur)
         conn.commit()
 
         sql = """
@@ -110,7 +111,7 @@ def main() -> None:
                         str(pl.get("noi_dung") or ""),
                         json.dumps(pl, ensure_ascii=False),
                         *(pl.get(t) or None for t in TRUONG_NGAY),
-                        str(pl.get("version_id") or ""),
+                        pl.get("version_id") or None,
                     )
                 )
             with conn.cursor() as cur:
