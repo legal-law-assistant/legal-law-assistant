@@ -53,32 +53,60 @@ class LegalDataService:
             return candidates[0]
         return None
 
+    def _find_question_json(self) -> Path | None:
+        settings = get_settings()
+        repo_root = Path(__file__).resolve().parents[3]
+        candidates = [
+            settings.questions_dir / "questions_dataset.json",
+            repo_root / "backend" / "data_bundle" / "questions_dataset.json",
+            repo_root / "frontend" / "packaged_ui" / "data" / "questions_dataset.json",
+        ]
+        for path in candidates:
+            if path.exists() and path.is_file():
+                return path
+        return None
+
     def _load_questions_if_needed(self) -> tuple[bool, Path | None]:
         docx_path = self._find_question_docx()
-        if docx_path is None or not docx_path.exists():
-            self._cached_docx_mtime = None
-            self._cached_docx_path = None
-            self._categories = []
-            self._questions = []
-            return False, None
+        if docx_path is not None and docx_path.exists():
+            mtime = docx_path.stat().st_mtime
+            if self._cached_docx_path == docx_path and self._cached_docx_mtime == mtime:
+                return True, docx_path
 
-        mtime = docx_path.stat().st_mtime
-        if self._cached_docx_path == docx_path and self._cached_docx_mtime == mtime:
+            categories, questions = parse_legal_questions_docx(docx_path)
+            self._categories = categories
+            self._questions = questions
+            self._cached_docx_path = docx_path
+            self._cached_docx_mtime = mtime
+
+            # Tự động đồng bộ JSON dataset (chỉ là QUESTION DATASET, tuyệt đối không nạp vào Qdrant)
+            try:
+                export_questions_json(docx_path, docx_path.parent)
+            except Exception:
+                pass
+
             return True, docx_path
 
-        categories, questions = parse_legal_questions_docx(docx_path)
-        self._categories = categories
-        self._questions = questions
-        self._cached_docx_path = docx_path
-        self._cached_docx_mtime = mtime
+        json_path = self._find_question_json()
+        if json_path is not None and json_path.exists():
+            mtime = json_path.stat().st_mtime
+            if self._cached_docx_path == json_path and self._cached_docx_mtime == mtime:
+                return True, json_path
 
-        # Tự động đồng bộ JSON dataset (chỉ là QUESTION DATASET, tuyệt đối không nạp vào Qdrant)
-        try:
-            export_questions_json(docx_path, docx_path.parent)
-        except Exception:
-            pass
+            raw = json.loads(json_path.read_text(encoding="utf-8"))
+            raw_cats = raw.get("categories") or []
+            raw_qs = raw.get("questions") or []
+            self._categories = [QuestionCategory(**c) for c in raw_cats]
+            self._questions = [QuestionItem(**q) for q in raw_qs]
+            self._cached_docx_path = json_path
+            self._cached_docx_mtime = mtime
+            return True, json_path
 
-        return True, docx_path
+        self._cached_docx_mtime = None
+        self._cached_docx_path = None
+        self._categories = []
+        self._questions = []
+        return False, None
 
     def get_categories(self) -> tuple[bool, list[QuestionCategory], str | None]:
         loaded, path = self._load_questions_if_needed()
