@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from agent.conversation_context import eligible_at, normalize_as_of_date
+
 from abc import ABC, abstractmethod
 from collections import Counter
 import math
@@ -462,8 +464,11 @@ class MultiDocumentRetriever:
         existing_docs: list[LegalDocumentChunk] | None = None,
         top_k: int | None = None,
         allowed_domains: list[str] | None = None,
+        *,
+        as_of_date: str | None = None,
     ) -> tuple[list[LegalDocumentChunk], dict[str, list[str]]]:
         """Truy xuất và hợp nhất tài liệu từ nhiều văn bản cho danh sách vấn đề."""
+        as_of_date = normalize_as_of_date(as_of_date)
         target_k = top_k or self.top_k
         rrf_scores: dict[str, float] = {}
         best_chunks: dict[str, LegalDocumentChunk] = {}
@@ -474,9 +479,15 @@ class MultiDocumentRetriever:
             {"domain": next(iter(effective_domains))} if len(effective_domains) == 1 else None
         )
 
+        if as_of_date:
+            domain_filter = {**(domain_filter or {}), "as_of_date": as_of_date}
+
         def _ingest(issue_key: str, results: list[LegalDocumentChunk], weight: float = 1.0) -> None:
             ids: list[str] = evidence_by_issue.setdefault(issue_key, [])
             for rank, chunk in enumerate(results, start=1):
+                # Legacy RAG adapters may ignore filters; enforce locally as well.
+                if not eligible_at(chunk, as_of_date):
+                    continue
                 cid = chunk.chunk_id
                 rrf = weight / (20.0 + rank)
                 rrf_scores[cid] = rrf_scores.get(cid, 0.0) + rrf
@@ -528,7 +539,8 @@ class MultiDocumentRetriever:
                     filters=domain_filter,
                 )
             if not issue_hits and filters is not None:
-                issue_hits = self.base_retriever.retrieve(issue.sub_query, top_k=self.per_issue_k)
+                issue_hits = self.base_retriever.retrieve(issue.sub_query, top_k=self.per_issue_k,
+                    **({"filters": {"as_of_date": as_of_date}} if as_of_date else {}))
             _ingest(issue.issue_id, issue_hits, weight=1.2)
 
         # 3. Truy xuất bổ sung từ phản hồi của Citation Validator (khi self-correction)
@@ -562,7 +574,7 @@ class MultiDocumentRetriever:
                 amend_hits = self.base_retriever.retrieve(
                     question,
                     top_k=2,
-                    filters={"so_hieu": amendment_so_hieu},
+                    filters={"so_hieu": amendment_so_hieu, **({"as_of_date": as_of_date} if as_of_date else {})},
                 )
                 _ingest("amendment_expansion", amend_hits, weight=1.05)
 
