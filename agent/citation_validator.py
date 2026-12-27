@@ -18,8 +18,9 @@ from langchain_core.documents import Document
 
 from agent.llm import BaseLLMClient, DeterministicLegalLLM, LangChainLLMAdapter
 from agent.answer_guards import (
-    article_clause_pairs, clause_numbers, is_clearly_non_legal, money_amounts, requests_fine_amount,
+    article_clause_pairs, clause_numbers, is_outside_supported_scope, money_amounts, requests_fine_amount,
 )
+from agent.exact_evidence import exact_claim_error
 from agent.schemas import (
     CitationItem,
     CitationStatus,
@@ -544,9 +545,9 @@ class CitationValidator:
             )
 
         is_refusal = _is_refusal_answer(gen_text)
-        if question and is_clearly_non_legal(question):
+        if question and is_outside_supported_scope(question):
             return ValidationResult(is_valid=False, status="NOT_VALIDATED",
-                                    reason="Câu hỏi ngoài phạm vi pháp luật; không xác minh trích dẫn.")
+                                    reason="Câu hỏi ngoài phạm vi dữ liệu pháp luật được hỗ trợ; không xác minh trích dẫn.")
 
         # Trường hợp không có tài liệu truy xuất
         if not chunks:
@@ -1166,6 +1167,17 @@ class CitationValidator:
             matched_chunks = [ch for ch in matched_chunks if ch in scoped or not any(
                 _article_match_strength(a, ch) == 2 for a in paired_articles)]
 
+        if chunks and all((ch.metadata or {}).get("agent_exact_kind") for ch in chunks):
+            scope_error = ""
+            if len(src_indices) != 1:
+                scope_error = "Mỗi khẳng định trong truy xuất chính xác phải gắn một nguồn cụ thể."
+            else:
+                scope_error = exact_claim_error(attribution, sentence, chunks[src_indices[0] - 1])
+            if scope_error:
+                return ClaimVerification(claim=sentence, cited_refs=cited_refs, supported=False,
+                    matched_chunk_ids=[ch.chunk_id for ch in matched_chunks],
+                    issue_type="MISATTRIBUTED_QUOTE", reason=scope_error)
+
         # Money amounts must occur in the actual source content, not metadata.
         claim_money = money_amounts(sentence)
         if claim_money:
@@ -1337,7 +1349,7 @@ class CitationValidator:
     ) -> dict[str, Any] | None:
         """Gọi LLM kiểm tra đối chiếu ngữ nghĩa mức sâu (semantic entailment)."""
         docs_text = "\n\n".join(
-            f"[Nguồn {i + 1}] ({ch.document_name} | {ch.document_number or ''} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''} | phan={ch.phan}):\n{ch.content}"
+            f"[Nguồn {i + 1}] ({ch.document_name} | {ch.document_number or ''} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''} | phan={ch.phan}{(' | tên Điều=' + ch.topic) if (ch.metadata or {}).get('agent_exact_kind') and ch.topic else ''}):\n{ch.content}"
             for i, ch in enumerate(chunks)
         )
         system_prompt = (
