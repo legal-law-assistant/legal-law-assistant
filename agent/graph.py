@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import time
+
 from langgraph.graph import END, StateGraph
 
 from agent.nodes import AgentNodes
@@ -18,13 +21,31 @@ def build_agent_graph(nodes: AgentNodes):
     """
     workflow = StateGraph(AgentState)
 
-    workflow.add_node("analyze", nodes.analyze_question)
-    workflow.add_node("decompose", nodes.decompose_issues)
-    workflow.add_node("retrieve", nodes.retrieve_documents)
-    workflow.add_node("generate", nodes.generate_answer)
-    workflow.add_node("validate", nodes.validate_citations)
-    workflow.add_node("finalize", nodes.finalize_response)
-    workflow.add_node("fallback", nodes.fallback_response)
+    def timed(name, node):
+        def run(state: AgentState) -> AgentState:
+            started = time.perf_counter()
+            outcome = "ok"
+            try:
+                return node(state)
+            except Exception as exc:
+                outcome = type(exc).__name__
+                # Log node and error class only, never a provider key or raw prompt.
+                raise
+            finally:
+                logging.getLogger(__name__).info(
+                    "agent_node name=%s attempt=%s elapsed_ms=%.1f outcome=%s",
+                    name, int(state.get("retry_count", 0)) + 1,
+                    (time.perf_counter() - started) * 1000, outcome,
+                )
+        return run
+
+    workflow.add_node("analyze", timed("analyze", nodes.analyze_question))
+    workflow.add_node("decompose", timed("decompose", nodes.decompose_issues))
+    workflow.add_node("retrieve", timed("retrieve", nodes.retrieve_documents))
+    workflow.add_node("generate", timed("generate", nodes.generate_answer))
+    workflow.add_node("validate", timed("validate", nodes.validate_citations))
+    workflow.add_node("finalize", timed("finalize", nodes.finalize_response))
+    workflow.add_node("fallback", timed("fallback", nodes.fallback_response))
 
     workflow.set_entry_point("analyze")
     workflow.add_edge("analyze", "decompose")

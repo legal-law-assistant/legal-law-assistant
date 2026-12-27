@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from agent.conversation_context import eligible_at, normalize_as_of_date
+
 from abc import ABC, abstractmethod
 from collections import Counter
 import math
@@ -462,8 +464,11 @@ class MultiDocumentRetriever:
         existing_docs: list[LegalDocumentChunk] | None = None,
         top_k: int | None = None,
         allowed_domains: list[str] | None = None,
+        *,
+        as_of_date: str | None = None,
     ) -> tuple[list[LegalDocumentChunk], dict[str, list[str]]]:
         """Truy xuất và hợp nhất tài liệu từ nhiều văn bản cho danh sách vấn đề."""
+        as_of_date = normalize_as_of_date(as_of_date)
         target_k = top_k or self.top_k
         rrf_scores: dict[str, float] = {}
         best_chunks: dict[str, LegalDocumentChunk] = {}
@@ -474,9 +479,15 @@ class MultiDocumentRetriever:
             {"domain": next(iter(effective_domains))} if len(effective_domains) == 1 else None
         )
 
+        if as_of_date:
+            domain_filter = {**(domain_filter or {}), "as_of_date": as_of_date}
+
         def _ingest(issue_key: str, results: list[LegalDocumentChunk], weight: float = 1.0) -> None:
             ids: list[str] = evidence_by_issue.setdefault(issue_key, [])
             for rank, chunk in enumerate(results, start=1):
+                # Legacy RAG adapters may ignore filters; enforce locally as well.
+                if not eligible_at(chunk, as_of_date):
+                    continue
                 cid = chunk.chunk_id
                 rrf = weight / (20.0 + rank)
                 rrf_scores[cid] = rrf_scores.get(cid, 0.0) + rrf
@@ -503,11 +514,24 @@ class MultiDocumentRetriever:
             filters: dict[str, Any] | None = dict(domain_filter) if domain_filter else None
             if issue.target_doc_codes:
                 filters = {**(filters or {}), "doc_codes": issue.target_doc_codes}
+            targeted = issue.issue_id.startswith("target_")
             issue_hits = self.base_retriever.retrieve(
                 issue.sub_query,
-                top_k=self.per_issue_k,
+                top_k=max(self.per_issue_k, 8) if targeted else self.per_issue_k,
                 filters=filters,
             )
+            if targeted:
+                # Supabase adapter may only honor domain filters. Prefer exact metadata
+                # when present, but keep ordinary retrieval if no targeted hit exists.
+                article_set = {normalize_vi(a) for a in issue.target_articles}
+                number_set = {normalize_vi(n) for n in extract_doc_numbers(issue.sub_query)}
+                exact = [ch for ch in issue_hits if
+                         (not issue.target_doc_codes or ch.doc_code in issue.target_doc_codes
+                          or normalize_vi(ch.document_number or "") in number_set)
+                         and (not number_set or normalize_vi(ch.document_number or "") in number_set)
+                         and (not article_set or normalize_vi(ch.article or "") in article_set)]
+                if exact:
+                    _ingest(issue.issue_id + "_exact", exact, weight=2.2)
             if not issue_hits and issue.target_doc_codes and domain_filter is not None:
                 issue_hits = self.base_retriever.retrieve(
                     issue.sub_query,
@@ -515,7 +539,8 @@ class MultiDocumentRetriever:
                     filters=domain_filter,
                 )
             if not issue_hits and filters is not None:
-                issue_hits = self.base_retriever.retrieve(issue.sub_query, top_k=self.per_issue_k)
+                issue_hits = self.base_retriever.retrieve(issue.sub_query, top_k=self.per_issue_k,
+                    **({"filters": {"as_of_date": as_of_date}} if as_of_date else {}))
             _ingest(issue.issue_id, issue_hits, weight=1.2)
 
         # 3. Truy xuất bổ sung từ phản hồi của Citation Validator (khi self-correction)
@@ -549,7 +574,7 @@ class MultiDocumentRetriever:
                 amend_hits = self.base_retriever.retrieve(
                     question,
                     top_k=2,
-                    filters={"so_hieu": amendment_so_hieu},
+                    filters={"so_hieu": amendment_so_hieu, **({"as_of_date": as_of_date} if as_of_date else {})},
                 )
                 _ingest("amendment_expansion", amend_hits, weight=1.05)
 

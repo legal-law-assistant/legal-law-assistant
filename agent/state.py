@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, TypedDict
 
 from agent.schemas import CitationItem, LegalDocumentChunk, LegalIssue
+from agent.conversation_context import HistoryMessage
 
 
 class AgentState(TypedDict, total=False):
@@ -12,6 +13,10 @@ class AgentState(TypedDict, total=False):
 
     question: str
     conversation_id: str | None
+    original_question: str
+    history: list[HistoryMessage]
+    history_used: bool
+    as_of_date: str | None
 
     # Phân tích câu hỏi & phân rã vấn đề pháp lý
     question_analysis: dict[str, Any]
@@ -25,6 +30,7 @@ class AgentState(TypedDict, total=False):
 
     # Answer generation & citation extraction
     generation: str
+    generation_error: str
     explanation: str
     extracted_citations: list[str]
     structured_citations: list[CitationItem]

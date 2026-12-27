@@ -7,7 +7,9 @@ from typing import Any
 
 from agent.citation_validator import CitationValidator
 from agent.config import AgentConfig
+from agent.conversation_context import normalize_as_of_date, normalize_history
 from agent.graph import build_agent_graph
+from agent.request_budget import request_budget
 from agent.nodes import AgentNodes
 from agent.retriever import BaseRetriever, RagCallableAdapter
 from agent.schemas import AgentResponse, ValidationResult
@@ -44,6 +46,9 @@ class LegalAssistantAgent:
         question: str,
         conversation_id: str | None = None,
         max_retries: int | None = None,
+        *,
+        as_of_date: str | None = None,
+        history: list[Any] | None = None,
     ) -> AgentResponse:
         """Xử lý câu hỏi pháp luật từ đầu đến cuối và trả về AgentResponse."""
         clean_q = (question or "").strip()
@@ -53,7 +58,11 @@ class LegalAssistantAgent:
         started = time.perf_counter()
         initial_state: AgentState = {
             "question": clean_q,
+            "original_question": clean_q,
             "conversation_id": conversation_id,
+            "as_of_date": normalize_as_of_date(as_of_date),
+            "history": normalize_history(history),
+            "history_used": False,
             "question_analysis": {},
             "domains": [],
             "legal_issues": [],
@@ -74,7 +83,8 @@ class LegalAssistantAgent:
             "trace": [],
         }
 
-        final_state = self.graph.invoke(initial_state)
+        with request_budget():
+            final_state = self.graph.invoke(initial_state)
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
 
         val_dict = final_state.get("validation_result") or {}
@@ -102,9 +112,13 @@ class LegalAssistantAgent:
         question: str,
         conversation_id: str | None = None,
         request_id: str | None = None,
+        *,
+        as_of_date: str | None = None,
+        history: list[Any] | None = None,
     ) -> dict[str, Any]:
         """Trả về dict đúng schema AskResponse của FastAPI Backend (backend/schemas.py)."""
-        response = self.ask(question=question, conversation_id=conversation_id)
+        response = self.ask(question=question, conversation_id=conversation_id,
+                            as_of_date=as_of_date, history=history)
         return response.to_backend_dict(request_id=request_id)
 
 
@@ -112,17 +126,22 @@ def run_agent(
     question: str,
     conversation_id: str | None = None,
     config: AgentConfig | None = None,
+    *,
+    as_of_date: str | None = None,
+    history: list[Any] | None = None,
 ) -> AgentResponse:
     """Hàm tiện ích chạy nhanh một câu hỏi qua LegalAssistantAgent."""
     agent = LegalAssistantAgent(config=config)
-    return agent.ask(question=question, conversation_id=conversation_id)
+    return agent.ask(question=question, conversation_id=conversation_id,
+                     as_of_date=as_of_date, history=history)
 
 
 def answer_question(request: Any) -> dict[str, Any]:
     """Hàm cầu nối để Backend FastAPI gọi trực tiếp từ backend/services/chat_service.py."""
-    question = getattr(request, "question", None) or request["question"]
-    conversation_id = getattr(request, "conversation_id", None) or (
-        request.get("conversation_id") if isinstance(request, dict) else None
-    )
+    def get_field(name):
+        return request.get(name) if isinstance(request, dict) else getattr(request, name, None)
+
     agent = LegalAssistantAgent()
-    return agent.ask_backend(question=question, conversation_id=conversation_id)
+    return agent.ask_backend(question=get_field("question"),
+                             conversation_id=get_field("conversation_id"),
+                             as_of_date=get_field("as_of_date"), history=get_field("history"))

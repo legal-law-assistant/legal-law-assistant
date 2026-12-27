@@ -81,6 +81,7 @@ export function LegalAiWorldExperience() {
   );
 
   // Backend real data state
+  const [isLoadingData, setIsLoadingData] = useState(true);
   const [backendOnline, setBackendOnline] = useState(false);
   const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
   const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('offline');
@@ -123,7 +124,12 @@ export function LegalAiWorldExperience() {
     Promise.allSettled([
       legalApi.getStatus(signal),
       legalApi.getLegalDocuments('', signal),
-    ]).then(([statusRes, docsRes]) => {
+      legalApi.getAllQuestions(),
+      legalApi.getCitationReport(signal),
+      legalApi.getTeamDataSummary(),
+      legalApi.getQdrantDocuments(),
+      legalApi.getTeamEvalQuestions(),
+    ]).then(([statusRes, docsRes, qRes, citRes, summaryRes, qDocsRes, evalQRes]) => {
       if (signal.aborted) return;
       if (statusRes.status === 'fulfilled') {
         setBackendOnline(true);
@@ -133,25 +139,60 @@ export function LegalAiWorldExperience() {
         setBackendOnline(false);
         setRuntimeHealth('offline');
       }
-      if (docsRes.status === 'fulfilled') {
-        setDocuments(docsRes.value.items || []);
-        setTotalChunks(docsRes.value.total_chunks || 0);
+      const localDocs = docsRes.status === 'fulfilled' ? docsRes.value.items || [] : [];
+      const localChunks = docsRes.status === 'fulfilled' ? docsRes.value.total_chunks || 0 : 0;
+      if (localDocs.length > 0) {
+        setDocuments(localDocs);
+        setTotalChunks(localChunks);
+      } else if (qDocsRes.status === 'fulfilled' && Array.isArray(qDocsRes.value?.items) && qDocsRes.value.items.length > 0) {
+        const mappedDocs: LegalDocumentSummary[] = qDocsRes.value.items.map((d: any, idx: number) => ({
+          document_id: String(d.file_goc || `supa_${idx}`),
+          title: String(d.ten_van_ban || d.file_goc || 'Văn bản pháp luật'),
+          document_number: d.so_hieu || null,
+          document_type: d.loai_van_ban || null,
+          issue_date: d.ngay_ban_hanh || null,
+          status: 'active',
+          source: 'supabase_pgvector',
+          file_path: String(d.file_goc || ''),
+          checksum: '',
+          ingestion_date: String(d.ngay_ban_hanh || ''),
+          chunk_count: Number(d.chunks_count || 0),
+          qdrant_sync_status: 'synced',
+          qdrant_synced_chunks: Number(d.chunks_count || 0),
+          needs_review: false,
+        }));
+        setDocuments(mappedDocs);
+        const supaChunks =
+          summaryRes.status === 'fulfilled'
+            ? Number(summaryRes.value?.qdrant_corpus?.total_chunks || 0)
+            : mappedDocs.reduce((acc, item) => acc + (item.chunk_count || 0), 0);
+        setTotalChunks(supaChunks);
       }
-
-      // Lazy-load dữ liệu thứ cấp không chặn tương tác trang chủ 3D
-      Promise.allSettled([
-        legalApi.getQuestions('?page=1&page_size=20', signal),
-        legalApi.getCitationReport(signal),
-      ]).then(([qRes, citRes]) => {
-        if (signal.aborted) return;
-        if (qRes.status === 'fulfilled') {
-          setQuestions(qRes.value.items || []);
-          setTotalQuestions(qRes.value.total_questions || qRes.value.items?.length || 0);
-        }
-        if (citRes.status === 'fulfilled') {
-          setCitationReport(citRes.value);
-        }
-      });
+      const localQs = qRes.status === 'fulfilled' ? qRes.value.items || [] : [];
+      const localQTotal = qRes.status === 'fulfilled' ? qRes.value.total_questions || 0 : 0;
+      if (localQs.length > 0) {
+        setQuestions(localQs);
+        setTotalQuestions(localQTotal);
+      } else if (evalQRes.status === 'fulfilled' && Array.isArray(evalQRes.value?.items) && evalQRes.value.items.length > 0) {
+        const mappedQs: QuestionItem[] = evalQRes.value.items.map((q: any, idx: number) => ({
+          id: String(q.id || `eval_${idx}`),
+          question_code: q.id ? String(q.id) : null,
+          domain: String(q.domain || q.linh_vuc || 'tong_hop'),
+          category_id: idx + 1,
+          category_name: String(q.category || 'Pháp luật'),
+          difficulty: String(q.category || 'Medium'),
+          question: String(q.question || ''),
+          source_file: 'eval_questions',
+        }));
+        setQuestions(mappedQs);
+        setTotalQuestions(Number(evalQRes.value.total || mappedQs.length));
+      } else if (summaryRes.status === 'fulfilled') {
+        setTotalQuestions(Number(summaryRes.value?.agent_branch?.eval_questions_count || 0));
+      }
+      if (citRes.status === 'fulfilled') {
+        setCitationReport(citRes.value);
+      }
+      setIsLoadingData(false);
     });
 
     return () => controller.abort();
@@ -400,20 +441,24 @@ export function LegalAiWorldExperience() {
               className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold border ${
                 runtimeHealth === 'live'
                   ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/40'
-                  : runtimeHealth === 'degraded'
-                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
-                    : runtimeHealth === 'demo'
-                      ? 'bg-blue-500/20 text-blue-200 border-blue-400/40'
-                      : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
+                  : isLoadingData
+                    ? 'bg-cyan-500/20 text-cyan-200 border-cyan-400/40'
+                    : runtimeHealth === 'degraded'
+                      ? 'bg-amber-500/20 text-amber-200 border-amber-400/40'
+                      : runtimeHealth === 'demo'
+                        ? 'bg-blue-500/20 text-blue-200 border-blue-400/40'
+                        : 'bg-rose-500/20 text-rose-200 border-rose-400/40'
               }`}
             >
-              {runtimeHealth === 'live'
-                ? 'LIVE'
-                : runtimeHealth === 'degraded'
-                  ? 'DEGRADED'
-                  : runtimeHealth === 'demo'
-                    ? 'DEMO'
-                    : 'OFFLINE'}
+              {isLoadingData
+                ? 'ĐANG KẾT NỐI...'
+                : runtimeHealth === 'live'
+                  ? 'LIVE'
+                  : runtimeHealth === 'degraded'
+                    ? 'DEGRADED'
+                    : runtimeHealth === 'demo'
+                      ? 'DEMO'
+                      : 'OFFLINE'}
             </span>
 
             <button
@@ -482,13 +527,13 @@ export function LegalAiWorldExperience() {
 
                 <div className="flex flex-wrap gap-1.5 text-[11px]">
                   <span className="glass-pill px-2.5 py-1 rounded-xl text-cyan-200 font-semibold">
-                    {documents.length} Văn bản thật
+                    {isLoadingData ? '...' : documents.length} Văn bản thật
                   </span>
                   <span className="glass-pill px-2.5 py-1 rounded-xl text-[#F3E5AB] font-semibold">
-                    {totalChunks.toLocaleString('vi-VN')} Chunks
+                    {isLoadingData ? '...' : totalChunks.toLocaleString('vi-VN')} Chunks
                   </span>
                   <span className="glass-pill px-2.5 py-1 rounded-xl text-blue-200 font-semibold">
-                    {totalQuestions} Câu hỏi mẫu
+                    {isLoadingData ? '...' : totalQuestions} Câu hỏi mẫu
                   </span>
                 </div>
 
