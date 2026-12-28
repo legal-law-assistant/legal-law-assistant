@@ -412,9 +412,22 @@ def _create_db_engine():
                 cursor.close()
 
         return eng
+    import os
+    from sqlalchemy.pool import NullPool
+
+    is_serverless = bool(os.getenv("VERCEL") or os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+    if is_serverless:
+        # Tránh giữ connection nhàn rỗi trên serverless dẫn đến FATAL: EMAXCONNSESSION (limit 15 ở Supabase Session Pooler)
+        return create_engine(
+            settings.database_url,
+            future=True,
+            poolclass=NullPool,
+        )
     return create_engine(
         settings.database_url,
         future=True,
+        pool_size=2,
+        max_overflow=3,
         pool_pre_ping=True,
         pool_recycle=300,
     )
