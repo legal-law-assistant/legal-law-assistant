@@ -939,6 +939,16 @@ def _search_supabase_fts(
     tokens = sorted(_tokenize(query), key=len, reverse=True)[:10]
     q_low = query.lower()
     expansions: list[str] = []
+    alcohol_traffic = (
+        any(term in q_low for term in ("rượu", "bia", "nồng độ cồn"))
+        and any(term in q_low for term in (
+            "lái xe", "điều khiển", "giao thông", "xe máy", "mô tô",
+            "ô tô", "xe gắn máy", "xe đạp", "xe hơi", "xe tải",
+        ))
+    )
+    if alcohol_traffic:
+        tokens = list(dict.fromkeys(["nồng", "độ", "cồn", *tokens]))
+        expansions.extend(["hơi thở", "máu"])
     if "giáo viên" in q_low or "chế độ" in q_low:
         expansions.extend(["đãi ngộ", "phụ cấp", "nhà giáo"])
     if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
@@ -1096,6 +1106,15 @@ def _search_supabase_fts(
         coverage = len(q_tok_set & t_tok) / max(len(q_tok_set), 1)
         bigram_hits = sum(1 for bg in q_bigrams if bg in text)
         bonus = coverage * 2.0 + min(bigram_hits, 8) * 0.25
+        if alcohol_traffic and "nồng độ cồn" in text:
+            bonus += 2.0
+            if "hơi thở" in text or "trong máu" in text:
+                bonus += 1.0
+            if "phạt" in q_low and "phạt tiền" in text:
+                bonus += 1.0
+            for group in (("xe máy", "mô tô", "xe gắn máy"), ("ô tô", "xe hơi"), ("xe đạp",)):
+                if any(v in q_low for v in group) and any(v in text for v in group):
+                    bonus += 1.5
         # Exact document number or article mention
         so = str(r.get("so_hieu") or "").lower()
         if so and so in q_low:

@@ -129,6 +129,17 @@ function formatDirectAnswerContent(text: string) {
   return blocks;
 }
 
+function alcoholQuestionHint(value: string): string {
+  const q = value.normalize('NFC').toLowerCase();
+  if (!/(rượu|bia|nồng độ cồn)/.test(q) ||
+      !/(lái xe|điều khiển|xe máy|mô tô|ô tô|xe đạp|giao thông|nồng độ cồn)/.test(q)) return '';
+  const missing: string[] = [];
+  if (!/(xe máy|mô tô|ô tô|xe đạp|xe gắn máy|xe hơi|xe tải)/.test(q)) missing.push('loại xe');
+  if (!/\d+(?:[.,]\d+)?\s*(?:mg|miligam|g\/)/.test(q)) missing.push('kết quả đo kèm đơn vị');
+  return missing.length ? 'Bạn có thể bổ sung ' + missing.join(' và ') +
+    ' để tra cứu sát hơn. Nếu chưa biết, chọn Gửi để hỏi tổng quát.' : '';
+}
+
 export function LegalChatWorkspace({
   initialQuestion = '',
   initialDomain = '',
@@ -137,6 +148,7 @@ export function LegalChatWorkspace({
   onSwitchMode,
 }: LegalChatWorkspaceProps) {
   const [question, setQuestion] = useState(initialQuestion);
+  const alcoholHint = alcoholQuestionHint(question);
   const [asOfDate, setAsOfDate] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -780,7 +792,15 @@ export function LegalChatWorkspace({
                       <button
                         key={sq}
                         type="button"
-                        onClick={() => handleSubmit(sq)}
+                        onClick={() => {
+                          if (!alcoholQuestionHint(sq)) return void handleSubmit(sq);
+                          if (question.trim() || loading) {
+                            textareaRef.current?.focus();
+                            return;
+                          }
+                          setQuestion(sq);
+                          textareaRef.current?.focus();
+                        }}
                         className="text-left px-4 py-3 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-[#0F2544]/40 text-xs sm:text-sm font-medium text-slate-700 transition shadow-sm"
                       >
                         {sq}
@@ -1041,6 +1061,11 @@ export function LegalChatWorkspace({
         {/* ChatGPT-Style Bottom Input Composer */}
         <div className="px-3 sm:px-6 pb-4 pt-2 bg-white border-t border-slate-100 shrink-0">
           <div className="max-w-3xl mx-auto">
+            {alcoholHint && !loading && (
+              <p role="status" className="mb-2 rounded-lg bg-sky-50 p-2 text-sm text-sky-950">
+                {alcoholHint}
+              </p>
+            )}
             <div className="flex items-end gap-2 rounded-3xl border border-slate-300 bg-[#F7F8FA] px-4 py-2.5 shadow-sm focus-within:border-[#0F2544] focus-within:bg-white transition">
               <textarea
                 ref={textareaRef}
