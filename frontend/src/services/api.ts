@@ -205,6 +205,43 @@ export function extractErrorMessage(payload: unknown, status: number): string {
 
 export async function apiFetch<T>(
   path: string,
+  init?: RequestInit & { timeoutMs?: number; retries?: number }
+): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const maxRetries = method === 'GET' ? (init?.retries ?? 2) : 0;
+  const retryDelays = [1500, 3500];
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await _apiFetchOnce<T>(path, init);
+    } catch (err: any) {
+      const isTransient =
+        err instanceof ApiClientError &&
+        !err.isAborted &&
+        (err.isNetworkError || err.isTimeout || err.status === 502 || err.status === 503 || err.status === 504);
+      if (!isTransient || attempt >= maxRetries || init?.signal?.aborted) {
+        throw err;
+      }
+      const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
+      await new Promise<void>((resolve) => {
+        const id = setTimeout(resolve, delayMs);
+        if (init?.signal) {
+          init.signal.addEventListener('abort', () => {
+            clearTimeout(id);
+            resolve();
+          }, { once: true });
+        }
+      });
+      if (init?.signal?.aborted) {
+        throw new ApiClientError('Yêu cầu đã bị hủy.', { isAborted: true });
+      }
+    }
+  }
+  throw new ApiClientError('Không thể kết nối tới máy chủ tra cứu.', { isNetworkError: true });
+}
+
+async function _apiFetchOnce<T>(
+  path: string,
   init?: RequestInit & { timeoutMs?: number }
 ): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
