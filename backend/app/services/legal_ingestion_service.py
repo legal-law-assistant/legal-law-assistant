@@ -16,6 +16,7 @@ from __future__ import annotations
 import difflib
 import json
 import logging
+import os
 import re
 import shutil
 import uuid
@@ -2328,6 +2329,27 @@ class LegalIngestionService:
         retriever = self.get_retriever()
         q_stats = retriever.get_collection_stats()
         settings = get_settings()
+
+        # Khi chạy trên Vercel serverless (Qdrant local rỗng 0 điểm) nhưng có Supabase pgvector,
+        # phản ánh đúng trạng thái kho vector thực tế trên Supabase Cloud thay vì báo 0 chunks.
+        if int(q_stats.get("points_count") or 0) == 0 and (os.getenv("SUPABASE_DB_URL") or "").strip():
+            try:
+                from rag.pgvector_retriever import get_pgvector_stats
+
+                pg_stats = get_pgvector_stats()
+                if pg_stats.get("connected") and int(pg_stats.get("total_chunks") or 0) > 0:
+                    q_stats = {
+                        "connected": True,
+                        "backend": "supabase_pgvector",
+                        "collection": str(pg_stats.get("table") or "public.phap_luat_chunks"),
+                        "points_count": int(pg_stats["total_chunks"]),
+                        "detail": (
+                            f"Kết nối Supabase Cloud pgvector thành công — "
+                            f"{int(pg_stats['total_documents'])} văn bản / {int(pg_stats['total_chunks']):,} chunks sẵn sàng."
+                        ),
+                    }
+            except Exception:
+                pass
 
         synced = sum(1 for r in rows if r.qdrant_sync_status == "synced")
         failed = sum(1 for r in rows if r.qdrant_sync_status == "failed")

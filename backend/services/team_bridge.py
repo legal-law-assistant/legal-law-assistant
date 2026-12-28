@@ -1407,6 +1407,7 @@ _LEGAL_SCOPE_KEYWORDS = (
     "vi phạm", "quyền", "nghĩa vụ", "tòa án", "khiếu nại", "khởi kiện", "hành chính",
     "bảo hiểm", "lương", "phụ cấp", "thôi việc", "nghỉ việc", "chấm dứt", "sa thải",
     "thai sản", "thừa kế", "hôn nhân", "ly hôn", "tranh chấp", "tài sản", "đất đai",
+    "nhà ở", "sổ đỏ", "chung cư", "thuê nhà", "giao đất", "thu hồi đất", "giấy chứng nhận",
 )
 
 
@@ -1457,6 +1458,29 @@ def run_team_ask(
     runtime_app_mode = "live" if (has_llm_key and has_cloud_store) else "demo"
     if not has_llm_key:
         limitations.append("Thiếu cấu hình khóa LLM (LLM_API_KEY / GOOGLE_API_KEY); kết quả đang ở chế độ đối chiếu văn bản.")
+
+    # Fast-path cho câu chào hỏi / hỏi chức năng (tránh treo 30s+ trong pipeline RAG)
+    if agent_override is None:
+        try:
+            from agent.answer_guards import GREETING_ANSWER, is_greeting_or_capability_query
+
+            if is_greeting_or_capability_query(question):
+                return {
+                    "answer": GREETING_ANSWER,
+                    "citations": [],
+                    "citation_status": "NOT_VALIDATED",
+                    "request_id": eff_request_id,
+                    "conversation_id": eff_conversation_id,
+                    "as_of_date": normalized_as_of,
+                    "app_mode": runtime_app_mode,
+                    "is_mock": False,
+                    "retry_count": 0,
+                    "self_correction_attempts": 0,
+                    "history_used": False,
+                    "limitations": [],
+                }
+        except Exception:
+            pass
 
     token = _CURRENT_AS_OF_DATE.set(normalized_as_of)
     try:

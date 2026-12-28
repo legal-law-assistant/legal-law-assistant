@@ -36,7 +36,7 @@ export function PresentationOverlay({
   return (
     <div className="fixed inset-0 z-30 pointer-events-none">
       {/* Top-Right Presentation Controls */}
-      <div className="fixed top-[74px] right-4 sm:right-6 pointer-events-auto flex items-center gap-2">
+      <div className="fixed top-[74px] right-4 sm:right-6 z-40 pointer-events-auto flex items-center gap-2">
         <button
           type="button"
           onClick={onToggleFullscreen}
@@ -56,7 +56,7 @@ export function PresentationOverlay({
       </div>
 
       {/* Bottom Explanation Card + Timeline */}
-      <div className="fixed bottom-4 inset-x-4 sm:inset-x-8 pointer-events-auto max-w-6xl mx-auto space-y-2.5">
+      <div className="fixed bottom-4 inset-x-4 sm:inset-x-8 pointer-events-auto max-w-6xl max-h-[72vh] overflow-y-auto mx-auto space-y-2.5">
         <div className="glass-panel rounded-2xl p-4 sm:p-5 border border-[#22D3EE]/35 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -153,7 +153,7 @@ export function PresentationOverlay({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectChapter(idx)}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold whitespace-nowrap border transition ${
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold whitespace-nowrap shrink-0 border transition ${
                     active
                       ? 'bg-[#2563EB]/35 border-[#22D3EE] text-white shadow-cyanGlow'
                       : 'bg-[#050E22]/75 border-blue-400/20 text-slate-300 hover:border-blue-400/50'

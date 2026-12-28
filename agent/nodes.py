@@ -139,6 +139,25 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "15 tuoi",
         "14 tuoi",
     ),
+    "dat_dai": (
+        "dat dai",
+        "so do",
+        "giay chung nhan",
+        "quyen su dung dat",
+        "giao dat",
+        "cho thue dat",
+        "thu hoi dat",
+        "tai dinh cu",
+        "dat nong nghiep",
+        "dat o",
+        "nha o",
+        "chung cu",
+        "thue nha",
+        "mua ban nha",
+        "nha o xa hoi",
+        "31/2024",
+        "27/2023",
+    ),
 }
 
 # Gợi ý ánh xạ vấn đề con sang các nhóm văn bản liên quan trong Phụ lục DATA
