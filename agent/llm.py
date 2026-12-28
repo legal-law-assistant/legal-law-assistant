@@ -217,6 +217,10 @@ class OpenAICompatibleClient(BaseLLMClient):
         }
         if self.max_tokens and self.max_tokens > 0:
             payload["max_tokens"] = self.max_tokens
+        if "gpt-oss" in self.model.lower():
+            effort = (os.getenv("LLM_REASONING_EFFORT") or "low").strip().lower()
+            if effort in {"low", "medium", "high"}:
+                payload["reasoning_effort"] = effort
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
@@ -264,14 +268,25 @@ class MultiProviderFallbackLLM(BaseLLMClient):
         self.entries = entries
         self._cooldown_until: dict[str, float] = {}
 
-    def _run_chain(self, call_fn_name: str, system_prompt: str, user_prompt: str) -> Any:
+    def _run_chain(
+        self,
+        call_fn_name: str,
+        system_prompt: str,
+        user_prompt: str,
+        prefer_fast_models: bool = False,
+    ) -> Any:
         logger = logging.getLogger(__name__)
         now = time.monotonic()
         last_exc: Exception | None = None
 
         # Thử trước các model không trong cooldown; nếu tất cả đang cooldown thì vẫn thử lại từ đầu.
         active = [(lbl, cli) for lbl, cli in self.entries if self._cooldown_until.get(lbl, 0.0) <= now]
-        ordered = active if active else self.entries
+        ordered = active if active else list(self.entries)
+        if prefer_fast_models and len(ordered) > 1:
+            fast = [e for e in ordered if ("20b" in e[0].lower() or "8b" in e[0].lower())]
+            rest = [e for e in ordered if e not in fast]
+            if fast:
+                ordered = fast + rest
 
         for label, client in ordered:
             try:
@@ -299,7 +314,8 @@ class MultiProviderFallbackLLM(BaseLLMClient):
         return str(self._run_chain("generate", system_prompt, user_prompt))
 
     def generate_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
-        res = self._run_chain("generate_json", system_prompt, user_prompt)
+        is_light_stage = ("CITATION_VALIDATOR" in system_prompt or "phân rã câu hỏi" in system_prompt)
+        res = self._run_chain("generate_json", system_prompt, user_prompt, prefer_fast_models=is_light_stage)
         return res if isinstance(res, dict) else _parse_json_object(str(res))
 
 
