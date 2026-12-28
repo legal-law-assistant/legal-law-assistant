@@ -982,6 +982,29 @@ def _search_supabase_fts(
         expansions.extend(["không chấp hành hiệu lệnh", "tín hiệu đèn giao thông", "mô tô", "xe gắn máy"])
     if "đất nông nghiệp" in q_low or "giao đất" in q_low or "thời hạn sử dụng đất" in q_low:
         expansions.extend(["50 năm", "thời hạn giao đất", "trực tiếp sản xuất nông nghiệp", "sử dụng đất có thời hạn"])
+
+    # Mở rộng ngữ nghĩa đời thường -> thuật ngữ pháp lý chuẩn (giúp trả lời mọi câu hỏi tự do ngoài 6 câu mẫu)
+    _vi_legal_synonyms: tuple[tuple[tuple[str, ...], list[str]], ...] = (
+        (("sổ đỏ", "sổ hồng"), ["giấy chứng nhận", "quyền sử dụng đất", "tài sản gắn liền"]),
+        (("đất không sổ", "chưa có sổ", "không có giấy tờ"), ["cấp giấy chứng nhận", "không có giấy tờ", "sử dụng đất ổn định"]),
+        (("mua bán đất", "sang tên", "chuyển nhượng đất"), ["chuyển nhượng", "quyền sử dụng đất", "đăng ký biến động"]),
+        (("tách thửa", "chia đất"), ["tách thửa đất", "diện tích tối thiểu", "hợp thửa"]),
+        (("thuê nhà", "chủ nhà", "người thuê", "đuổi ra"), ["hợp đồng thuê nhà ở", "đơn phương chấm dứt", "bên cho thuê", "bên thuê"]),
+        (("đuổi việc", "cho nghỉ việc"), ["đơn phương chấm dứt", "hợp đồng lao động", "sa thải"]),
+        (("tăng ca", "làm thêm"), ["làm thêm giờ", "tiền lương làm thêm"]),
+        (("nghỉ đẻ", "sinh con", "thai sản"), ["chế độ thai sản", "nghỉ việc hưởng", "bảo hiểm xã hội"]),
+        (("nợ lương", "chậm lương", "không trả lương"), ["trả lương", "chậm trả", "lãi suất"]),
+        (("ly hôn", "bỏ nhau", "chia tài sản"), ["ly hôn", "thuận tình", "đơn phương", "chia tài sản chung"]),
+        (("nuôi con", "cấp dưỡng"), ["trực tiếp nuôi con", "nghĩa vụ cấp dưỡng", "sau khi ly hôn"]),
+        (("ngoại tình", "chung sống"), ["chế độ hôn nhân", "một vợ một chồng", "cấm"]),
+        (("đặt cọc", "mất cọc"), ["đặt cọc", "bảo đảm thực hiện nghĩa vụ"]),
+        (("bùng nợ", "vay không trả", "đòi nợ", "vay tiền"), ["hợp đồng vay tài sản", "nghĩa vụ trả nợ", "lãi suất"]),
+        (("bằng lái", "tước bằng"), ["giấy phép lái xe", "trừ điểm", "phục hồi điểm"]),
+        (("học phí", "miễn giảm"), ["miễn", "giảm học phí", "hỗ trợ chi phí học tập"]),
+    )
+    for triggers, syn_terms in _vi_legal_synonyms:
+        if any(tr in q_low for tr in triggers):
+            expansions.extend(syn_terms)
     fts_terms = list(dict.fromkeys(tokens + [t for ex in expansions for t in ex.split() if len(t) >= 2]))[:14]
     candidate_limit = max(int(top_k) * 10, 50)
     rows: list[dict[str, Any]] = []
@@ -1031,6 +1054,35 @@ def _search_supabase_fts(
                             (fts_query, fts_query, candidate_limit),
                         )
                     rows = [dict(r) for r in cur.fetchall()]
+
+                    # 1a) Nếu lọc theo eff_domain trả ít kết quả (< 5) hoặc câu hỏi liên quan liên lĩnh vực
+                    # (VD: "thuê nhà" vừa có trong Bộ luật Dân sự vừa có trong Luật Nhà ở 2023 ở dat_dai),
+                    # mở rộng truy vấn đa lĩnh vực để không bỏ sót văn bản luật chuyên ngành.
+                    if eff_domain and (len(rows) < 5 or any(kw in q_low for kw in ("thuê nhà", "nhà ở", "hợp đồng thuê", "bồi thường", "sổ đỏ", "đất đai"))):
+                        cur.execute(
+                            """
+                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
+                                   ts_rank(
+                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
+                                     to_tsquery('simple', %s)
+                                   ) AS score
+                            FROM public.phap_luat_chunks
+                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
+                                  @@ to_tsquery('simple', %s)
+                            ORDER BY score DESC
+                            LIMIT %s;
+                            """,
+                            (fts_query, fts_query, candidate_limit),
+                        )
+                        seen_broad = {str(r.get("chunk_id") or "") for r in rows}
+                        for extra in cur.fetchall():
+                            ed = dict(extra)
+                            eid = str(ed.get("chunk_id") or "")
+                            if eid and eid not in seen_broad:
+                                seen_broad.add(eid)
+                                rows.append(ed)
 
                     # 1b) Truy vấn cụm từ mở rộng (UNION + dedup theo chunk_id trước rerank)
                     phrase_hints: list[str] = []
@@ -1430,7 +1482,11 @@ _LEGAL_SCOPE_KEYWORDS = (
     "vi phạm", "quyền", "nghĩa vụ", "tòa án", "khiếu nại", "khởi kiện", "hành chính",
     "bảo hiểm", "lương", "phụ cấp", "thôi việc", "nghỉ việc", "chấm dứt", "sa thải",
     "thai sản", "thừa kế", "hôn nhân", "ly hôn", "tranh chấp", "tài sản", "đất đai",
-    "nhà ở", "sổ đỏ", "chung cư", "thuê nhà", "giao đất", "thu hồi đất", "giấy chứng nhận",
+    "nhà ở", "sổ đỏ", "sổ hồng", "chung cư", "thuê nhà", "giao đất", "thu hồi đất",
+    "giấy chứng nhận", "tách thửa", "sang tên", "đuổi việc", "tăng ca", "làm thêm",
+    "nghỉ đẻ", "ngoại tình", "nuôi con", "cấp dưỡng", "đặt cọc", "vay", "nợ", "di chúc",
+    "kết hôn", "khai sinh", "hộ tịch", "công chứng", "thế chấp", "cầm cố", "kiện", "tố cáo",
+    "đăng kiểm", "lương hưu", "thất nghiệp", "học phí", "tuyển sinh", "chủ nhà",
 )
 
 
