@@ -194,6 +194,7 @@ class OpenAICompatibleClient(BaseLLMClient):
         timeout_seconds: float = 30.0,
         fail_fast_on_rate_limit: bool = False,
         extra_headers: dict[str, str] | None = None,
+        max_tokens: int | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
@@ -202,10 +203,11 @@ class OpenAICompatibleClient(BaseLLMClient):
         self.timeout_seconds = timeout_seconds
         self.fail_fast_on_rate_limit = fail_fast_on_rate_limit
         self.extra_headers = dict(extra_headers or {})
+        self.max_tokens = max_tokens
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
         url = f"{self.base_url}/chat/completions"
-        payload = {
+        payload: dict[str, Any] = {
             "model": self.model,
             "temperature": self.temperature,
             "messages": [
@@ -213,6 +215,8 @@ class OpenAICompatibleClient(BaseLLMClient):
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if self.max_tokens and self.max_tokens > 0:
+            payload["max_tokens"] = self.max_tokens
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
@@ -501,30 +505,49 @@ def create_llm_client(config: AgentConfig | None = None) -> BaseLLMClient:
             seen_labels.add(label)
             entries.append((label, client))
 
-    # 1. Groq / OpenAI-compatible primary + model rotation
+    # 1. Groq / OpenAI-compatible primary + multi-key & model rotation
+    raw_max_tok = (os.getenv("LLM_MAX_TOKENS") or "700").strip()
+    max_tokens = int(raw_max_tok) if raw_max_tok.isdigit() and int(raw_max_tok) > 0 else 700
+
     openai_key = cfg.resolve_api_key("openai")
-    groq_key = (os.getenv("GROQ_API_KEY") or "").strip() or (openai_key if "groq.com" in cfg.openai_base_url.lower() else None)
+    groq_keys: list[str] = []
+    for raw_val in (
+        os.getenv("GROQ_API_KEYS") or "",
+        os.getenv("GROQ_API_KEY") or "",
+        openai_key if ("groq.com" in cfg.openai_base_url.lower() and openai_key) else "",
+        os.getenv("GROQ_API_KEY_2") or "",
+        os.getenv("GROQ_API_KEY_3") or "",
+    ):
+        for k in raw_val.split(","):
+            k_clean = k.strip()
+            if k_clean and k_clean not in groq_keys:
+                groq_keys.append(k_clean)
+
     groq_base = "https://api.groq.com/openai/v1"
-    if groq_key:
+    if groq_keys:
         primary_model = cfg.resolve_model_name("openai") if provider == "openai" else None
         groq_models = _csv_env_models(
             "GROQ_FALLBACK_MODELS",
-            ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b"),
+            ("llama-3.1-8b-instant", "qwen/qwen3-32b", "llama-3.3-70b-versatile"),
         )
         if primary_model and not primary_model.startswith("gemini-"):
             groq_models = [primary_model, *[m for m in groq_models if m != primary_model]]
-        for gm in groq_models:
-            _add(
-                f"groq:{gm}",
-                OpenAICompatibleClient(
-                    api_key=groq_key,
-                    model=gm,
-                    base_url=groq_base,
-                    temperature=cfg.temperature,
-                    timeout_seconds=min(cfg.timeout_seconds, 18.0),
-                    fail_fast_on_rate_limit=enable_fallback,
-                ),
-            )
+        # Xoay theo từng API key (Key 1 hết hạn mức -> tự chuyển sang Key 2, ...)
+        for key_idx, gkey in enumerate(groq_keys, start=1):
+            key_tag = f"groq#{key_idx}" if len(groq_keys) > 1 else "groq"
+            for gm in groq_models:
+                _add(
+                    f"{key_tag}:{gm}",
+                    OpenAICompatibleClient(
+                        api_key=gkey,
+                        model=gm,
+                        base_url=groq_base,
+                        temperature=cfg.temperature,
+                        timeout_seconds=min(cfg.timeout_seconds, 18.0),
+                        fail_fast_on_rate_limit=enable_fallback,
+                        max_tokens=max_tokens,
+                    ),
+                )
     elif provider == "openai" and openai_key:
         primary_model = cfg.resolve_model_name("openai")
         _add(
@@ -536,6 +559,7 @@ def create_llm_client(config: AgentConfig | None = None) -> BaseLLMClient:
                 temperature=cfg.temperature,
                 timeout_seconds=cfg.timeout_seconds,
                 fail_fast_on_rate_limit=enable_fallback,
+                max_tokens=max_tokens,
             ),
         )
 
