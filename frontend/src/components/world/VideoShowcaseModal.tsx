@@ -143,7 +143,8 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition"
+              aria-label="Đóng màn hình video"
+              className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition shrink-0"
               title="Đóng màn hình video"
             >
               <X className="w-5 h-5" />
@@ -153,7 +154,7 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
           {/* Stage Player: Real MP4 when available, honest VIDEO COMING SOON storyboard otherwise */}
           <div
             ref={stageRef}
-            className="relative aspect-video overflow-hidden bg-[#080B1E] flex flex-col justify-between"
+            className="relative aspect-video max-h-[52vh] overflow-hidden bg-[#080B1E] flex flex-col justify-between"
             style={{
               background: `radial-gradient(circle at 25% 25%, ${video.accentTo}55 0%, transparent 50%), linear-gradient(135deg, ${video.accentFrom} 0%, #080B1E 100%)`,
             }}
@@ -298,7 +299,7 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
 
             <div className="pt-3 border-t border-blue-400/20">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                Danh sách 5 Video Minh họa Hệ thống
+                Danh sách {VIDEOS.length} Video Minh họa Hệ thống
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {VIDEOS.map((item) => {
