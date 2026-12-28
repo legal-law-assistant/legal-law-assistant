@@ -28,6 +28,7 @@ from agent.text_utils import (
     extract_doc_codes,
     extract_doc_numbers,
     normalize_vi,
+    sanitize_llm_output,
 )
 
 _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -721,7 +722,7 @@ class AgentNodes:
         )
 
         try:
-            generation = self.llm.generate(system_prompt, user_prompt).strip()
+            generation = sanitize_llm_output(self.llm.generate(system_prompt, user_prompt))
         except (GeminiAPIError, httpx.HTTPError) as exc:
             logging.getLogger(__name__).warning("agent_generation_failed error=%s", type(exc).__name__)
             return {**state, "documents": documents, "generation": "", "extracted_citations": [],
