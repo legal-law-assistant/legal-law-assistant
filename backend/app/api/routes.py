@@ -165,7 +165,8 @@ def readiness_check(db: Session = Depends(get_db)) -> JSONResponse:
         pass
 
     checks["supabase"] = "ok" if supa_ok else ("not_configured" if not (os.getenv("SUPABASE_DB_URL") or "").strip() else "unavailable")
-    checks["retrieval"] = "ok" if (supa_ok or qdrant_ok or rag_ok) else "unavailable"
+    # Chỉ báo retrieval=ok khi có nguồn dữ liệu thực tế (Supabase hoặc Qdrant), không dựa vào import module rag
+    checks["retrieval"] = "ok" if (supa_ok or qdrant_ok) else "unavailable"
     checks["rag"] = "ok" if rag_ok else "unavailable"
     checks["agent"] = "ok" if agent_ok else "degraded"
 
