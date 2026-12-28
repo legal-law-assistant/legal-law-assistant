@@ -439,6 +439,11 @@ class AgentNodes:
                 targeted = bool(simple and len(hints) == 1 and len(question) <= 200
                                 and not re.search(r"\b(?:va|hoac|dong thoi|ngoai ra)\b", q_norm)
                                 and question.count("?") <= 1)
+        # Skip optional LLM decomposition for simple single-clause questions to cut latency & TPM usage.
+        if (not targeted and simple and len(question) <= 140 and question.count("?") <= 1
+                and not state.get("history_used")
+                and not re.search(r"\b(?:va|hoac|dong thoi|ngoai ra|nhung|con|mat khac)\b", q_norm)):
+            targeted = True
         # Decomposition is optional; keep time for generation and verification.
         can_decompose = stage_budget("decompose", self.config.timeout_seconds, remaining_seconds()) >= MIN_ATTEMPT
         if not targeted and not isinstance(self.llm, DeterministicLegalLLM) and can_decompose:
@@ -640,7 +645,8 @@ class AgentNodes:
             if state.get("as_of_date"):
                 meta_parts.append(temporal_label(doc))
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
-            context_blocks.append(f"{header}\n{doc.content}")
+            content_body = doc.content if len(doc.content) <= 1800 else (doc.content[:1800].rstrip() + "...")
+            context_blocks.append(f"{header}\n{content_body}")
         context_text = "\n\n".join(context_blocks)
 
         issues_summary = "\n".join(f"- {iss.description}" for iss in issues) if issues else f"- {question}"
