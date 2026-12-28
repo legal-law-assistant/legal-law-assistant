@@ -167,6 +167,10 @@ export function LegalAiWorldExperience() {
             ? Number(summaryRes.value?.qdrant_corpus?.total_chunks || 0)
             : mappedDocs.reduce((acc, item) => acc + (item.chunk_count || 0), 0);
         setTotalChunks(supaChunks);
+      } else if (isLiveMode) {
+        // Trong chế độ LIVE, tuyệt đối không fallback sang dữ liệu local/packaged nếu Supabase chưa phản hồi
+        setDocuments([]);
+        setTotalChunks(0);
       } else if (localDocs.length > 0) {
         setDocuments(localDocs);
         setTotalChunks(localChunks);
