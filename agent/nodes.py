@@ -645,7 +645,7 @@ class AgentNodes:
             if state.get("as_of_date"):
                 meta_parts.append(temporal_label(doc))
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
-            content_body = doc.content if len(doc.content) <= 1800 else (doc.content[:1800].rstrip() + "...")
+            content_body = doc.content if len(doc.content) <= 1200 else (doc.content[:1200].rstrip() + "...")
             context_blocks.append(f"{header}\n{content_body}")
         context_text = "\n\n".join(context_blocks)
 
@@ -695,7 +695,7 @@ class AgentNodes:
             "Không dùng bảng hoặc tiêu đề chứa khẳng định pháp lý thay cho trích dẫn từng ý.\n"
             "11. Nếu hỏi mức phạt, phải nêu số tiền, điều kiện vi phạm và phương tiện nếu có evidence; "
             "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung.\n"
-            "12. Trả lời đúng trọng tâm; không thêm ví dụ, đối tượng khác hoặc kết luận lặp lại "
+            "12. Trả lời ngắn gọn, súc tích, đúng trọng tâm (tối đa 4-6 gạch đầu dòng); không thêm ví dụ, đối tượng khác hoặc kết luận lặp lại "
             "nếu không cần thiết. Giữ điều kiện, ngoại lệ và các nguồn cần thiết để tránh hiểu nhầm."
         )
         context = prompt_context(state)
