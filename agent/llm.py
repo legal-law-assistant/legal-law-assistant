@@ -283,7 +283,7 @@ class MultiProviderFallbackLLM(BaseLLMClient):
         active = [(lbl, cli) for lbl, cli in self.entries if self._cooldown_until.get(lbl, 0.0) <= now]
         ordered = active if active else list(self.entries)
         if prefer_fast_models and len(ordered) > 1:
-            fast = [e for e in ordered if ("20b" in e[0].lower() or "8b" in e[0].lower())]
+            fast = [e for e in ordered if ("-20b" in e[0].lower() or "-8b" in e[0].lower())]
             rest = [e for e in ordered if e not in fast]
             if fast:
                 ordered = fast + rest
