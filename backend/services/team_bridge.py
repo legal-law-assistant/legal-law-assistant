@@ -887,6 +887,27 @@ def _detect_legal_domain(query: str) -> str | None:
             ("tòa án", 2),
             ("hợp đồng", 1),
         ),
+        "dat_dai": (
+            ("luật đất đai", 5),
+            ("31/2024/qh15", 5),
+            ("luật nhà ở", 5),
+            ("27/2023/qh15", 5),
+            ("giao đất nông nghiệp", 4),
+            ("thời hạn sử dụng đất", 4),
+            ("thời hạn giao đất", 4),
+            ("giấy chứng nhận quyền sử dụng đất", 4),
+            ("quyền sử dụng đất", 4),
+            ("thu hồi đất", 3),
+            ("tái định cư", 3),
+            ("đất nông nghiệp", 3),
+            ("giao đất", 3),
+            ("cho thuê đất", 3),
+            ("nhà ở xã hội", 3),
+            ("sổ đỏ", 3),
+            ("đất đai", 3),
+            ("nhà ở", 2),
+            ("chung cư", 2),
+        ),
     }
 
     scores: dict[str, int] = {}
@@ -959,6 +980,8 @@ def _search_supabase_fts(
         expansions.extend(["lộ trình", "điều kiện lao động bình thường", "tuổi nghỉ hưu thấp nhất"])
     if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
         expansions.extend(["không chấp hành hiệu lệnh", "tín hiệu đèn giao thông", "mô tô", "xe gắn máy"])
+    if "đất nông nghiệp" in q_low or "giao đất" in q_low or "thời hạn sử dụng đất" in q_low:
+        expansions.extend(["50 năm", "thời hạn giao đất", "trực tiếp sản xuất nông nghiệp", "sử dụng đất có thời hạn"])
     fts_terms = list(dict.fromkeys(tokens + [t for ex in expansions for t in ex.split() if len(t) >= 2]))[:14]
     candidate_limit = max(int(top_k) * 10, 50)
     rows: list[dict[str, Any]] = []
