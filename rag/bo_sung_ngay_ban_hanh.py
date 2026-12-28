@@ -46,7 +46,8 @@ def hop_le_iso_date(value: str) -> bool:
 
 
 def trich_ngay(header: str) -> str:
-    m = RE_NGAY.search(header or "")
+    # Ngày sau "Căn cứ" là của văn bản được viện dẫn, không phải của văn bản này
+    m = RE_NGAY.search(re.split(r"(?m)^\s*Căn cứ\b", header or "")[0])
     if not m:
         return ""
     d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))

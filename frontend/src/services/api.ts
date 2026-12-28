@@ -205,12 +205,62 @@ export function extractErrorMessage(payload: unknown, status: number): string {
 
 export async function apiFetch<T>(
   path: string,
+  init?: RequestInit & { timeoutMs?: number; retries?: number }
+): Promise<T> {
+  const method = (init?.method || 'GET').toUpperCase();
+  const maxRetries = method === 'GET' ? (init?.retries ?? 2) : 0;
+  const retryDelays = [1500, 3500];
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      return await _apiFetchOnce<T>(path, init);
+    } catch (err: any) {
+      const isTransient =
+        err instanceof ApiClientError &&
+        !err.isAborted &&
+        (err.isNetworkError || err.isTimeout || err.status === 502 || err.status === 503 || err.status === 504);
+      if (!isTransient || attempt >= maxRetries || init?.signal?.aborted) {
+        throw err;
+      }
+      const delayMs = retryDelays[Math.min(attempt, retryDelays.length - 1)];
+      await new Promise<void>((resolve) => {
+        const id = setTimeout(resolve, delayMs);
+        if (init?.signal) {
+          init.signal.addEventListener('abort', () => {
+            clearTimeout(id);
+            resolve();
+          }, { once: true });
+        }
+      });
+      if (init?.signal?.aborted) {
+        throw new ApiClientError('Yêu cầu đã bị hủy.', { isAborted: true });
+      }
+    }
+  }
+  throw new ApiClientError('Không thể kết nối tới máy chủ tra cứu.', { isNetworkError: true });
+}
+
+async function _apiFetchOnce<T>(
+  path: string,
   init?: RequestInit & { timeoutMs?: number }
 ): Promise<T> {
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const token = getStoredToken();
   const baseHeaders: Record<string, string> = isFormData ? {} : { 'Content-Type': 'application/json' };
-  if (token) baseHeaders['Authorization'] = `Bearer ${token}`;
+  if (token) {
+    baseHeaders['Authorization'] = `Bearer ${token}`;
+  } else if (typeof window !== 'undefined') {
+    const gKey = 'legal_ai_guest_session_id';
+    let guestId = window.sessionStorage.getItem(gKey);
+    if (!guestId) {
+      guestId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `guest-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+      window.sessionStorage.setItem(gKey, guestId);
+    }
+    baseHeaders['X-Guest-Session'] = guestId;
+  }
 
   const method = (init?.method || 'GET').toUpperCase();
   // Không hạ timeout xuống 10s (bảo toàn ngân sách exact_evidence >=12s cho Agent/Gemini)

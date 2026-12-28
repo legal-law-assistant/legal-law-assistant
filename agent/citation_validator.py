@@ -23,6 +23,7 @@ from agent.answer_guards import (
     article_clause_pairs, clause_numbers, is_outside_supported_scope, money_amounts, requests_fine_amount,
 )
 from agent.exact_evidence import exact_claim_error
+from agent.education_evidence import education_kind, education_missing, leading_refusal
 from agent.schemas import (
     CitationItem,
     CitationStatus,
@@ -572,6 +573,15 @@ class CitationValidator:
                 suggested_queries=[question] if question else [],
             )
 
+        # An outright refusal cannot be made VALID by citing unrelated provisions.
+        # A later caveat in a substantive answer remains subject to normal checks.
+        if leading_refusal(gen_text):
+            return ValidationResult(is_valid=False, status="NOT_VALIDATED",
+                reason="Hệ thống từ chối trả lời; trích dẫn kèm theo không chứng minh đã trả lời câu hỏi.",
+                missing_aspects=["Cần câu trả lời trực tiếp có chứng cứ phù hợp."],
+                suggested_queries=[question] if question else [],
+                citation_accuracy=0.0, citation_completeness=0.0)
+
         # Nếu là câu trả lời từ chối trung thực ("Không đủ thông tin...") khi tài liệu không khớp
         if (is_refusal and not extract_article_refs(gen_text) and not extract_source_indices(gen_text)
                 and not extract_doc_numbers(gen_text) and not extract_doc_codes(gen_text) and not money_amounts(gen_text)):
@@ -749,6 +759,16 @@ class CitationValidator:
                 missing_aspects.append("Câu hỏi yêu cầu mức tiền phạt nhưng chưa có mức tiền được evidence hỗ trợ.")
                 suggested_queries.append(question + " mức tiền phạt cụ thể")
 
+        # Coverage gates only reject incomplete current-law standalone answers.
+        # They never grant VALID; normal semantic verification remains required.
+        if not as_of_date and not current_question:
+            education_gaps = education_missing(education_kind(question), claim_verifications, chunks)
+            if education_gaps:
+                missing_required_answer = True
+                missing_aspects.extend(education_gaps)
+                if question:
+                    suggested_queries.append(question)
+
         # A missing/malformed semantic verdict is not a positive verdict.
         semantic_unavailable = False
         semantic_rejected = False
@@ -761,9 +781,12 @@ class CitationValidator:
                 temporal_kwargs["current_question"] = current_question
             llm_verdict = (self._run_llm_validation(gen_text, chunks, question=question, partial_answer=True, **temporal_kwargs)
                            if partial_answer else self._run_llm_validation(gen_text, chunks, question=question, **temporal_kwargs))
-            if (not llm_verdict or not isinstance(llm_verdict.get("is_valid"), bool)
-                    or (partial_answer and (not isinstance(llm_verdict.get("unsupported_claims"), list)
-                                           or not isinstance(llm_verdict.get("reason"), str)))):
+            # Require the same complete verdict schema for full and partial answers.
+            # An isolated {"is_valid": true} is not a completed semantic review.
+            if (not isinstance(llm_verdict, dict) or not isinstance(llm_verdict.get("is_valid"), bool)
+                    or not isinstance(llm_verdict.get("reason"), str)
+                    or not isinstance(llm_verdict.get("unsupported_claims"), list)
+                    or any(not isinstance(c, str) for c in llm_verdict["unsupported_claims"])):
                 semantic_unavailable = True
                 missing_aspects.append("LLM Validator: không nhận được kết quả xác minh hợp lệ.")
             elif not llm_verdict["is_valid"] or llm_verdict.get("unsupported_claims"):
@@ -1375,7 +1398,7 @@ class CitationValidator:
     ) -> dict[str, Any] | None:
         """Gọi LLM kiểm tra đối chiếu ngữ nghĩa mức sâu (semantic entailment)."""
         docs_text = "\n\n".join(
-            f"[Nguồn {i + 1}] ({ch.document_name} | {ch.document_number or ''} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''} | phan={ch.phan}{(' | tên Điều=' + ch.topic) if (ch.metadata or {}).get('agent_exact_kind') and ch.topic else ''}):\n{ch.content}"
+            f"[Nguồn {i + 1}] ({ch.document_name} | {ch.document_number or ''} [{ch.doc_code}] - {ch.article or ''} {ch.clause or ''} {ch.point or ''} | phan={ch.phan}{(' | tên Điều=' + ch.topic) if ch.topic else ''}{(' | tên Phần=' + ch.ten_phan) if ch.phan and ch.ten_phan else ''}):\n{ch.content}"
             for i, ch in enumerate(chunks)
         )
         system_prompt = (
@@ -1385,7 +1408,11 @@ class CitationValidator:
             "Chỉ đánh dấu is_valid=true khi mọi khẳng định pháp lý và Điều/Khoản "
             "đều được nguồn hỗ trợ chính xác. Câu trả lời phải giải quyết trực tiếp câu hỏi; "
             "kiểm tra mức tiền, điều kiện vi phạm và loại phương tiện nếu được hỏi. "
-            "Nếu không đủ evidence hoặc câu trả lời chỉ nêu quy định chung thì is_valid=false."
+            "Nếu không đủ evidence hoặc câu trả lời chỉ nêu quy định chung thì is_valid=false. "
+            "Dùng đúng số hiệu, tên Điều, Khoản, Điểm và Phần của từng nguồn; "
+            "Điều luật được nhắc chéo trong nguyên văn không phải căn cứ trực tiếp riêng. "
+            "Phân biệt điều kiện áp dụng, ngoại lệ, chủ thể và đơn vị ngày/ngày làm việc. "
+            "Luôn trả đủ ba trường JSON; unsupported_claims là mảng chuỗi, không phải văn bản tự do."
         )
         if partial_answer:
             system_prompt = system_prompt.replace(
@@ -1429,6 +1456,8 @@ class CitationValidator:
         allowed_domains: Sequence[str] | None = None,
     ) -> list[CitationItem]:
         """Tạo danh sách CitationItem chuẩn hóa tương thích backend/schemas.py."""
+        if leading_refusal(generation):
+            return []
         chunks = _coerce_chunks(documents)
         if not chunks:
             return []

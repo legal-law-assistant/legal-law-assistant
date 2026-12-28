@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
@@ -357,15 +357,21 @@ def update_app_mode(
 # ---------------------------------------------------------------------------
 @router.post("/api/chat", response_model=ChatResponse, tags=["Legal Chat"])
 def chat_endpoint(
+    http_request: Request,
     payload: ChatRequest,
     current_user: UserORM | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
-    return process_chat(db, payload, current_user=current_user)
+    from backend.app.services.chat_service import resolve_principal_scope
+
+    guest_header = http_request.headers.get("X-Guest-Session") if http_request is not None else None
+    principal_scope = resolve_principal_scope(current_user, guest_header)
+    return process_chat(db, payload, current_user=current_user, principal_scope=principal_scope)
 
 
 @router.post("/api/v1/ask", tags=["Legal Chat"])
 def ask_v1_endpoint(
+    http_request: Request,
     request: dict[str, Any] = Body(...),
     current_user: UserORM | None = Depends(get_current_user_optional),
     db: Session = Depends(get_db),
@@ -380,11 +386,13 @@ def ask_v1_endpoint(
     from backend.services.chat_service import answer_question
     from backend.app.services.chat_service import (
         IdempotencyConflictError,
+        IdempotencyInProgressError,
         acquire_inflight_slot,
         find_existing_ask_v1_turn,
         load_server_conversation_history,
         persist_ask_v1_turn,
         release_inflight_slot,
+        resolve_principal_scope,
     )
     import logging as _logging
 
@@ -398,11 +406,20 @@ def ask_v1_endpoint(
             detail=[{"loc": list(e.get("loc", ())), "msg": e.get("msg", "Dữ liệu không hợp lệ")} for e in exc.errors()],
         ) from exc
 
-    # 1. Chống gửi trùng request_id trong DB (kiểm tra cả user_id và nội dung câu hỏi/as_of_date)
+    guest_header = http_request.headers.get("X-Guest-Session") if http_request is not None else None
+    principal_scope = resolve_principal_scope(current_user, guest_header)
+
+    # 1. Chống gửi trùng request_id trong DB (kiểm tra user_id, principal_scope, question, conversation_id, as_of_date)
     if req.request_id:
         try:
             existing = find_existing_ask_v1_turn(
-                db, req.request_id, current_user, question=req.question, as_of_date=req.as_of_date
+                db,
+                req.request_id,
+                current_user,
+                principal_scope=principal_scope,
+                question=req.question,
+                as_of_date=req.as_of_date,
+                conversation_id=req.conversation_id,
             )
         except IdempotencyConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -411,10 +428,29 @@ def ask_v1_endpoint(
 
     # 1b. Single-flight lock cho các request ĐỒNG THỜI cùng request_id -> chỉ gọi Agent/Gemini đúng 1 lần
     try:
-        is_leader, slot = acquire_inflight_slot(req.request_id, current_user, req.question, req.as_of_date)
-    except IdempotencyConflictError as exc:
+        is_leader, slot = acquire_inflight_slot(
+            req.request_id,
+            current_user,
+            req.question,
+            req.as_of_date,
+            conversation_id=req.conversation_id,
+            principal_scope=principal_scope,
+        )
+    except (IdempotencyConflictError, IdempotencyInProgressError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not is_leader and slot is not None:
+        if req.request_id:
+            existing_after = find_existing_ask_v1_turn(
+                db,
+                req.request_id,
+                current_user,
+                principal_scope=principal_scope,
+                question=req.question,
+                as_of_date=req.as_of_date,
+                conversation_id=req.conversation_id,
+            )
+            if existing_after is not None:
+                return AskResponse(**existing_after)
         return AskResponse(**slot)
 
     try:
@@ -446,6 +482,7 @@ def ask_v1_endpoint(
                 current_user=current_user,
                 elapsed_ms=elapsed_ms,
                 as_of_date=req.as_of_date,
+                principal_scope=principal_scope,
             )
             resp_dict["history_saved"] = True
             resp_dict["history_save_error"] = None
@@ -455,10 +492,10 @@ def ask_v1_endpoint(
             resp_dict["history_saved"] = False
             resp_dict["history_save_error"] = "Không thể lưu lịch sử vào cơ sở dữ liệu; câu trả lời hiện tại vẫn được giữ nguyên."
 
-        release_inflight_slot(req.request_id, current_user, slot, result=resp_dict)
+        release_inflight_slot(req.request_id, current_user, slot, principal_scope=principal_scope, result=resp_dict)
         return AskResponse(**resp_dict)
     except Exception as exc:
-        release_inflight_slot(req.request_id, current_user, slot, error=exc)
+        release_inflight_slot(req.request_id, current_user, slot, principal_scope=principal_scope, error=exc)
         raise
 
 

@@ -13,6 +13,7 @@ Cách chấm:
   * Recall@K = số câu trúng trong top K / số câu có đáp án.  MRR = trung bình của 1/hạng trúng đầu tiên (0 nếu không trúng).
   * Câu loai=ngoai_pham_vi (đáp án rỗng) không tính vào Recall/MRR; chỉ ghi điểm tương đồng cao nhất để tham khảo.
 Đầu ra: data/reports/danh_gia_recall.md (tóm tắt) và data/reports/danh_gia_recall.csv (từng câu).
+Thêm --as-of-date YYYY-MM-DD để đo khi lọc theo ngày hiệu lực.
 Mặc định lọc theo cột linh_vuc như khi Agent gọi; thêm --khong-loc-linh-vuc để tìm trên toàn bộ 4 lĩnh vực (khó hơn).
 """
 from __future__ import annotations
@@ -66,6 +67,7 @@ def main():
     ap.add_argument("--cau-hinh", default="data/chunks/qdrant_cau_hinh.json")
     ap.add_argument("--out", default="data/reports")
     ap.add_argument("--khong-loc-linh-vuc", action="store_true", help="bỏ lọc lĩnh vực, tìm trên toàn bộ dữ liệu")
+    ap.add_argument("--as-of-date", default=None, help="chỉ tìm quy định có hiệu lực tại ngày này (YYYY-MM-DD)")
     a = ap.parse_args()
 
     cau_hoi = doc_cau_hoi(a.cau_hoi)
@@ -73,7 +75,7 @@ def main():
     chi_tiet, nhom, chat = [], defaultdict(list), defaultdict(list)
     for i, c in enumerate(cau_hoi, 1):
         lv = None if (a.khong_loc_linh_vuc or c["linh_vuc"] in ("-", "")) else c["linh_vuc"]
-        kq = tim_kiem(c["cau_hoi"], k=a.k_max, linh_vuc=lv, cau_hinh=a.cau_hinh)
+        kq = tim_kiem(c["cau_hoi"], k=a.k_max, linh_vuc=lv, cau_hinh=a.cau_hinh, as_of_date=a.as_of_date)
         dap_an = tap_dap_an(c["dap_an"])
         top1 = kq[0]["diem_tuong_dong"] if kq else 0.0
         if not dap_an:
@@ -113,7 +115,7 @@ def main():
     kem = [c for c in chi_tiet if c["hang"] == f">{a.k_max}"]
     ngoai = [c for c in chi_tiet if c["loai"] == "ngoai_pham_vi"]
     md = ["# Kết quả đánh giá truy xuất", "",
-          f"Bộ câu hỏi: `{a.cau_hoi}`; K tối đa {a.k_max}; lọc lĩnh vực: {'không' if a.khong_loc_linh_vuc else 'có'}.", "",
+          f"Bộ câu hỏi: `{a.cau_hoi}`; K tối đa {a.k_max}; lọc lĩnh vực: {'không' if a.khong_loc_linh_vuc else 'có'}; as_of_date: {a.as_of_date or 'không'}.", "",
           "## Chấm theo Điều (đúng số hiệu và Điều; chunk nào của Điều cũng tính)", "", *dong, "",
           "## Chấm CHẶT (đúng Điều và chunk chứa từ khóa đáp án; dùng số này để báo cáo)", "", *dong_chat, "",
           "## Câu không trúng trong top K (chấm theo Điều)", ""]

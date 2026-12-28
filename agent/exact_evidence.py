@@ -11,6 +11,8 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
+from agent.education_evidence import (ARTICLES, EDUCATION_KINDS, education_kind, choose_education_rows)
+
 logger = logging.getLogger(__name__)
 
 
@@ -34,6 +36,10 @@ def target_for(question: str, domains: list[str], multi: bool = False) -> Target
     if (multi or re.search(r'\b(?:dong thoi|ngoai ra|mat khac|so sanh|con neu|va neu|nhung neu)\b', q)
             or re.search(r'\b(?:19|20)\d{2}\b', q)):
         return None
+    if domains == ['giao_duc']:
+        kind = education_kind(question)
+        if kind:
+            return Target(kind, 'giao_duc', ARTICLES[kind])
     if (domains == ['giao_thong'] and re.search(r'\b(?:xe may|xe mo to|mo to|xe gan may)\b', q)
             and re.search(r'\b(?:vuot den do|vuot den tin hieu do|khong chap hanh hieu lenh cua den tin hieu giao thong)\b', q)
             and re.search(r'\b(?:muc (?:tien )?phat|phat (?:tien )?bao nhieu|bi phat|xu phat)\b', q)
@@ -87,6 +93,8 @@ def choose_rows(target: Target, rows: list[dict]) -> list[dict]:
     Keep full original content and original chunk_id, never manufacture a quote.
     """
     candidates = [r for r in rows if r.get('chunk_id') and r.get('linh_vuc') == target.domain and body(r).strip() and main_part(r)]
+    if target.kind in EDUCATION_KINDS:
+        return choose_education_rows(target.kind, candidates)
     if target.kind == 'traffic_signal':
         # Article 7 title establishes the vehicle, clause body establishes both fine and conduct.
         selected = []

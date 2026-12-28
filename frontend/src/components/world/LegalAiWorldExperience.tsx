@@ -119,32 +119,71 @@ export function LegalAiWorldExperience() {
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
+    const retryDelays = [2000, 4000, 8000];
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    // Tải song song dữ liệu cốt lõi trước (status + documents), sau đó lazy-load câu hỏi & citation report
-    Promise.allSettled([
-      legalApi.getStatus(signal),
-      legalApi.getLegalDocuments('', signal),
-      legalApi.getAllQuestions(),
-      legalApi.getCitationReport(signal),
-      legalApi.getTeamDataSummary(),
-      legalApi.getQdrantDocuments(),
-      legalApi.getTeamEvalQuestions(),
-    ]).then(([statusRes, docsRes, qRes, citRes, summaryRes, qDocsRes, evalQRes]) => {
+    const sleepWithAbort = (ms: number) =>
+      new Promise<boolean>((resolve) => {
+        if (signal.aborted) {
+          resolve(false);
+          return;
+        }
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          resolve(!signal.aborted);
+        }, ms);
+      });
+
+    const bootstrap = async () => {
+      setIsLoadingData(true);
+      let statusData: Awaited<ReturnType<typeof legalApi.getStatus>> | null = null;
+
+      // Giai đoạn 1: Kiểm tra /api/status trước với retry có giới hạn (2s, 4s, 8s) cho cold start
+      for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+        if (signal.aborted) return;
+        try {
+          statusData = await legalApi.getStatus(signal);
+          break;
+        } catch {
+          if (signal.aborted) return;
+          if (attempt < retryDelays.length) {
+            const keepGoing = await sleepWithAbort(retryDelays[attempt]);
+            if (!keepGoing) return;
+          }
+        }
+      }
+
       if (signal.aborted) return;
-      if (statusRes.status === 'fulfilled') {
-        setBackendOnline(true);
-        setAppMode(statusRes.value.app_mode);
-        setRuntimeHealth(deriveRuntimeHealthState(statusRes.value, true));
-      } else {
+      if (!statusData) {
         setBackendOnline(false);
         setRuntimeHealth('offline');
+        setDocuments([]);
+        setTotalChunks(0);
+        setIsLoadingData(false);
+        return;
       }
-      const localDocs = docsRes.status === 'fulfilled' ? docsRes.value.items || [] : [];
-      const localChunks = docsRes.status === 'fulfilled' ? docsRes.value.total_chunks || 0 : 0;
-      if (localDocs.length > 0) {
-        setDocuments(localDocs);
-        setTotalChunks(localChunks);
-      } else if (qDocsRes.status === 'fulfilled' && Array.isArray(qDocsRes.value?.items) && qDocsRes.value.items.length > 0) {
+
+      const isLiveMode = statusData.app_mode === 'live';
+      setBackendOnline(true);
+      setAppMode(statusData.app_mode);
+      setRuntimeHealth(deriveRuntimeHealthState(statusData, true));
+
+      // Giai đoạn 2: Tải dữ liệu corpus Supabase (chỉ gọi local docs khi KHÔNG phải LIVE)
+      const [summaryRes, qDocsRes, docsRes] = await Promise.allSettled([
+        legalApi.getTeamDataSummary(),
+        legalApi.getQdrantDocuments(),
+        isLiveMode ? Promise.resolve(null) : legalApi.getLegalDocuments('', signal),
+      ]);
+      if (signal.aborted) return;
+
+      const hasSupaDocs =
+        qDocsRes.status === 'fulfilled' && Array.isArray(qDocsRes.value?.items) && qDocsRes.value.items.length > 0;
+      const localDocs =
+        !isLiveMode && docsRes.status === 'fulfilled' && docsRes.value ? docsRes.value.items || [] : [];
+      const localChunks =
+        !isLiveMode && docsRes.status === 'fulfilled' && docsRes.value ? docsRes.value.total_chunks || 0 : 0;
+
+      if (hasSupaDocs && (isLiveMode || localDocs.length === 0)) {
         const mappedDocs: LegalDocumentSummary[] = qDocsRes.value.items.map((d: any, idx: number) => ({
           document_id: String(d.file_goc || `supa_${idx}`),
           title: String(d.ten_van_ban || d.file_goc || 'Văn bản pháp luật'),
@@ -167,35 +206,56 @@ export function LegalAiWorldExperience() {
             ? Number(summaryRes.value?.qdrant_corpus?.total_chunks || 0)
             : mappedDocs.reduce((acc, item) => acc + (item.chunk_count || 0), 0);
         setTotalChunks(supaChunks);
-      }
-      const localQs = qRes.status === 'fulfilled' ? qRes.value.items || [] : [];
-      const localQTotal = qRes.status === 'fulfilled' ? qRes.value.total_questions || 0 : 0;
-      if (localQs.length > 0) {
-        setQuestions(localQs);
-        setTotalQuestions(localQTotal);
-      } else if (evalQRes.status === 'fulfilled' && Array.isArray(evalQRes.value?.items) && evalQRes.value.items.length > 0) {
-        const mappedQs: QuestionItem[] = evalQRes.value.items.map((q: any, idx: number) => ({
-          id: String(q.id || `eval_${idx}`),
-          question_code: q.id ? String(q.id) : null,
-          domain: String(q.domain || q.linh_vuc || 'tong_hop'),
-          category_id: idx + 1,
-          category_name: String(q.category || 'Pháp luật'),
-          difficulty: String(q.category || 'Medium'),
-          question: String(q.question || ''),
-          source_file: 'eval_questions',
-        }));
-        setQuestions(mappedQs);
-        setTotalQuestions(Number(evalQRes.value.total || mappedQs.length));
-      } else if (summaryRes.status === 'fulfilled') {
-        setTotalQuestions(Number(summaryRes.value?.agent_branch?.eval_questions_count || 0));
-      }
-      if (citRes.status === 'fulfilled') {
-        setCitationReport(citRes.value);
+      } else if (isLiveMode) {
+        // Trong chế độ LIVE, tuyệt đối không fallback sang dữ liệu local/packaged nếu Supabase chưa phản hồi
+        setDocuments([]);
+        setTotalChunks(0);
+      } else if (localDocs.length > 0) {
+        setDocuments(localDocs);
+        setTotalChunks(localChunks);
       }
       setIsLoadingData(false);
-    });
 
-    return () => controller.abort();
+      // Giai đoạn 3: Lazy-load câu hỏi mẫu và báo cáo trích dẫn ở nền (không chặn UI)
+      Promise.allSettled([
+        legalApi.getAllQuestions(),
+        legalApi.getCitationReport(signal),
+        legalApi.getTeamEvalQuestions(),
+      ]).then(([qRes, citRes, evalQRes]) => {
+        if (signal.aborted) return;
+        const localQs = qRes.status === 'fulfilled' ? qRes.value.items || [] : [];
+        const localQTotal = qRes.status === 'fulfilled' ? qRes.value.total_questions || 0 : 0;
+        if (localQs.length > 0) {
+          setQuestions(localQs);
+          setTotalQuestions(localQTotal);
+        } else if (evalQRes.status === 'fulfilled' && Array.isArray(evalQRes.value?.items) && evalQRes.value.items.length > 0) {
+          const mappedQs: QuestionItem[] = evalQRes.value.items.map((q: any, idx: number) => ({
+            id: String(q.id || `eval_${idx}`),
+            question_code: q.id ? String(q.id) : null,
+            domain: String(q.domain || q.linh_vuc || 'tong_hop'),
+            category_id: idx + 1,
+            category_name: String(q.category || 'Pháp luật'),
+            difficulty: String(q.category || 'Medium'),
+            question: String(q.question || ''),
+            source_file: 'eval_questions',
+          }));
+          setQuestions(mappedQs);
+          setTotalQuestions(Number(evalQRes.value.total || mappedQs.length));
+        } else if (summaryRes.status === 'fulfilled') {
+          setTotalQuestions(Number(summaryRes.value?.agent_branch?.eval_questions_count || 0));
+        }
+        if (citRes.status === 'fulfilled') {
+          setCitationReport(citRes.value);
+        }
+      });
+    };
+
+    bootstrap();
+
+    return () => {
+      controller.abort();
+      if (retryTimer) clearTimeout(retryTimer);
+    };
   }, []);
 
   const focusZone = useCallback(

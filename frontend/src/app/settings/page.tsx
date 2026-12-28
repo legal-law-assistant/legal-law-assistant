@@ -6,13 +6,24 @@ import type { SystemStatusResponse } from '../../types/legal';
 
 export default function SettingsPage() {
   const [status, setStatus] = useState<SystemStatusResponse | null>(null);
+  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadStatus = () => {
+    setLoading(true);
+    setError(null);
     legalApi
       .getStatus()
-      .then(setStatus)
-      .catch((err: Error) => setError(err.message));
+      .then((res) => {
+        setStatus(res);
+        setError(null);
+      })
+      .catch((err: Error) => setError(err.message))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadStatus();
   }, []);
 
   const services = status
@@ -24,16 +35,32 @@ export default function SettingsPage() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-lg font-bold text-[#0F2544]">Cài đặt & Trạng thái Hệ thống</h1>
-          <p className="text-sm text-[#6B7788]">
-            Chế độ hiện tại: <strong>{status?.app_mode?.toUpperCase() || '...'}</strong>
+          <p className="text-sm text-slate-600">
+            Chế độ hiện tại:{' '}
+            <strong>{status?.app_mode?.toUpperCase() || (loading ? 'Đang kết nối...' : 'Chưa xác định')}</strong>
             {status?.software_version ? ` · v${status.software_version}` : ''}
           </p>
         </div>
+        <button
+          type="button"
+          onClick={loadStatus}
+          disabled={loading}
+          className="px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 bg-slate-50 text-[#0F2544] hover:bg-slate-100 disabled:opacity-60"
+        >
+          {loading ? 'Đang tải...' : 'Làm mới trạng thái'}
+        </button>
       </div>
 
       {error && (
-        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-800">
-          Không kết nối được FastAPI Backend: {error}
+        <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs font-medium text-rose-800 flex flex-wrap items-center justify-between gap-2">
+          <span>Không kết nối được FastAPI Backend: {error}</span>
+          <button
+            type="button"
+            onClick={loadStatus}
+            className="px-2.5 py-1 rounded bg-rose-700 text-white text-[11px] font-semibold hover:bg-rose-800"
+          >
+            Thử lại
+          </button>
         </div>
       )}
 

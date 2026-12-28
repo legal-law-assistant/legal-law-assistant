@@ -14,16 +14,46 @@ logger = logging.getLogger(__name__)
 
 
 class IdempotencyConflictError(ValueError):
-    """Cùng request_id nhưng khác người dùng hoặc khác nội dung câu hỏi / ngày hiệu lực."""
+    """Cùng request_id nhưng khác người dùng hoặc khác nội dung câu hỏi / conversation_id / ngày hiệu lực."""
+
+
+class IdempotencyInProgressError(RuntimeError):
+    """Yêu cầu gốc cùng request_id vẫn đang chạy khi follower hết thời gian chờ."""
 
 
 _INFLIGHT_LOCK = threading.Lock()
 _INFLIGHT_SLOTS: dict[tuple[str, str], dict] = {}
 
 
-def _request_fingerprint(question: str, as_of_date: str | None) -> str:
-    norm = f"{(question or '').strip()}|{(as_of_date or '').strip()}"
+def _request_fingerprint(
+    question: str,
+    as_of_date: str | None,
+    conversation_id: str | None = None,
+) -> str:
+    norm = f"{(question or '').strip()}|{(as_of_date or '').strip()}|{(conversation_id or '').strip()}"
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()
+
+
+def resolve_principal_scope(
+    current_user: UserORM | None,
+    guest_session_header: str | None = None,
+) -> str:
+    """
+    Trả về định danh scope duy nhất cho người dùng đăng nhập hoặc phiên khách:
+    - Đã đăng nhập: `user:<user_id>` (chỉ tin JWT đã xác thực ở Backend).
+    - Khách có `X-Guest-Session`: HMAC-SHA256 của token bằng `jwt_secret_key` -> không thể giả mạo scope của khách khác.
+    - Khách không gửi header: scope tạm duy nhất theo request (`guest:anon:<uuid>`) -> không bao giờ dùng chung `"guest"`.
+    """
+    import hmac
+
+    if current_user is not None:
+        return f"user:{current_user.id}"
+    raw_guest = (guest_session_header or "").strip()
+    if raw_guest:
+        secret = get_settings().jwt_secret_key.encode("utf-8")
+        digest = hmac.new(secret, raw_guest.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
+        return f"guest:{digest}"
+    return f"guest:anon:{uuid.uuid4().hex}"
 
 
 def acquire_inflight_slot(
@@ -31,19 +61,26 @@ def acquire_inflight_slot(
     current_user: UserORM | None,
     question: str,
     as_of_date: str | None,
+    *,
+    conversation_id: str | None = None,
+    principal_scope: str | None = None,
+    wait_timeout: float = 95.0,
 ) -> tuple[bool, dict | None]:
     """
     Single-flight coordinator chống gọi Agent/Gemini trùng khi nhiều request đồng thời gửi cùng request_id:
     - Trả `(True, slot)` cho leader (được phép gọi Agent 1 lần duy nhất).
     - Follower chờ leader hoàn tất rồi nhận lại kết quả `(False, result_dict)` mà không gọi Agent lần 2.
-    - Nếu cùng request_id nhưng khác nội dung câu hỏi/as_of_date -> raise IdempotencyConflictError (HTTP 409).
+    - Nếu leader chưa xong khi hết timeout -> raise IdempotencyInProgressError (KHÔNG để follower tự thành leader mới).
+    - Nếu cùng request_id nhưng khác nội dung câu hỏi / conversation_id / as_of_date -> raise IdempotencyConflictError (HTTP 409).
+    - Lưu ý serverless đa instance: khóa RAM chỉ bảo vệ trong 1 worker process; chưa tự đổi schema Supabase
+      để thêm bảng `idempotency_keys` (BLOCKED — chống trùng xuyên instance hiện dựa vào PK `QueryHistoryORM.id`).
     """
     rid = (request_id or "").strip()
     if not rid:
         return True, None
-    user_scope = current_user.id if current_user is not None else "guest"
+    user_scope = principal_scope or resolve_principal_scope(current_user)
     key = (user_scope, rid)
-    fp = _request_fingerprint(question, as_of_date)
+    fp = _request_fingerprint(question, as_of_date, conversation_id)
 
     with _INFLIGHT_LOCK:
         existing = _INFLIGHT_SLOTS.get(key)
@@ -52,15 +89,23 @@ def acquire_inflight_slot(
             _INFLIGHT_SLOTS[key] = slot
             return True, slot
         if existing["fp"] != fp:
-            raise IdempotencyConflictError("Trùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.")
+            raise IdempotencyConflictError(
+                "Trùng request_id nhưng nội dung câu hỏi, conversation_id hoặc ngày hiệu lực khác nhau."
+            )
         wait_event = existing["event"]
 
-    wait_event.wait(timeout=95.0)
+    finished = wait_event.wait(timeout=wait_timeout)
+    if not finished:
+        raise IdempotencyInProgressError(
+            "Yêu cầu cùng request_id vẫn đang được xử lý. Vui lòng thử lại sau."
+        )
     if existing.get("error") is not None:
         raise existing["error"]
     if existing.get("result") is not None:
         return False, dict(existing["result"])
-    return True, None
+    raise IdempotencyInProgressError(
+        "Yêu cầu cùng request_id đã kết thúc nhưng không có kết quả khả dụng."
+    )
 
 
 def release_inflight_slot(
@@ -68,13 +113,14 @@ def release_inflight_slot(
     current_user: UserORM | None,
     slot: dict | None,
     *,
+    principal_scope: str | None = None,
     result: dict | None = None,
     error: Exception | None = None,
 ) -> None:
     if slot is None:
         return
     rid = (request_id or "").strip()
-    user_scope = current_user.id if current_user is not None else "guest"
+    user_scope = principal_scope or resolve_principal_scope(current_user)
     slot["result"] = dict(result) if isinstance(result, dict) else result
     slot["error"] = error
     slot["event"].set()
@@ -240,33 +286,70 @@ def _map_internal_status_to_team(status_val: str | None) -> str:
     return "NOT_VALIDATED"
 
 
+def verify_request_ownership_and_payload(
+    row: QueryHistoryORM,
+    *,
+    current_user: UserORM | None,
+    principal_scope: str | None = None,
+    question: str | None = None,
+    as_of_date: str | None = None,
+    conversation_id: str | None = None,
+) -> dict:
+    """
+    Kiểm tra quyền sở hữu và sự khớp nhau của payload khi retry theo `request_id`:
+    - `user_id` khác -> raise IdempotencyConflictError (HTTP 409).
+    - Nếu là khách (`user_id is None`): đối chiếu `structured_result_json.principal_scope` (HMAC).
+      Fail-closed với bản ghi khách cũ thiếu `principal_scope` -> raise IdempotencyConflictError (HTTP 409).
+    - Kiểm tra khớp `question`, `as_of_date`, và `conversation_id` (nếu client có gửi `conversation_id`).
+    """
+    uid = current_user.id if current_user else None
+    if row.user_id != uid:
+        raise IdempotencyConflictError("request_id đã được sử dụng bởi tài khoản hoặc phiên khác.")
+    structured = json.loads(row.structured_result_json or "{}")
+    if uid is None:
+        stored_scope = str(structured.get("principal_scope") or "").strip()
+        eff_scope = (principal_scope or "").strip()
+        if not stored_scope or not eff_scope or stored_scope != eff_scope:
+            raise IdempotencyConflictError("request_id đã được sử dụng bởi tài khoản hoặc phiên khách khác.")
+    if question is not None:
+        same_q = (row.question or "").strip() == question.strip()
+        same_date = (structured.get("as_of_date") or "").strip() == (as_of_date or "").strip()
+        if not same_q or not same_date:
+            raise IdempotencyConflictError("Cùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.")
+    if conversation_id is not None and conversation_id.strip():
+        if (row.conversation_id or "").strip() != conversation_id.strip():
+            raise IdempotencyConflictError("Cùng request_id nhưng conversation_id khác nhau.")
+    return structured
+
+
 def find_existing_ask_v1_turn(
     db: Session,
     request_id: str | None,
     current_user: UserORM | None,
     *,
+    principal_scope: str | None = None,
     question: str | None = None,
     as_of_date: str | None = None,
+    conversation_id: str | None = None,
 ) -> dict | None:
     """
     Chống gọi Agent 2 lần và chống ghi trùng lịch sử nếu client gửi lại cùng request_id:
     - Không bao giờ trả kết quả của người dùng/khách khác (raise IdempotencyConflictError -> HTTP 409).
-    - Phát hiện cùng request_id nhưng khác nội dung câu hỏi hoặc as_of_date (raise IdempotencyConflictError -> HTTP 409).
+    - Phát hiện cùng request_id nhưng khác nội dung câu hỏi, conversation_id hoặc as_of_date (HTTP 409).
     """
     if not request_id or not request_id.strip():
         return None
     row = db.get(QueryHistoryORM, request_id.strip())
     if row is None:
         return None
-    uid = current_user.id if current_user else None
-    if row.user_id != uid:
-        raise IdempotencyConflictError("request_id đã được sử dụng bởi tài khoản hoặc phiên khác.")
-    structured = json.loads(row.structured_result_json or "{}")
-    if question is not None:
-        same_q = (row.question or "").strip() == question.strip()
-        same_date = (structured.get("as_of_date") or "").strip() == (as_of_date or "").strip()
-        if not same_q or not same_date:
-            raise IdempotencyConflictError("Cùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.")
+    structured = verify_request_ownership_and_payload(
+        row,
+        current_user=current_user,
+        principal_scope=principal_scope,
+        question=question,
+        as_of_date=as_of_date,
+        conversation_id=conversation_id,
+    )
     cits = json.loads(row.citations_json or "[]")
     return {
         "answer": row.answer,
@@ -309,6 +392,7 @@ def persist_ask_v1_turn(
     current_user: UserORM | None,
     elapsed_ms: int,
     as_of_date: str | None = None,
+    principal_scope: str | None = None,
 ) -> dict:
     """
     Thống nhất lưu trữ lịch sử, hội thoại, citation logs và Admin telemetry cho `POST /api/v1/ask`
@@ -354,8 +438,10 @@ def persist_ask_v1_turn(
             }
         )
 
+    eff_scope = principal_scope or resolve_principal_scope(current_user)
     structured_payload = {
         "as_of_date": as_of_date or ask_response.get("as_of_date"),
+        "principal_scope": eff_scope,
         "llm_model": runtime_state.llm_model or settings.llm_model,
         "conclusion": ask_response.get("answer") or "",
         "explanation": "",
@@ -434,6 +520,8 @@ def process_chat(
     db: Session,
     request: ChatRequest,
     current_user: UserORM | None = None,
+    *,
+    principal_scope: str | None = None,
 ) -> ChatResponse:
     from fastapi import HTTPException
     from backend.services.team_bridge import run_team_ask, validate_as_of_date
@@ -446,23 +534,76 @@ def process_chat(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    # Chống ghi trùng lịch sử, kiểm tra xung đột user/nội dung và chống gọi Agent 2 lần nếu retry cùng request_id
+    eff_scope = principal_scope or resolve_principal_scope(current_user)
     eff_req_id = (request.request_id or "").strip() or None
     if eff_req_id:
         existing_row = db.get(QueryHistoryORM, eff_req_id)
-        uid = current_user.id if current_user else None
         if existing_row is not None:
-            if existing_row.user_id != uid:
-                raise HTTPException(status_code=409, detail="request_id đã được sử dụng bởi tài khoản hoặc phiên khác.")
-            st_meta = json.loads(existing_row.structured_result_json or "{}")
-            same_q = (existing_row.question or "").strip() == request.question.strip()
-            same_d = (st_meta.get("as_of_date") or "").strip() == (request.as_of_date or "").strip()
-            if not same_q or not same_d:
-                raise HTTPException(
-                    status_code=409,
-                    detail="Cùng request_id nhưng nội dung câu hỏi hoặc ngày hiệu lực khác nhau.",
+            try:
+                verify_request_ownership_and_payload(
+                    existing_row,
+                    current_user=current_user,
+                    principal_scope=eff_scope,
+                    question=request.question,
+                    as_of_date=request.as_of_date,
+                    conversation_id=request.conversation_id,
                 )
+            except IdempotencyConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             return _row_to_chat_response(existing_row)
+
+    # Single-flight lock dùng chung với POST /api/v1/ask
+    slot: dict | None = None
+    if eff_req_id:
+        try:
+            is_leader, slot_result = acquire_inflight_slot(
+                eff_req_id,
+                current_user,
+                request.question,
+                request.as_of_date,
+                conversation_id=request.conversation_id,
+                principal_scope=eff_scope,
+            )
+        except IdempotencyConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except IdempotencyInProgressError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not is_leader:
+            existing_after = db.get(QueryHistoryORM, eff_req_id)
+            if existing_after is not None:
+                return _row_to_chat_response(existing_after)
+            if isinstance(slot_result, dict) and "processing_status" in slot_result:
+                return ChatResponse(**slot_result)
+            raise HTTPException(
+                status_code=409,
+                detail="Yêu cầu cùng request_id đã được xử lý ở luồng khác nhưng không tìm thấy bản ghi lịch sử.",
+            )
+        slot = slot_result
+
+    try:
+        return _execute_and_persist_chat(
+            db=db,
+            request=request,
+            current_user=current_user,
+            eff_scope=eff_scope,
+            eff_req_id=eff_req_id,
+            slot=slot,
+        )
+    except Exception as exc:
+        release_inflight_slot(eff_req_id, current_user, slot, principal_scope=eff_scope, error=exc)
+        raise
+
+
+def _execute_and_persist_chat(
+    *,
+    db: Session,
+    request: ChatRequest,
+    current_user: UserORM | None,
+    eff_scope: str,
+    eff_req_id: str | None,
+    slot: dict | None,
+) -> ChatResponse:
+    from backend.services.team_bridge import run_team_ask
 
     settings = get_settings()
     mode = runtime_state.app_mode
@@ -601,6 +742,7 @@ def process_chat(
 
     structured_payload = {
         "as_of_date": response.as_of_date,
+        "principal_scope": eff_scope,
         "llm_model": used_llm_model,
         "conclusion": response.conclusion,
         "explanation": response.explanation,
@@ -672,6 +814,7 @@ def process_chat(
         )
 
     db.commit()
+    release_inflight_slot(eff_req_id, current_user, slot, principal_scope=eff_scope, result=response.model_dump())
     return response
 
 
