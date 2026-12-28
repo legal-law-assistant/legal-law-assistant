@@ -781,7 +781,7 @@ export function LegalChatWorkspace({
               </div>
             )}
 
-            {messages.length === 0 ? (
+            {messages.length === 0 && !loading ? (
               <div className="pt-8 pb-24 sm:pt-14 sm:pb-24 space-y-8">
                 <div className="text-center space-y-3">
                   <div className="w-12 h-12 rounded-2xl bg-[#0F2544] text-white flex items-center justify-center mx-auto shadow-sm">
@@ -1147,7 +1147,12 @@ export function LegalChatWorkspace({
             if (e.target === e.currentTarget) setAuthModalOpen(false);
           }}
         >
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4 text-slate-900">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={authMode === 'login' ? 'Đăng nhập tài khoản' : 'Đăng ký tài khoản mới'}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4 text-slate-900"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <User className="w-5 h-5 text-[#0F2544]" />

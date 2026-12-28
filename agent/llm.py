@@ -506,8 +506,8 @@ def create_llm_client(config: AgentConfig | None = None) -> BaseLLMClient:
             entries.append((label, client))
 
     # 1. Groq / OpenAI-compatible primary + multi-key & model rotation
-    raw_max_tok = (os.getenv("LLM_MAX_TOKENS") or "700").strip()
-    max_tokens = int(raw_max_tok) if raw_max_tok.isdigit() and int(raw_max_tok) > 0 else 700
+    raw_max_tok = (os.getenv("LLM_MAX_TOKENS") or "2048").strip()
+    max_tokens = int(raw_max_tok) if raw_max_tok.isdigit() and int(raw_max_tok) > 0 else 2048
 
     openai_key = cfg.resolve_api_key("openai")
     groq_keys: list[str] = []
@@ -528,7 +528,7 @@ def create_llm_client(config: AgentConfig | None = None) -> BaseLLMClient:
         primary_model = cfg.resolve_model_name("openai") if provider == "openai" else None
         groq_models = _csv_env_models(
             "GROQ_FALLBACK_MODELS",
-            ("llama-3.1-8b-instant", "qwen/qwen3-32b", "llama-3.3-70b-versatile"),
+            ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"),
         )
         if primary_model and not primary_model.startswith("gemini-"):
             groq_models = [primary_model, *[m for m in groq_models if m != primary_model]]
