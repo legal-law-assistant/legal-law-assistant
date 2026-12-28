@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 import json
+import logging
+import os
 import re
+import time
 from typing import Any
 
 import httpx
@@ -189,12 +192,16 @@ class OpenAICompatibleClient(BaseLLMClient):
         base_url: str = "https://api.openai.com/v1",
         temperature: float = 0.0,
         timeout_seconds: float = 30.0,
+        fail_fast_on_rate_limit: bool = False,
+        extra_headers: dict[str, str] | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.base_url = base_url.rstrip("/")
         self.temperature = temperature
         self.timeout_seconds = timeout_seconds
+        self.fail_fast_on_rate_limit = fail_fast_on_rate_limit
+        self.extra_headers = dict(extra_headers or {})
 
     def generate(self, system_prompt: str, user_prompt: str) -> str:
         url = f"{self.base_url}/chat/completions"
@@ -209,14 +216,15 @@ class OpenAICompatibleClient(BaseLLMClient):
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.api_key}",
+            **self.extra_headers,
         }
-        import time
 
+        max_attempts = 1 if self.fail_fast_on_rate_limit else 4
         with httpx.Client(timeout=self.timeout_seconds) as client:
             last_exc: Exception | None = None
-            for attempt in range(4):
+            for attempt in range(max_attempts):
                 resp = client.post(url, json=payload, headers=headers)
-                if resp.status_code == 429 and attempt < 3:
+                if resp.status_code == 429 and attempt < max_attempts - 1:
                     retry_after = resp.headers.get("Retry-After")
                     wait_s = float(retry_after) if (retry_after and retry_after.isdigit()) else float(2 ** (attempt + 1))
                     time.sleep(min(wait_s, 15.0))
@@ -237,6 +245,58 @@ class OpenAICompatibleClient(BaseLLMClient):
         if not choices:
             return ""
         return str((choices[0].get("message") or {}).get("content", "")).strip()
+
+
+class MultiProviderFallbackLLM(BaseLLMClient):
+    """Tự động xoay vòng qua nhiều model và nền tảng (Groq -> Gemini -> OpenRouter -> Cerebras).
+
+    Khi một model bị 429 (rate limit), 404 (model không khả dụng), 503 hoặc timeout,
+    client chuyển ngay sang model/nền tảng kế tiếp và đặt cooldown ngắn để tránh chờ lặp vô ích.
+    """
+
+    def __init__(self, entries: list[tuple[str, BaseLLMClient]]) -> None:
+        if not entries:
+            raise ValueError("MultiProviderFallbackLLM requires at least one backend")
+        self.entries = entries
+        self._cooldown_until: dict[str, float] = {}
+
+    def _run_chain(self, call_fn_name: str, system_prompt: str, user_prompt: str) -> Any:
+        logger = logging.getLogger(__name__)
+        now = time.monotonic()
+        last_exc: Exception | None = None
+
+        # Thử trước các model không trong cooldown; nếu tất cả đang cooldown thì vẫn thử lại từ đầu.
+        active = [(lbl, cli) for lbl, cli in self.entries if self._cooldown_until.get(lbl, 0.0) <= now]
+        ordered = active if active else self.entries
+
+        for label, client in ordered:
+            try:
+                fn = getattr(client, call_fn_name)
+                result = fn(system_prompt, user_prompt)
+                if result:
+                    return result
+                raise GeminiAPIError(f"Empty response from {label}")
+            except (GeminiAPIError, httpx.HTTPError, ValueError) as exc:
+                last_exc = exc
+                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                msg = str(exc)
+                if status_code == 404 or "HTTP 404" in msg:
+                    self._cooldown_until[label] = time.monotonic() + 3600.0
+                elif status_code in (429, 503) or "HTTP 429" in msg or "HTTP 503" in msg:
+                    self._cooldown_until[label] = time.monotonic() + 30.0
+                logger.warning("agent_llm_fallback failed=%s error=%s status=%s -> trying next", label, type(exc).__name__, status_code)
+                continue
+
+        if last_exc is not None:
+            raise last_exc
+        raise GeminiAPIError("All configured LLM fallback providers failed")
+
+    def generate(self, system_prompt: str, user_prompt: str) -> str:
+        return str(self._run_chain("generate", system_prompt, user_prompt))
+
+    def generate_json(self, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+        res = self._run_chain("generate_json", system_prompt, user_prompt)
+        return res if isinstance(res, dict) else _parse_json_object(str(res))
 
 
 class LangChainLLMAdapter(BaseLLMClient):
@@ -413,26 +473,138 @@ def _select_relevant_sources(
     return selected or [scored[0][1]]
 
 
+def _csv_env_models(env_name: str, defaults: tuple[str, ...]) -> list[str]:
+    raw = (os.getenv(env_name) or "").strip()
+    if not raw:
+        return list(defaults)
+    return [m.strip() for m in raw.split(",") if m.strip()]
+
+
 def create_llm_client(config: AgentConfig | None = None) -> BaseLLMClient:
-    """Khởi tạo LLM client phù hợp dựa trên cấu hình thực tế."""
+    """Khởi tạo LLM client với chuỗi tự động fallback đa nền tảng:
+    1. Groq (xoay model: LLM_MODEL -> llama-3.3-70b-versatile -> llama-3.1-8b-instant -> qwen/qwen3-32b)
+    2. Google Gemini API (gemini-3.8-flash -> gemini-2.5-flash)
+    3. OpenRouter (:free) nếu có OPENROUTER_API_KEY
+    4. Cerebras nếu có CEREBRAS_API_KEY
+    """
     cfg = config or AgentConfig.from_env()
     provider = cfg.resolve_provider()
-    api_key = cfg.resolve_api_key(provider)
-    model = cfg.resolve_model_name(provider)
+    if provider == "mock":
+        return DeterministicLegalLLM()
 
-    if provider == "gemini" and api_key:
-        return GeminiRESTClient(
-            api_key=api_key,
-            model=model,
-            temperature=cfg.temperature,
-            timeout_seconds=cfg.timeout_seconds,
+    enable_fallback = (os.getenv("LLM_ENABLE_FALLBACK", "1").strip().lower() not in {"0", "false", "no"})
+    entries: list[tuple[str, BaseLLMClient]] = []
+    seen_labels: set[str] = set()
+
+    def _add(label: str, client: BaseLLMClient) -> None:
+        if label not in seen_labels:
+            seen_labels.add(label)
+            entries.append((label, client))
+
+    # 1. Groq / OpenAI-compatible primary + model rotation
+    openai_key = cfg.resolve_api_key("openai")
+    groq_key = (os.getenv("GROQ_API_KEY") or "").strip() or (openai_key if "groq.com" in cfg.openai_base_url.lower() else None)
+    groq_base = "https://api.groq.com/openai/v1"
+    if groq_key:
+        primary_model = cfg.resolve_model_name("openai") if provider == "openai" else None
+        groq_models = _csv_env_models(
+            "GROQ_FALLBACK_MODELS",
+            ("llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b"),
         )
-    if provider == "openai" and api_key:
-        return OpenAICompatibleClient(
-            api_key=api_key,
-            model=model,
-            base_url=cfg.openai_base_url,
-            temperature=cfg.temperature,
-            timeout_seconds=cfg.timeout_seconds,
+        if primary_model and not primary_model.startswith("gemini-"):
+            groq_models = [primary_model, *[m for m in groq_models if m != primary_model]]
+        for gm in groq_models:
+            _add(
+                f"groq:{gm}",
+                OpenAICompatibleClient(
+                    api_key=groq_key,
+                    model=gm,
+                    base_url=groq_base,
+                    temperature=cfg.temperature,
+                    timeout_seconds=min(cfg.timeout_seconds, 18.0),
+                    fail_fast_on_rate_limit=enable_fallback,
+                ),
+            )
+    elif provider == "openai" and openai_key:
+        primary_model = cfg.resolve_model_name("openai")
+        _add(
+            f"openai:{primary_model}",
+            OpenAICompatibleClient(
+                api_key=openai_key,
+                model=primary_model,
+                base_url=cfg.openai_base_url,
+                temperature=cfg.temperature,
+                timeout_seconds=cfg.timeout_seconds,
+                fail_fast_on_rate_limit=enable_fallback,
+            ),
         )
-    return DeterministicLegalLLM()
+
+    # 2. Google Gemini API fallback
+    gemini_key = cfg.resolve_api_key("gemini")
+    if gemini_key:
+        gemini_models = _csv_env_models(
+            "GEMINI_FALLBACK_MODELS",
+            ("gemini-3.8-flash", "gemini-2.5-flash"),
+        )
+        if provider == "gemini" and cfg.llm_model and cfg.llm_model.startswith("gemini-"):
+            gemini_models = [cfg.llm_model, *[m for m in gemini_models if m != cfg.llm_model]]
+        for gm in gemini_models:
+            try:
+                _add(
+                    f"gemini:{gm}",
+                    GeminiRESTClient(
+                        api_key=gemini_key,
+                        model=gm,
+                        temperature=cfg.temperature,
+                        timeout_seconds=min(cfg.timeout_seconds, 18.0),
+                    ),
+                )
+            except ValueError:
+                continue
+
+    # 3. OpenRouter (:free) fallback (nếu có OPENROUTER_API_KEY)
+    openrouter_key = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    if openrouter_key:
+        or_models = _csv_env_models(
+            "OPENROUTER_FALLBACK_MODELS",
+            ("meta-llama/llama-3.3-70b-instruct:free", "qwen/qwen3-32b:free"),
+        )
+        for om in or_models:
+            _add(
+                f"openrouter:{om}",
+                OpenAICompatibleClient(
+                    api_key=openrouter_key,
+                    model=om,
+                    base_url="https://openrouter.ai/api/v1",
+                    temperature=cfg.temperature,
+                    timeout_seconds=min(cfg.timeout_seconds, 18.0),
+                    fail_fast_on_rate_limit=True,
+                    extra_headers={"X-Title": "Legal AI Assistant"},
+                ),
+            )
+
+    # 4. Cerebras fallback (nếu có CEREBRAS_API_KEY)
+    cerebras_key = (os.getenv("CEREBRAS_API_KEY") or "").strip()
+    if cerebras_key:
+        cb_models = _csv_env_models(
+            "CEREBRAS_FALLBACK_MODELS",
+            ("llama-3.3-70b", "llama3.1-8b"),
+        )
+        for cm in cb_models:
+            _add(
+                f"cerebras:{cm}",
+                OpenAICompatibleClient(
+                    api_key=cerebras_key,
+                    model=cm,
+                    base_url="https://api.cerebras.ai/v1",
+                    temperature=cfg.temperature,
+                    timeout_seconds=min(cfg.timeout_seconds, 18.0),
+                    fail_fast_on_rate_limit=True,
+                ),
+            )
+
+    if not entries:
+        return DeterministicLegalLLM()
+    if len(entries) == 1 or not enable_fallback:
+        return entries[0][1]
+    return MultiProviderFallbackLLM(entries)
