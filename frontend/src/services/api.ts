@@ -122,7 +122,9 @@ export function deriveRuntimeHealthState(
   if (status.app_mode !== 'live') return 'demo';
   const dbOk = status.database?.status === 'online';
   const ragOk = status.rag?.status === 'online' || status.qdrant?.status === 'online';
-  const llmOk = status.llm?.status === 'online';
+  // Trên serverless worker mới khởi động, llm.status='configured' (chưa có lỗi) -> hợp lệ để hoạt động LIVE;
+  // nếu LLM lỗi thật ('degraded' / 'not_configured') vẫn báo 'degraded' trung thực.
+  const llmOk = status.llm?.status === 'online' || status.llm?.status === 'configured';
   if (dbOk && ragOk && llmOk) return 'live';
   return 'degraded';
 }
