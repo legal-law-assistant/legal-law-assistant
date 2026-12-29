@@ -690,10 +690,11 @@ def get_document_chunks_from_cloud(
                         FROM public.phap_luat_chunks
                         WHERE lower(coalesce(so_hieu, '')) = lower(%s)
                            OR lower(coalesce(file_goc, '')) = lower(%s)
+                           OR lower(coalesce(ten_van_ban, '')) = lower(%s)
                         ORDER BY chunk_id
-                        LIMIT 200;
+                        LIMIT 2000;
                         """,
-                        (doc_key, doc_key),
+                        (doc_key, doc_key, doc_key),
                     )
                     supa_rows = [dict(r) for r in cur.fetchall()]
                     for idx, r in enumerate(supa_rows):

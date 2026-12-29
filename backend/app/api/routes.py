@@ -1175,6 +1175,28 @@ def resync_failed_legal_documents(
     return res
 
 
+@router.get(
+    "/api/legal-documents/chunks",
+    response_model=LegalDocumentChunksResponse,
+    tags=["Legal Documents"],
+)
+def get_legal_document_chunks_by_query(
+    document_id: str = Query(..., min_length=1),
+    version_id: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    article: str | None = Query(default=None),
+    db: Session = Depends(get_db),
+) -> LegalDocumentChunksResponse:
+    """Query-param endpoint an toàn cho mọi document_id chứa dấu '/' (vd: 135/2020/NĐ-CP) trên Vercel/proxy."""
+    return get_legal_document_chunks(
+        document_id=document_id,
+        version_id=version_id,
+        search=search,
+        article=article,
+        db=db,
+    )
+
+
 @router.get("/api/legal-documents/{document_id}", response_model=LegalDocumentDetailResponse, tags=["Legal Documents"])
 def get_legal_document_detail(
     document_id: str,
@@ -1403,7 +1425,7 @@ def reingest_legal_document(
 
 
 @router.get(
-    "/api/legal-documents/{document_id}/chunks",
+    "/api/legal-documents/{document_id:path}/chunks",
     response_model=LegalDocumentChunksResponse,
     tags=["Legal Documents"],
 )
