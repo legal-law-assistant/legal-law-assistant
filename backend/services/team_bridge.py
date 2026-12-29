@@ -1085,6 +1085,32 @@ def _search_supabase_fts(
                                 rows.append(ed)
 
                     # 1b) Truy vấn cụm từ mở rộng (UNION + dedup theo chunk_id trước rerank)
+                    if alcohol_traffic:
+                        target_dieu: str | None = None
+                        if ("xe máy" in q_low and "chuyên dùng" not in q_low) or "mô tô" in q_low or "xe gắn máy" in q_low:
+                            target_dieu = "7"
+                        elif "ô tô" in q_low or "xe hơi" in q_low or "xe tải" in q_low:
+                            target_dieu = "6"
+                        elif "xe đạp" in q_low:
+                            target_dieu = "9"
+                        if target_dieu:
+                            cur.execute(
+                                """
+                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.95 AS score
+                                FROM public.phap_luat_chunks
+                                WHERE so_hieu = '168/2024/NĐ-CP' AND dieu = %s AND noi_dung ILIKE '%%nồng độ cồn%%'
+                                ORDER BY chunk_id
+                                LIMIT 6;
+                                """,
+                                (target_dieu,),
+                            )
+                            boosted = [dict(r) for r in cur.fetchall()]
+                            if boosted:
+                                b_ids = {str(r.get("chunk_id") or "") for r in boosted}
+                                rows = boosted + [r for r in rows if str(r.get("chunk_id") or "") not in b_ids]
+
                     phrase_hints: list[str] = []
                     if "giáo viên" in q_low or "chế độ" in q_low or "nhà giáo" in q_low:
                         phrase_hints.extend(["%phụ cấp ưu đãi nghề%", "%chính sách đặc thù%đãi ngộ%"])
