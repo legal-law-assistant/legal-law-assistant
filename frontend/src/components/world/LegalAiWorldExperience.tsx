@@ -546,7 +546,9 @@ export function LegalAiWorldExperience() {
             <button
               type="button"
               onClick={() => setActiveVideoId('video-01')}
-              className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#22D3EE] border border-cyan-400/40 flex items-center gap-1.5"
+              aria-label="Xem danh sách video minh họa"
+              title="Xem danh sách video minh họa"
+              className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#22D3EE] border border-cyan-400/40 flex items-center gap-1.5 shrink-0"
             >
               <Film className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">{VIDEOS.length} Videos</span>
@@ -554,13 +556,13 @@ export function LegalAiWorldExperience() {
 
             <Link
               href="/documents"
-              className="hidden xl:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-slate-100"
+              className="hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-white/10 hover:bg-white/20 text-slate-100 whitespace-nowrap shrink-0"
             >
               Văn bản
             </Link>
             <Link
               href="/admin"
-              className="hidden xl:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-[#D4AF37]/20 hover:bg-[#D4AF37]/30 text-[#F3E5AB] border border-[#D4AF37]/40"
+              className="hidden md:inline-flex px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-[#D4AF37]/20 hover:bg-[#D4AF37]/30 text-[#F3E5AB] border border-[#D4AF37]/40 whitespace-nowrap shrink-0"
             >
               Admin
             </Link>
@@ -677,7 +679,7 @@ export function LegalAiWorldExperience() {
                     key={item.id}
                     type="button"
                     onClick={() => focusZone(item.id, item.id !== 'overview')}
-                    className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap border transition ${
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 border transition ${
                       active
                         ? 'bg-[#2563EB]/35 border-[#22D3EE] text-white shadow-cyanGlow'
                         : 'border-transparent text-slate-300 hover:text-white hover:bg-white/10'

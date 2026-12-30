@@ -29,6 +29,7 @@ from agent.text_utils import (
     extract_doc_numbers,
     normalize_chunk_id_tags_to_sources,
     normalize_vi,
+    sanitize_llm_output,
 )
 
 _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -139,6 +140,25 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "quay roi tinh duc",
         "15 tuoi",
         "14 tuoi",
+    ),
+    "dat_dai": (
+        "dat dai",
+        "so do",
+        "giay chung nhan",
+        "quyen su dung dat",
+        "giao dat",
+        "cho thue dat",
+        "thu hoi dat",
+        "tai dinh cu",
+        "dat nong nghiep",
+        "dat o",
+        "nha o",
+        "chung cu",
+        "thue nha",
+        "mua ban nha",
+        "nha o xa hoi",
+        "31/2024",
+        "27/2023",
     ),
 }
 
@@ -421,6 +441,11 @@ class AgentNodes:
                 targeted = bool(simple and len(hints) == 1 and len(question) <= 200
                                 and not re.search(r"\b(?:va|hoac|dong thoi|ngoai ra)\b", q_norm)
                                 and question.count("?") <= 1)
+        # Skip optional LLM decomposition for simple single-clause questions to cut latency & TPM usage.
+        if (not targeted and simple and len(question) <= 140 and question.count("?") <= 1
+                and not state.get("history_used")
+                and not re.search(r"\b(?:va|hoac|dong thoi|ngoai ra|nhung|con|mat khac)\b", q_norm)):
+            targeted = True
         # Decomposition is optional; keep time for generation and verification.
         can_decompose = stage_budget("decompose", self.config.timeout_seconds, remaining_seconds()) >= MIN_ATTEMPT
         if not targeted and not isinstance(self.llm, DeterministicLegalLLM) and can_decompose:
@@ -624,7 +649,8 @@ class AgentNodes:
             if doc.chunk_id:
                 meta_parts.append(f"chunk_id: {doc.chunk_id}")
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
-            context_blocks.append(f"{header}\n{doc.content}")
+            content_body = doc.content if len(doc.content) <= 1200 else (doc.content[:1200].rstrip() + "...")
+            context_blocks.append(f"{header}\n{content_body}")
         context_text = "\n\n".join(context_blocks)
 
         issues_summary = "\n".join(f"- {iss.description}" for iss in issues) if issues else f"- {question}"
@@ -644,37 +670,15 @@ class AgentNodes:
             )
 
         system_prompt = (
-            "Bạn là trợ lý tra cứu pháp luật Việt Nam.\n"
-            "Nhiệm vụ: tổng hợp quy định từ nhiều văn bản được cung cấp để trả lời chính xác, dễ hiểu.\n"
-            "QUY TẮC NGHIÊM NGẶT:\n"
-            "1. CHỈ sử dụng các [Nguồn 1]..[Nguồn N] liên quan trực tiếp đến câu hỏi và cùng lĩnh vực pháp luật; "
-            "BỎ QUA hoàn toàn nguồn ngoài lĩnh vực hoặc lạc đề dù có xuất hiện trong ngữ cảnh.\n"
-            "2. TUYỆT ĐỐI KHÔNG tự bổ sung kiến thức bên ngoài hay tạo khẳng định về nội dung không có trong nguồn "
-            "(ví dụ: không tự nêu định mức tiết dạy, chức danh nghề nghiệp, mức phạt, thời hạn hoặc tên văn bản ngoài nguồn).\n"
-            "3. Phân biệt rõ từng nhóm đối tượng áp dụng theo đúng từng văn bản và Điều/Khoản — đặc biệt "
-            "phân biệt **nhà giáo/giáo viên**, **nhân viên/nhân sự hỗ trợ giáo dục** và **cán bộ quản lý cơ sở giáo dục**; "
-            "KHÔNG gộp hoặc gán nhầm mức phụ cấp/chế độ của đối tượng này sang đối tượng khác.\n"
-            "4. Trình bày câu trả lời gọn gàng theo từng gạch đầu dòng (`- ...`); MỖI ý pháp lý "
-            "(mỗi gạch đầu dòng / câu khẳng định có quy định, mốc tuổi, số liệu, điều kiện) "
-            "PHẢI gắn rõ Điều/Khoản, tên hoặc số hiệu văn bản và thẻ [Nguồn i] ngay tại ý đó "
-            "(không bỏ trống [Nguồn i] ở các ý con).\n"
-            "5. Gắn ĐÚNG [Nguồn i] tương ứng với tiêu đề của nguồn chứa Điều/Khoản đó — "
-            "KHÔNG gán [Nguồn i] của văn bản này cho Điều luật thuộc [Nguồn j] khác, "
-            "kể cả khi [Nguồn i] có nhắc chéo đến Điều luật kia.\n"
-            "6. Khi một ý tổng hợp từ nhiều văn bản, tách riêng từng thẻ nguồn `[Nguồn i] [Nguồn j]` "
-            "(không gộp kiểu `[Nguồn 1, 3]`) và ghép sát mỗi văn bản với đúng `[Nguồn i]` của nó "
-            "(ví dụ: theo Khoản 2 Điều 169 Bộ luật Lao động 45/2019/QH14 [Nguồn 3] và Điều 4 Nghị định 135/2020/NĐ-CP [Nguồn 1]).\n"
-            "7. Hạn chế câu dẫn dài dòng không có trích dẫn; nếu dùng tiêu đề mục, viết ngắn gọn kết thúc bằng dấu `:` "
-            "và không đưa khẳng định pháp lý chưa trích dẫn vào câu mở đầu hay kết luận.\n"
-            '8. Nếu các nguồn cung cấp không đủ hoặc không liên quan, trả lời rõ: "Không đủ thông tin trong tài liệu để trả lời."\n'
+            "Bạn là trợ lý tra cứu pháp luật Việt Nam. CHỈ trả lời dựa trên các [Nguồn 1]..[Nguồn N] liên quan trực tiếp:\n"
+            "1. BỎ QUA nguồn lạc đề; TUYỆT ĐỐI KHÔNG tự bổ sung nội dung ngoài nguồn (như định mức tiết dạy, chức danh nghề nghiệp, mức phạt, thời hạn).\n"
+            "2. Phân biệt rõ từng nhóm đối tượng áp dụng (nhà giáo/giáo viên, nhân sự hỗ trợ giáo dục, cán bộ quản lý cơ sở giáo dục) — không gộp nhầm.\n"
+            "3. Trình bày rõ ràng, tự nhiên, ngắn gọn 3-5 gạch đầu dòng (`- Theo Khoản ... Điều ... Văn bản ... [Nguồn i]: nội dung`). MỌI dòng khẳng định đều PHẢI có `[Nguồn i]` (không viết câu mở đầu/kết luận thiếu `[Nguồn i]`).\n"
+            "4. Gắn đúng [Nguồn i] theo tiêu đề nguồn; tách riêng `[Nguồn i] [Nguồn j]` (không gộp kiểu `[Nguồn 1, 3]`).\n"
+            "5. KHÔNG chép số Điều nhắc chéo nằm trong thân văn bản (VD: bỏ cụm 'trừ Điều X', 'tại Điều Y') vào cùng câu của [Nguồn i].\n"
+            '6. Nếu nguồn không đủ hoặc không liên quan, trả lời: "Không đủ thông tin trong tài liệu để trả lời."\n'
+            "7. Nếu hỏi mức phạt, nêu rõ số tiền, phương tiện và điều kiện từ nguồn; không thay bằng quy định chung chung.\n"
             "9. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật.\n"
-            "10. Mỗi gạch đầu dòng là một khẳng định: Theo Khoản ... Điều ... Văn bản ... [Nguồn i]: nội dung. "
-            "Chỉ ghi Khoản/Điểm nếu evidence thực sự chứa phần đó. Không gộp hoặc suy diễn các khoản khác. "
-            "Không dùng bảng hoặc tiêu đề chứa khẳng định pháp lý thay cho trích dẫn từng ý.\n"
-            "11. Nếu hỏi mức phạt, phải nêu số tiền, điều kiện vi phạm và phương tiện nếu có evidence; "
-            "nếu không đủ dữ liệu để xác định mức phạt thì nói rõ, không thay bằng điều luật chung chung.\n"
-            "12. Trả lời đúng trọng tâm; không thêm ví dụ, đối tượng khác hoặc kết luận lặp lại "
-            "nếu không cần thiết. Giữ điều kiện, ngoại lệ và các nguồn cần thiết để tránh hiểu nhầm."
         )
         context = prompt_context(state)
         if state.get("history_used"):
@@ -686,12 +690,7 @@ class AgentNodes:
                 "9. Chỉ áp dụng quy định có hiệu lực tại as_of_date; không áp dụng hồi tố bản sửa đổi mới.\n")
             system_prompt += ("\nĐối chiếu ngày hiệu lực và phiên bản của từng nguồn; ngày ban hành không phải ngày hiệu lực. "
                               "Không khẳng định văn bản vẫn có hiệu lực nếu nguồn chưa đủ dữ liệu.")
-        system_prompt += (
-            "\nChỉ dùng thẻ [Nguồn i] của lượt hiện tại. Mỗi dòng là một ý được nguồn hỗ trợ; "
-            "không ghi Khoản hoặc Điểm thuộc phần khác của văn bản. Không thêm điều luật nhắc chéo "
-            "như căn cứ trực tiếp nếu chưa có nguồn riêng. Trả lời đủ các điều kiện cần thiết, "
-            "không lặp lại nội dung và không chép nguyên cả văn bản."
-        )
+        system_prompt += "\nChỉ dùng [Nguồn i] lượt hiện tại; chỉ ghi Khoản/Điểm có trong đoạn trích; không dùng bảng."
         if not state.get("history_used") and not state.get("as_of_date"):
             kind = education_kind(question)
             if kind:
@@ -726,7 +725,7 @@ class AgentNodes:
         )
 
         try:
-            raw_generation = self.llm.generate(system_prompt, user_prompt).strip()
+            raw_generation = sanitize_llm_output(self.llm.generate(system_prompt, user_prompt))
             generation = normalize_chunk_id_tags_to_sources(raw_generation, documents)
         except (GeminiAPIError, httpx.HTTPError) as exc:
             logging.getLogger(__name__).warning("agent_generation_failed error=%s", type(exc).__name__)

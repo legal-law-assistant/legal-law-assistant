@@ -76,6 +76,33 @@ _DOC_TITLE_RE = re.compile(
 )
 
 
+_PAREN_SOURCE_RE = re.compile(
+    r"\(\s*Nguồn\s+(\d+(?:\s*(?:,|;|và|&|/)\s*(?:Nguồn\s+)?\d+)*)\s*\)",
+    flags=re.IGNORECASE,
+)
+_GROUPED_BRACKET_SOURCE_RE = re.compile(
+    r"\[\s*Nguồn\s+(\d+(?:\s*(?:,|;|và|&|/)\s*(?:Nguồn\s+)?\d+)+)\s*\]",
+    flags=re.IGNORECASE,
+)
+
+
+def sanitize_llm_output(text: str) -> str:
+    """Chuẩn hóa ký tự ẩn/khoảng trắng đặc biệt và thẻ nguồn (Nguồn i) -> [Nguồn i] từ LLM."""
+    if not text:
+        return ""
+    cleaned = re.sub(r"[\u200b\u200c\u200d\ufeff]", "", text)
+    cleaned = re.sub(r"[\u00a0\u202f\u2009\u2007\u2008]", " ", cleaned)
+    cleaned = cleaned.replace("\u2011", "-").replace("\u2010", "-")
+
+    def _expand_tags(match: re.Match[str]) -> str:
+        nums = re.findall(r"\d+", match.group(1))
+        return " ".join(f"[Nguồn {n}]" for n in nums) if nums else match.group(0)
+
+    cleaned = _PAREN_SOURCE_RE.sub(_expand_tags, cleaned)
+    cleaned = _GROUPED_BRACKET_SOURCE_RE.sub(_expand_tags, cleaned)
+    return cleaned.strip()
+
+
 @dataclass(frozen=True, slots=True)
 class ParsedCitationRef:
     """Thông tin trích dẫn rút trích từ văn bản trả lời."""
