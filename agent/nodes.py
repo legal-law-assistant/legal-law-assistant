@@ -28,6 +28,7 @@ from agent.text_utils import (
     extract_doc_codes,
     extract_doc_numbers,
     normalize_vi,
+    sanitize_llm_output,
 )
 
 _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -669,7 +670,7 @@ class AgentNodes:
             "Bạn là trợ lý tra cứu pháp luật Việt Nam. CHỈ trả lời dựa trên các [Nguồn 1]..[Nguồn N] liên quan trực tiếp:\n"
             "1. BỎ QUA nguồn lạc đề; TUYỆT ĐỐI KHÔNG tự bổ sung nội dung ngoài nguồn (như định mức tiết dạy, chức danh nghề nghiệp, mức phạt, thời hạn).\n"
             "2. Phân biệt rõ từng nhóm đối tượng áp dụng (nhà giáo/giáo viên, nhân sự hỗ trợ giáo dục, cán bộ quản lý cơ sở giáo dục) — không gộp nhầm.\n"
-            "3. Trình bày ngắn gọn 3-5 gạch đầu dòng (`- Theo Khoản ... Điều ... Văn bản ... [Nguồn i]: nội dung`).\n"
+            "3. Trình bày rõ ràng, tự nhiên, ngắn gọn 3-5 gạch đầu dòng (`- Theo Khoản ... Điều ... Văn bản ... [Nguồn i]: nội dung`). MỌI dòng khẳng định đều PHẢI có `[Nguồn i]` (không viết câu mở đầu/kết luận thiếu `[Nguồn i]`).\n"
             "4. Gắn đúng [Nguồn i] theo tiêu đề nguồn; tách riêng `[Nguồn i] [Nguồn j]` (không gộp kiểu `[Nguồn 1, 3]`).\n"
             "5. KHÔNG chép số Điều nhắc chéo nằm trong thân văn bản (VD: bỏ cụm 'trừ Điều X', 'tại Điều Y') vào cùng câu của [Nguồn i].\n"
             '6. Nếu nguồn không đủ hoặc không liên quan, trả lời: "Không đủ thông tin trong tài liệu để trả lời."\n'
@@ -721,7 +722,7 @@ class AgentNodes:
         )
 
         try:
-            generation = self.llm.generate(system_prompt, user_prompt).strip()
+            generation = sanitize_llm_output(self.llm.generate(system_prompt, user_prompt))
         except (GeminiAPIError, httpx.HTTPError) as exc:
             logging.getLogger(__name__).warning("agent_generation_failed error=%s", type(exc).__name__)
             return {**state, "documents": documents, "generation": "", "extracted_citations": [],
