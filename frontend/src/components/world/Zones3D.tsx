@@ -124,6 +124,30 @@ function DomainEmblemMesh({ domain }: { domain: LegalDomainItem }) {
           </mesh>
         </group>
       );
+    case 'education_cap':
+      return (
+        <group>
+          {/* Cap base */}
+          <mesh position={[0, 0.24, 0]} castShadow>
+            <cylinderGeometry args={[0.28, 0.32, 0.22, 18]} />
+            <meshStandardMaterial color="#1E3A8A" roughness={0.35} metalness={0.3} />
+          </mesh>
+          {/* Mortarboard diamond top */}
+          <mesh position={[0, 0.42, 0]} rotation={[0, Math.PI / 4, 0]} castShadow>
+            <boxGeometry args={[0.76, 0.07, 0.76]} />
+            <meshStandardMaterial color={domain.color} roughness={0.28} metalness={0.4} />
+          </mesh>
+          {/* Gold button & hanging tassel */}
+          <mesh position={[0, 0.48, 0]}>
+            <sphereGeometry args={[0.055, 10, 10]} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.85} roughness={0.2} />
+          </mesh>
+          <mesh position={[0.32, 0.28, 0]} rotation={[0, 0, -0.15]}>
+            <cylinderGeometry args={[0.025, 0.04, 0.34, 8]} />
+            <meshStandardMaterial color="#D6B36A" metalness={0.75} roughness={0.25} />
+          </mesh>
+        </group>
+      );
     case 'admin_docs':
       return (
         <group>
@@ -516,15 +540,15 @@ export function Zones3D({
         </group>
 
         {activeZone === 'rag' && (
-          <Html position={[0, 3.85, 2.3]} center distanceFactor={28}>
+          <Html position={[0, 4.55, 0.2]} center distanceFactor={28}>
             <div className="px-3 py-1.5 rounded-xl bg-[#080B1E]/95 border border-[#35D9F2]/60 text-[10px] font-semibold text-cyan-100 whitespace-nowrap shadow-cyanGlow">
-              Question → Query → Embedding → Qdrant Search → Legal Chunks
+              Question → Query → Embedding → Supabase Vector/FTS → Legal Chunks
             </div>
           </Html>
         )}
 
         <ZoneLabel
-          position={[0, 4.7, 0]}
+          position={[0, 5.45, 0]}
           code={ZONES.rag.code}
           title={ZONES.rag.name}
           color={ZONES.rag.color}
@@ -823,7 +847,7 @@ export function Zones3D({
                 e.stopPropagation();
                 onOpenVideo('video-05');
               }}
-              className="px-4 py-2 rounded-xl bg-[#080B1E]/90 border border-[#35D9F2]/75 text-center shadow-cyanGlow hover:bg-[#160E33] transition"
+              className="px-4 py-2 rounded-xl bg-[#080B1E]/90 border border-[#35D9F2]/75 text-center whitespace-nowrap shadow-cyanGlow hover:bg-[#160E33] transition"
             >
               <span className="block text-[9px] font-bold uppercase tracking-widest text-[#D6B36A]">
                 SÂN KHẤU TRÌNH DIỄN HỆ THỐNG

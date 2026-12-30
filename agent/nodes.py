@@ -31,6 +31,21 @@ from agent.text_utils import (
 )
 
 _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "dat_dai": (
+        "dat dai",
+        "luat dat dai",
+        "quyen su dung dat",
+        "thu hoi dat",
+        "tach thua",
+        "so do",
+        "so hong",
+        "luat nha o",
+        "nha o",
+        "chung cu",
+        "31/2024",
+        "27/2023",
+        "102/2024",
+    ),
     "dan_su": (
         "dan su",
         "hop dong",

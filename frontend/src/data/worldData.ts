@@ -33,13 +33,16 @@ export interface LegalDomainItem {
     | 'traffic_light'
     | 'contract_pen'
     | 'business_office'
+    | 'education_cap'
     | 'admin_docs'
     | 'justice_gavel'
     | 'tax_calc'
     | 'insurance_umbrella';
   questionDomain: string | null;
   questionCategories?: string[];
+  supabaseDomains?: string[];
   docKeywords: string[];
+  excludeDocKeywords?: string[];
   description: string;
   commonIssues: string[];
   corpusNote: string;
@@ -93,14 +96,14 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     agentPos: [3.2, 0, 5.2],
     videoId: 'video-01',
     guideSpeech:
-      'Chào mừng đến với LEGAL AI WORLD! Từ Quảng trường Trung tâm, bạn có thể khám phá 5 phân khu công nghệ: 11 lĩnh vực pháp luật (Zone 01), Thư viện RAG & Qdrant (Zone 02), Trung tâm AI Agent (Zone 03), Kiểm chứng Trích dẫn (Zone 04) và Sân khấu Demo Arena (Zone 05).',
+      'Chào mừng đến với LEGAL AI WORLD! Từ Quảng trường Trung tâm, bạn có thể khám phá 5 phân khu công nghệ: 11 lĩnh vực pháp luật (Zone 01), Thư viện RAG & Supabase pgvector (Zone 02), Trung tâm AI Agent (Zone 03), Kiểm chứng Trích dẫn (Zone 04) và Sân khấu Demo Arena (Zone 05).',
   },
   discovery: {
     id: 'discovery',
     code: 'KHU VỰC 01',
     name: 'Legal Discovery',
     viTitle: 'Quảng trường Khám phá Pháp luật',
-    subtitle: '11 lĩnh vực pháp luật liên kết trực tiếp kho dữ liệu & bộ câu hỏi dự án',
+    subtitle: '11 lĩnh vực pháp luật liên kết trực tiếp 67 văn bản thật & 269 câu hỏi mẫu',
     color: '#2563EB',
     accent: '#22D3EE',
     position: [-15, 0, -9],
@@ -115,8 +118,8 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     id: 'rag',
     code: 'KHU VỰC 02',
     name: 'RAG Library',
-    viTitle: 'Thư viện Văn bản Pháp luật 3D & Qdrant',
-    subtitle: 'User Question → Query Processing → Embedding → Qdrant Vector Search → Legal Chunks',
+    viTitle: 'Thư viện Văn bản Pháp luật 3D & Supabase pgvector',
+    subtitle: 'User Question → Query Processing → Embedding → Supabase Vector / FTS → Legal Chunks',
     color: '#22D3EE',
     accent: '#3B82F6',
     position: [15, 0, -9],
@@ -125,7 +128,7 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     agentPos: [10.2, 0, -5.8],
     videoId: 'video-02',
     guideSpeech:
-      'RAG Library lưu trữ văn bản pháp luật được tách chuẩn theo cấu trúc Điều/Khoản/Điểm. Khi nhận câu hỏi, hệ thống tạo vector Embedding, tìm kiếm tương đồng trên Qdrant và trả về các Legal Chunks kèm metadata đầy đủ.',
+      'RAG Library lưu trữ văn bản pháp luật được tách chuẩn theo cấu trúc Điều/Khoản/Điểm. Khi nhận câu hỏi, hệ thống tạo vector Embedding, tìm kiếm ngữ nghĩa & toàn văn trên Supabase pgvector/FTS và trả về các Legal Chunks kèm metadata đầy đủ.',
   },
   agent: {
     id: 'agent',
@@ -185,15 +188,16 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     color: '#22D3EE',
     emblemType: 'worker',
     questionDomain: 'LAO ĐỘNG',
-    docKeywords: ['lao động', 'bảo hiểm xã hội'],
+    supabaseDomains: ['lao_dong'],
+    docKeywords: ['lao động', 'bảo hiểm xã hội', 'bảo hiểm y tế', 'tuổi nghỉ hưu', 'mức lương', 'việc làm'],
     description:
-      'Quan hệ lao động, hợp đồng lao động, tiền lương, thời giờ làm việc, nghỉ ngơi và đơn phương chấm dứt hợp đồng.',
+      'Quan hệ lao động, hợp đồng lao động (kể cả HĐLĐ điện tử), tiền lương, tuổi nghỉ hưu, an toàn vệ sinh lao động, việc làm và đơn phương chấm dứt hợp đồng.',
     commonIssues: [
       'Điều kiện đơn phương chấm dứt hợp đồng lao động và nghĩa vụ báo trước',
-      'Tiền lương, làm thêm giờ, thử việc và trợ cấp thôi việc',
-      'Quyền lợi người lao động và trách nhiệm bồi thường khi chấm dứt trái luật',
+      'Tiền lương tối thiểu, lương cơ sở, làm thêm giờ, tuổi nghỉ hưu và trợ cấp thôi việc',
+      'Quyền lợi người lao động, an toàn vệ sinh lao động và xử phạt VPHC lao động',
     ],
-    corpusNote: 'Có văn bản và bộ câu hỏi thực tế trong kho dữ liệu dự án.',
+    corpusNote: 'Có 13 văn bản thật (Bộ luật Lao động, Luật Việc làm, Luật BHXH, ATVSLĐ, các Nghị định hướng dẫn) và 62 câu hỏi mẫu.',
   },
   {
     id: 'dat-dai-nha-o',
@@ -203,15 +207,16 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     emblemType: 'house_land',
     questionDomain: 'DÂN SỰ',
     questionCategories: ['Đất đai', 'Nhà ở'],
+    supabaseDomains: ['dat_dai'],
     docKeywords: ['đất đai', 'nhà ở'],
     description:
-      'Quyền sử dụng đất, cấp Giấy chứng nhận, chuyển nhượng, tặng cho, mua bán và cho thuê nhà ở.',
+      'Quyền sử dụng đất theo Luật Đất đai 2024, cấp Giấy chứng nhận, chuyển nhượng, tặng cho, mua bán và cho thuê theo Luật Nhà ở 2023.',
     commonIssues: [
       'Điều kiện chuyển nhượng, tặng cho và tách thửa quyền sử dụng đất',
-      'Giao dịch mua bán, cho thuê nhà ở và quyền sở hữu',
-      'Tranh chấp ranh giới, thu hồi đất và bồi thường',
+      'Giao dịch mua bán, cho thuê nhà ở và quyền sở hữu theo Luật Nhà ở 2023',
+      'Tranh chấp ranh giới, thu hồi đất, bồi thường và hướng dẫn theo NĐ 102/2024/NĐ-CP',
     ],
-    corpusNote: 'Liên kết với nhóm câu hỏi Dân sự (Đất đai, Nhà ở) và văn bản hợp nhất Dân sự.',
+    corpusNote: 'Có Luật Đất đai 2024 (31/2024/QH15), Luật Nhà ở 2023 (27/2023/QH15), NĐ 102/2024/NĐ-CP và 32 câu hỏi mẫu.',
   },
   {
     id: 'hon-nhan-gia-dinh',
@@ -221,15 +226,15 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     emblemType: 'family',
     questionDomain: 'DÂN SỰ',
     questionCategories: ['Hôn nhân và gia đình'],
-    docKeywords: ['hôn nhân và gia đình'],
+    docKeywords: ['hôn nhân và gia đình', 'hộ tịch'],
     description:
-      'Điều kiện kết hôn, tài sản chung – tài sản riêng vợ chồng, ly hôn, quyền nuôi con và nghĩa vụ cấp dưỡng.',
+      'Điều kiện kết hôn, đăng ký hộ tịch, tài sản chung – tài sản riêng vợ chồng, ly hôn, quyền nuôi con và nghĩa vụ cấp dưỡng.',
     commonIssues: [
-      'Điều kiện kết hôn và chế độ tài sản của vợ chồng',
+      'Điều kiện kết hôn, đăng ký hộ tịch và chế độ tài sản của vợ chồng',
       'Thủ tục thuận tình ly hôn và đơn phương ly hôn',
       'Quyền trực tiếp nuôi con sau ly hôn và mức cấp dưỡng',
     ],
-    corpusNote: 'Có văn bản Luật Hôn nhân và Gia đình và nhóm câu hỏi trong kho dự án.',
+    corpusNote: 'Có Luật Hôn nhân và Gia đình (52/2014/QH13), Luật Hộ tịch (03/2026/QH16) và 18 câu hỏi mẫu.',
   },
   {
     id: 'thua-ke',
@@ -239,15 +244,15 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     emblemType: 'inheritance',
     questionDomain: 'DÂN SỰ',
     questionCategories: ['Thừa kế'],
-    docKeywords: ['dân sự', 'tố tụng dân sự'],
+    docKeywords: ['dân sự', 'tố tụng dân sự', 'công chứng', 'dòng họ'],
     description:
-      'Di chúc hợp pháp, hàng thừa kế theo pháp luật, người thừa kế không phụ thuộc nội dung di chúc và chia di sản.',
+      'Di chúc hợp pháp, công chứng di chúc, hàng thừa kế theo pháp luật, tài sản chung dòng họ và chia di sản.',
     commonIssues: [
-      'Điều kiện có hiệu lực của di chúc bằng văn bản và di chúc miệng',
+      'Điều kiện có hiệu lực của di chúc bằng văn bản, công chứng và di chúc miệng',
       'Phân chia di sản theo pháp luật và xác định hàng thừa kế',
-      'Thời hiệu khởi kiện yêu cầu chia di sản thừa kế',
+      'Thời hiệu khởi kiện chia di sản và giải quyết tranh chấp tài sản chung dòng họ',
     ],
-    corpusNote: 'Đối chiếu trực tiếp Bộ luật Dân sự và nhóm câu hỏi Thừa kế.',
+    corpusNote: 'Đối chiếu Bộ luật Dân sự, Luật Công chứng, NQ 01/2020/NQ-HĐTP và 18 câu hỏi Thừa kế.',
   },
   {
     id: 'giao-thong',
@@ -256,15 +261,16 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     color: '#38BDF8',
     emblemType: 'traffic_light',
     questionDomain: 'GIAO THÔNG',
-    docKeywords: ['giao thông', 'đường bộ', 'tốc độ', 'tải trọng', 'bến xe'],
+    supabaseDomains: ['giao_thong'],
+    docKeywords: ['giao thông', 'đường bộ', 'tốc độ', 'tải trọng', 'bến xe', 'lái xe'],
     description:
-      'Quy tắc giao thông đường bộ, giấy phép lái xe, tốc độ, khoảng cách an toàn và xử phạt vi phạm hành chính.',
+      'Luật Đường bộ, Luật Trật tự ATGT đường bộ 2024, đào tạo & sát hạch GPLX, tốc độ, tải trọng và xử phạt trừ điểm GPLX (NĐ 168/2024 & NĐ 238/2026).',
     commonIssues: [
-      'Quy tắc tham gia giao thông, tốc độ và khoảng cách an toàn',
-      'Hạng giấy phép lái xe, độ tuổi và điểm giấy phép',
-      'Xử phạt vi phạm nồng độ cồn, vượt đèn đỏ và tai nạn giao thông',
+      'Quy tắc tham gia giao thông, tốc độ, khoảng cách an toàn và thu phí cao tốc',
+      'Hạng giấy phép lái xe, đào tạo sát hạch, trừ điểm & phục hồi điểm GPLX',
+      'Xử phạt vi phạm nồng độ cồn, vượt đèn đỏ, xe quá tải theo NĐ 168/2024/NĐ-CP',
     ],
-    corpusNote: 'Có nhiều văn bản Luật/Thông tư Giao thông và bộ câu hỏi Giao thông trong kho.',
+    corpusNote: 'Có 14 văn bản Luật/Nghị định/Thông tư Giao thông (1.199 chunks) và 46 câu hỏi mẫu.',
   },
   {
     id: 'hop-dong-dan-su',
@@ -274,15 +280,25 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     emblemType: 'contract_pen',
     questionDomain: 'DÂN SỰ',
     questionCategories: ['Hợp đồng', 'Vay nợ', 'Bồi thường thiệt hại'],
-    docKeywords: ['dân sự', 'biện pháp bảo đảm', 'sở hữu trí tuệ'],
-    description:
-      'Giao kết và thực hiện hợp đồng dân sự, hợp đồng vay tài sản, biện pháp bảo đảm và bồi thường thiệt hại.',
-    commonIssues: [
-      'Hình thức hợp đồng, điều kiện có hiệu lực và trường hợp vô hiệu',
-      'Hợp đồng vay tài sản, lãi suất và đăng ký biện pháp bảo đảm',
-      'Trách nhiệm bồi thường thiệt hại ngoài hợp đồng',
+    docKeywords: [
+      'dân sự',
+      'biện pháp bảo đảm',
+      'bảo đảm thực hiện nghĩa vụ',
+      'sở hữu trí tuệ',
+      'người tiêu dùng',
+      'công chứng',
+      'lãi suất',
+      'bồi thường thiệt hại',
     ],
-    corpusNote: 'Có văn bản Bộ luật Dân sự, biện pháp bảo đảm và câu hỏi mẫu trong kho.',
+    excludeDocKeywords: ['luật đất đai'],
+    description:
+      'Giao kết hợp đồng dân sự, vay tài sản & lãi suất, biện pháp bảo đảm, công chứng, bảo vệ người tiêu dùng và bồi thường thiệt hại ngoài hợp đồng.',
+    commonIssues: [
+      'Hình thức hợp đồng, điều kiện có hiệu lực, công chứng và trường hợp vô hiệu',
+      'Hợp đồng vay tài sản, lãi suất, phạt vi phạm (NQ 01/2019) và đăng ký biện pháp bảo đảm',
+      'Trách nhiệm bồi thường thiệt hại ngoài hợp đồng (NQ 02/2022) & quyền lợi người tiêu dùng',
+    ],
+    corpusNote: 'Có Bộ luật Dân sự, Luật Công chứng, Bảo vệ NTD, NĐ 21/2021, NĐ 99/2022, các NQ HĐTP và 48 câu hỏi mẫu.',
   },
   {
     id: 'kinh-doanh-doanh-nghiep',
@@ -291,30 +307,34 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     color: '#818CF8',
     emblemType: 'business_office',
     questionDomain: null,
-    docKeywords: ['sở hữu trí tuệ', 'doanh nghiệp', 'thương mại'],
+    docKeywords: ['sở hữu trí tuệ', 'người tiêu dùng'],
+    excludeDocKeywords: ['tố tụng dân sự'],
     description:
-      'Hoạt động kinh doanh, sở hữu trí tuệ trong thương mại và khung pháp lý thành lập, quản trị doanh nghiệp.',
+      'Sở hữu trí tuệ trong thương mại, bảo vệ quyền lợi người tiêu dùng và khung pháp lý kinh doanh (chưa nạp riêng Luật Doanh nghiệp).',
     commonIssues: [
-      'Quyền sở hữu công nghiệp, nhãn hiệu và bản quyền (đã có Luật SHTT trong kho)',
-      'Đăng ký thành lập doanh nghiệp & quản trị công ty (chờ bổ sung thêm văn bản Luật Doanh nghiệp)',
+      'Quyền sở hữu công nghiệp, nhãn hiệu và bản quyền (Luật SHTT 50/2005/QH11 trong kho)',
+      'Trách nhiệm tổ chức, cá nhân kinh doanh với người tiêu dùng (Luật 19/2023/QH15 trong kho)',
+      'Đăng ký thành lập & quản trị doanh nghiệp (chưa nạp Luật Doanh nghiệp — trả INSUFFICIENT EVIDENCE)',
     ],
-    corpusNote: 'Hiện có Luật Sở hữu trí tuệ; nội dung Luật Doanh nghiệp sẽ trả INSUFFICIENT EVIDENCE nếu chưa nạp.',
+    corpusNote: 'Hiện có Luật Sở hữu trí tuệ & Luật Bảo vệ quyền lợi người tiêu dùng; chưa nạp Luật Doanh nghiệp.',
   },
   {
-    id: 'hanh-chinh-giay-to',
-    name: 'Hành chính và giấy tờ',
-    shortName: 'Hành chính & GT',
+    id: 'giao-duc-dao-tao',
+    name: 'Giáo dục và đào tạo',
+    shortName: 'Giáo dục & ĐT',
     color: '#93C5FD',
-    emblemType: 'admin_docs',
+    emblemType: 'education_cap',
     questionDomain: 'GIÁO DỤC',
-    docKeywords: ['giáo dục', 'tuyển sinh', 'đào tạo', 'nghị quyết', 'nghị định'],
+    supabaseDomains: ['giao_duc'],
+    docKeywords: ['giáo dục', 'tuyển sinh', 'đào tạo', 'nhà giáo', 'trẻ em', 'học phí', 'dạy thêm', 'tốt nghiệp'],
     description:
-      'Quy chế giáo dục – đào tạo, hồ sơ thủ tục hành chính công và các nghị định, nghị quyết hướng dẫn thi hành.',
+      'Luật Giáo dục, Giáo dục đại học, Giáo dục nghề nghiệp, Luật Nhà giáo, Luật Trẻ em, quy chế thi THPT, tuyển sinh, học phí và dạy thêm học thêm.',
     commonIssues: [
-      'Quy chế đào tạo, tuyển sinh, học bổng và hỗ trợ người học (có trong kho dữ liệu)',
-      'Thủ tục giấy tờ hành chính chuyên ngành (mở rộng khi nạp thêm văn bản)',
+      'Quy chế đào tạo đại học, tuyển sinh ĐH/THCS/THPT và thi tốt nghiệp THPT',
+      'Chính sách học phí, miễn giảm học phí (NĐ 238/2025, NQ 217/2025) và quy định dạy thêm (TT 29/2024)',
+      'Môi trường giáo dục an toàn, quyền trẻ em và xử phạt VPHC trong lĩnh vực giáo dục',
     ],
-    corpusNote: 'Liên kết văn bản Giáo dục, Nghị định/Nghị quyết và bộ câu hỏi Giáo dục.',
+    corpusNote: 'Nhóm lớn nhất trong kho: 25 văn bản thật (1.372 chunks) và 45 câu hỏi mẫu Giáo dục.',
   },
   {
     id: 'hinh-su-to-tung',
@@ -325,12 +345,12 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     questionDomain: null,
     docKeywords: ['tố tụng'],
     description:
-      'Thẩm quyền Tòa án, chứng cứ và trình tự tố tụng; sẵn sàng mở rộng văn bản Bộ luật Hình sự vào kho RAG.',
+      'Thẩm quyền Tòa án, chứng cứ và trình tự giải quyết vụ án dân sự; sẵn sàng mở rộng Bộ luật Hình sự vào kho RAG.',
     commonIssues: [
-      'Trình tự, thủ tục giải quyết vụ án và chứng cứ (theo văn bản tố tụng nếu có trong kho)',
+      'Trình tự, thủ tục giải quyết vụ án và chứng cứ theo Bộ luật Tố tụng dân sự (12/VBHN-VPQH)',
       'Tội danh và khung hình phạt hình sự (chưa nạp Bộ luật Hình sự — hệ thống báo INSUFFICIENT EVIDENCE)',
     ],
-    corpusNote: 'Không tự tạo quy định hình sự ngoài kho dữ liệu; trả về INSUFFICIENT EVIDENCE khi thiếu văn bản.',
+    corpusNote: 'Hiện có Bộ luật Tố tụng dân sự (645 chunks); chưa nạp Bộ luật Hình sự — trả INSUFFICIENT EVIDENCE khi hỏi về hình sự.',
   },
   {
     id: 'thue',
@@ -346,7 +366,7 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
       'Kê khai và quyết toán thuế (chưa có Luật Quản lý thuế trong kho văn bản hiện tại)',
       'Citation Validator sẽ giữ trạng thái INSUFFICIENT EVIDENCE thay vì tự suy diễn',
     ],
-    corpusNote: 'Lĩnh vực chưa nạp văn bản Luật Thuế — minh bạch hiển thị giới hạn dữ liệu.',
+    corpusNote: 'Lĩnh vực chưa nạp văn bản Luật Thuế (0 văn bản) — minh bạch hiển thị giới hạn dữ liệu.',
   },
   {
     id: 'bao-hiem',
@@ -356,15 +376,15 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     emblemType: 'insurance_umbrella',
     questionDomain: 'LAO ĐỘNG',
     questionCategories: ['Tiền lương và bảo hiểm'],
-    docKeywords: ['bảo hiểm xã hội'],
+    docKeywords: ['bảo hiểm xã hội', 'bảo hiểm y tế', 'hưu trí'],
     description:
-      'Bảo hiểm xã hội bắt buộc và tự nguyện, chế độ ốm đau, thai sản, hưu trí và bảo hiểm thất nghiệp.',
+      'Bảo hiểm xã hội bắt buộc & tự nguyện (Luật BHXH 2024), bảo hiểm y tế (NĐ 188/2025), trợ cấp hưu trí xã hội và chế độ ốm đau, thai sản, hưu trí.',
     commonIssues: [
-      'Điều kiện hưởng chế độ ốm đau, thai sản và hưu trí',
-      'Mức đóng, thời gian đóng BHXH và giải quyết chế độ BHXH một lần',
-      'Trách nhiệm đóng bảo hiểm của người sử dụng lao động',
+      'Điều kiện hưởng chế độ ốm đau, thai sản, hưu trí và trợ cấp hưu trí xã hội',
+      'Mức đóng, thời gian đóng BHXH, BHXH một lần và quyền lợi Bảo hiểm y tế',
+      'Trách nhiệm đóng bảo hiểm và xử phạt vi phạm hành chính về BHXH',
     ],
-    corpusNote: 'Đối chiếu qua nhóm câu hỏi Tiền lương & Bảo hiểm và văn bản Lao động/BHXH trong kho.',
+    corpusNote: 'Có Luật BHXH 2024, NĐ 158/2025, NĐ 176/2025, NĐ 188/2025 (BHYT), NĐ 283/2026 và 16 câu hỏi mẫu.',
   },
 ];
 
@@ -436,7 +456,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
         title: '03 · Kiến trúc 3 tầng',
         speaker: 'AI Guide',
         caption:
-          'Kết hợp Kho tri thức RAG trên Qdrant, Multi-Agent điều phối suy luận và Citation Validator 6 tiêu chí nhằm chống bịa đặt thông tin.',
+          'Kết hợp Kho tri thức RAG trên Supabase pgvector/FTS, Multi-Agent điều phối suy luận và Citation Validator 6 tiêu chí nhằm chống bịa đặt thông tin.',
       },
     ],
   },
@@ -444,7 +464,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
     id: 'video-02',
     code: 'VIDEO 02',
     title: 'RAG Retrieval — Truy xuất Văn bản Pháp luật',
-    subtitle: 'Quy trình Chunking Điều/Khoản/Điểm, Embedding & Qdrant Vector Search',
+    subtitle: 'Quy trình Chunking Điều/Khoản/Điểm, Embedding & Supabase Vector / FTS',
     zoneId: 'rag',
     duration: '01:30',
     videoSrc: null,
@@ -452,7 +472,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
     accentTo: '#06B6D4',
     badge: 'VIDEO COMING SOON',
     summary:
-      'Minh họa trực quan cách hệ thống tách văn bản quy phạm pháp luật mà không làm rách Điều/Khoản, nhúng vector vào Qdrant và truy xuất top-k đoạn luật có hiệu lực.',
+      'Minh họa trực quan cách hệ thống tách văn bản quy phạm pháp luật mà không làm rách Điều/Khoản, nhúng vector vào Supabase pgvector và truy xuất top-k đoạn luật có hiệu lực.',
     beats: [
       {
         time: '00:00',
@@ -463,10 +483,10 @@ export const VIDEOS: VideoShowcaseItem[] = [
       },
       {
         time: '00:32',
-        title: '02 · Vector Embedding & Qdrant',
+        title: '02 · Vector Embedding & Supabase pgvector',
         speaker: 'RAG Pipeline',
         caption:
-          'Câu hỏi người dùng được chuẩn hóa và chuyển thành vector ngữ nghĩa để truy vấn trên Qdrant Vector Database theo phiên bản ACTIVE.',
+          'Câu hỏi người dùng được chuẩn hóa và chuyển thành vector ngữ nghĩa để truy vấn trên Supabase pgvector / Full-Text Search theo phiên bản ACTIVE.',
       },
       {
         time: '01:02',
@@ -614,7 +634,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
         title: '02 · Hệ sinh thái Cloud 24/7',
         speaker: 'Cloud Architecture',
         caption:
-          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 65 văn bản / 6.632 chunks và Gemini 3.1 Flash Lite.',
+          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 67 văn bản / 7.415 chunks và mô hình LLM Tiếng Việt.',
       },
       {
         time: '01:10',
@@ -639,7 +659,7 @@ export const PRESENTATION_CHAPTERS: PresentationChapter[] = [
     talkingPoints: [
       'Bài toán: Tra cứu pháp luật Việt Nam bằng ngôn ngữ tự nhiên với yêu cầu trích dẫn đúng Điều/Khoản/Điểm và không ảo giác.',
       'Thông điệp cốt lõi: "Tra cứu pháp luật thông minh – Tìm kiếm chính xác – Trích dẫn có kiểm chứng."',
-      'Kiến trúc 3 tầng hợp nhất trên FastAPI Backend: RAG (Qdrant) → LangGraph Multi-Agent → Citation Validator 6 tiêu chí.',
+      'Kiến trúc 3 tầng hợp nhất trên FastAPI Backend: RAG (Supabase pgvector/FTS) → LangGraph Multi-Agent → Citation Validator 6 tiêu chí.',
     ],
   },
   {
@@ -651,21 +671,21 @@ export const PRESENTATION_CHAPTERS: PresentationChapter[] = [
     videoId: 'video-01',
     durationSec: 12,
     talkingPoints: [
-      'Quảng trường 3D gồm 11 mô hình biểu tượng đại diện các lĩnh vực pháp luật thiết yếu trong đời sống.',
-      'Kết nối trực tiếp bộ câu hỏi mẫu & kho văn bản thật của dự án qua REST API.',
-      'Minh bạch độ phủ dữ liệu: không tự bịa nội dung pháp luật cho các lĩnh vực chưa nạp văn bản.',
+      'Quảng trường 3D gồm 11 mô hình biểu tượng đại diện các lĩnh vực pháp luật thiết yếu trong đời sống (bao phủ 67 văn bản thật).',
+      'Kết nối trực tiếp bộ 269 câu hỏi mẫu & kho văn bản thật của dự án qua REST API.',
+      'Minh bạch độ phủ dữ liệu: không tự bịa nội dung pháp luật cho các lĩnh vực chưa nạp văn bản (như Thuế, Hình sự).',
     ],
   },
   {
     id: 'ch-3',
     index: 3,
-    title: 'Khu vực 02 — RAG Library & Qdrant',
+    title: 'Khu vực 02 — RAG Library & Supabase pgvector',
     zoneId: 'rag',
     agentAnim: 'explaining',
     videoId: 'video-02',
     durationSec: 14,
     talkingPoints: [
-      'Luồng chuẩn: User Question → Query Processing → Embedding → Qdrant Vector Search → Retrieved Legal Chunks.',
+      'Luồng chuẩn: User Question → Query Processing → Embedding → Supabase Vector / FTS → Retrieved Legal Chunks.',
       'Chunking giữ nguyên cấu trúc Phần → Chương → Mục → Điều → Khoản → Điểm kèm phiên bản ACTIVE.',
       'Cho phép kiểm thử truy xuất trực tiếp trên API /api/rag/search và xem từng chunk nguyên văn.',
     ],
@@ -739,7 +759,7 @@ export const AI_GUIDE_TOPICS: Record<
   rag: {
     title: 'Giải thích quy trình RAG',
     anim: 'explaining',
-    text: 'RAG tách văn bản luật theo Điều/Khoản/Điểm, mã hóa vector vào Qdrant và truy xuất đúng các đoạn luật liên quan làm căn cứ cho câu trả lời, giúp giảm thiểu sai lệch trích dẫn.',
+    text: 'RAG tách văn bản luật theo Điều/Khoản/Điểm, lưu trữ & tìm kiếm vector/FTS trên Supabase pgvector và truy xuất đúng các đoạn luật liên quan làm căn cứ cho câu trả lời, giúp giảm thiểu sai lệch trích dẫn.',
   },
   agent: {
     title: 'Giải thích vai trò AI Agent',

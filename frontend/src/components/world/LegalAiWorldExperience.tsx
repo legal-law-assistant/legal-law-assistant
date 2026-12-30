@@ -23,6 +23,7 @@ import {
   AI_GUIDE_TOPICS,
   LEGAL_DOMAINS,
   PRESENTATION_CHAPTERS,
+  VIDEOS,
   ZONES,
   type AgentAnimationState,
   type VideoId,
@@ -187,6 +188,7 @@ export function LegalAiWorldExperience() {
         const mappedDocs: LegalDocumentSummary[] = qDocsRes.value.items.map((d: any, idx: number) => ({
           document_id: String(d.file_goc || `supa_${idx}`),
           title: String(d.ten_van_ban || d.file_goc || 'Văn bản pháp luật'),
+          domain: d.linh_vuc || d.domain || null,
           document_number: d.so_hieu || null,
           document_type: d.loai_van_ban || null,
           issue_date: d.ngay_ban_hanh || null,
@@ -547,7 +549,7 @@ export function LegalAiWorldExperience() {
               className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-[#22D3EE] border border-cyan-400/40 flex items-center gap-1.5"
             >
               <Film className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">5 Videos</span>
+              <span className="hidden lg:inline">{VIDEOS.length} Videos</span>
             </button>
 
             <Link
@@ -767,9 +769,11 @@ export function LegalAiWorldExperience() {
         />
       )}
 
-      {/* 5-Video Showcase Modal */}
+      {/* Video Showcase Modal */}
       <VideoShowcaseModal
         videoId={activeVideoId}
+        documentsCount={documents.length}
+        totalChunks={totalChunks}
         onSelectVideo={(vid) => setActiveVideoId(vid)}
         onClose={() => setActiveVideoId(null)}
       />

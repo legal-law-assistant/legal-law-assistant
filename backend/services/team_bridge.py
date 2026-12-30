@@ -862,6 +862,27 @@ def _detect_legal_domain(query: str) -> str | None:
             ("kỳ thi", 2),
             ("học sinh", 1),
         ),
+        "dat_dai": (
+            ("luật đất đai", 5),
+            ("luật nhà ở", 5),
+            ("31/2024/qh15", 5),
+            ("27/2023/qh15", 5),
+            ("102/2024/nđ-cp", 5),
+            ("quyền sử dụng đất", 4),
+            ("giấy chứng nhận quyền sử dụng đất", 4),
+            ("thu hồi đất", 4),
+            ("tách thửa", 4),
+            ("sổ đỏ", 4),
+            ("sổ hồng", 4),
+            ("nhà ở hình thành trong tương lai", 4),
+            ("nhà ở xã hội", 4),
+            ("đất đai", 3),
+            ("nhà ở", 3),
+            ("chung cư", 3),
+            ("chuyển mục đích sử dụng đất", 4),
+            ("bồi thường về đất", 4),
+            ("thuê nhà", 2),
+        ),
         "dan_su": (
             ("bộ luật dân sự", 4),
             ("năng lực hành vi dân sự", 4),
@@ -954,8 +975,10 @@ def _search_supabase_fts(
         expansions.extend(["đãi ngộ", "phụ cấp", "nhà giáo"])
     if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
         expansions.extend(["căn cứ", "nguyên tắc", "xâm phạm"])
-    if "đơn phương" in q_low and "lao động" in q_low:
+    if ("đơn phương" in q_low or "chấm dứt hợp đồng" in q_low) and ("lao động" in q_low or "nhân viên" in q_low):
         expansions.extend(["báo trước", "45 ngày", "30 ngày"])
+        if any(term in q_low for term in ("quyền lợi", "trợ cấp", "trả", "thanh toán", "bồi thường")):
+            expansions.extend(["trợ cấp thôi việc", "trách nhiệm khi chấm dứt hợp đồng lao động"])
     if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
         expansions.extend(["lộ trình", "điều kiện lao động bình thường", "tuổi nghỉ hưu thấp nhất"])
     if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
@@ -971,7 +994,26 @@ def _search_supabase_fts(
                 with cur:
                     # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
                     fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
-                    if eff_domain:
+                    if eff_domain == "dat_dai":
+                        cur.execute(
+                            """
+                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
+                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
+                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
+                                   ts_rank(
+                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
+                                     to_tsquery('simple', %s)
+                                   ) AS score
+                            FROM public.phap_luat_chunks
+                            WHERE linh_vuc IN ('dat_dai', 'dan_su')
+                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
+                                  @@ to_tsquery('simple', %s)
+                            ORDER BY score DESC
+                            LIMIT %s;
+                            """,
+                            (fts_query, fts_query, candidate_limit),
+                        )
+                    elif eff_domain:
                         cur.execute(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
@@ -1020,6 +1062,13 @@ def _search_supabase_fts(
                         phrase_hints.extend(["%tuổi nghỉ hưu%lộ trình%", "%tuổi nghỉ hưu thấp nhất%"])
                     if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
                         phrase_hints.extend(["%không chấp hành hiệu lệnh của đèn tín hiệu giao thông%"])
+                    if ("đơn phương" in q_low or "chấm dứt hợp đồng" in q_low) and any(
+                        term in q_low for term in ("quyền lợi", "trợ cấp", "trả", "thanh toán")
+                    ):
+                        phrase_hints.extend([
+                            "%trợ cấp thôi việc%",
+                            "%trách nhiệm khi chấm dứt hợp đồng lao động%",
+                        ])
                     if phrase_hints:
                         seen_ids = {str(r.get("chunk_id") or "") for r in rows}
                         for pat in phrase_hints:
@@ -1138,6 +1187,14 @@ def _search_supabase_fts(
                 bonus += 1.5
             elif "người sử dụng lao động có quyền đơn phương" in text:
                 bonus -= 0.6
+        if ("công ty" in q_low or "người sử dụng lao động" in q_low or "doanh nghiệp" in q_low) and (
+            "đơn phương" in q_low or "chấm dứt hợp đồng" in q_low
+        ):
+            if "người sử dụng lao động có quyền đơn phương" in text:
+                bonus += 2.2
+            if any(term in q_low for term in ("quyền lợi", "trợ cấp", "trả", "thanh toán")):
+                if "trợ cấp thôi việc" in text or "trách nhiệm khi chấm dứt hợp đồng lao động" in text:
+                    bonus += 2.0
         # Direct substantive evidence boost for civil tort compensation (Q4)
         if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
             if "hành vi xâm phạm tính mạng" in text or "thiệt hại thực tế phải được bồi thường" in text:

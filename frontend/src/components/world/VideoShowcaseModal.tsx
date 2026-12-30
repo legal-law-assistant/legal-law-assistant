@@ -20,6 +20,8 @@ import { VIDEOS, type VideoId } from '../../data/worldData';
 
 interface VideoShowcaseModalProps {
   videoId: VideoId | null;
+  documentsCount?: number;
+  totalChunks?: number;
   onSelectVideo: (videoId: VideoId) => void;
   onClose: () => void;
 }
@@ -40,7 +42,13 @@ function getVideoThumbnailIcon(id: VideoId) {
   }
 }
 
-export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoShowcaseModalProps) {
+export function VideoShowcaseModal({
+  videoId,
+  documentsCount,
+  totalChunks,
+  onSelectVideo,
+  onClose,
+}: VideoShowcaseModalProps) {
   const video = VIDEOS.find((v) => v.id === videoId) || null;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -81,7 +89,17 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
 
   const beatCount = video.beats.length;
   const activeBeatIndex = Math.min(beatCount - 1, Math.floor((progress / 100) * beatCount));
-  const currentBeat = video.beats[activeBeatIndex] || video.beats[0];
+  const rawBeat = video.beats[activeBeatIndex] || video.beats[0];
+  const currentBeat =
+    documentsCount && totalChunks
+      ? {
+          ...rawBeat,
+          caption: rawBeat.caption.replace(
+            /Supabase\s+\d+\s+văn bản\s*\/\s*[\d.,]+\s+chunks/i,
+            `Supabase ${documentsCount} văn bản / ${totalChunks.toLocaleString('vi-VN')} chunks`
+          ),
+        }
+      : rawBeat;
   const HeroIcon = getVideoThumbnailIcon(video.id);
 
   function toggleFullscreen() {
@@ -298,7 +316,7 @@ export function VideoShowcaseModal({ videoId, onSelectVideo, onClose }: VideoSho
 
             <div className="pt-3 border-t border-blue-400/20">
               <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-                Danh sách 5 Video Minh họa Hệ thống
+                Danh sách {VIDEOS.length} Video Minh họa Hệ thống
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                 {VIDEOS.map((item) => {
