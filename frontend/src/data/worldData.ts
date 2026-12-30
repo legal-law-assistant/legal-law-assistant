@@ -103,7 +103,7 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     code: 'KHU VỰC 01',
     name: 'Legal Discovery',
     viTitle: 'Quảng trường Khám phá Pháp luật',
-    subtitle: '11 lĩnh vực pháp luật liên kết trực tiếp 67 văn bản thật & 269 câu hỏi mẫu',
+    subtitle: '11 lĩnh vực pháp luật liên kết trực tiếp 65 văn bản thật & 269 câu hỏi mẫu',
     color: '#2563EB',
     accent: '#22D3EE',
     position: [-15, 0, -9],
@@ -207,16 +207,15 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     emblemType: 'house_land',
     questionDomain: 'DÂN SỰ',
     questionCategories: ['Đất đai', 'Nhà ở'],
-    supabaseDomains: ['dat_dai'],
     docKeywords: ['đất đai', 'nhà ở'],
     description:
-      'Quyền sử dụng đất theo Luật Đất đai 2024, cấp Giấy chứng nhận, chuyển nhượng, tặng cho, mua bán và cho thuê theo Luật Nhà ở 2023.',
+      'Quyền sử dụng đất, cấp Giấy chứng nhận, chuyển nhượng, tặng cho, mua bán và cho thuê nhà ở.',
     commonIssues: [
       'Điều kiện chuyển nhượng, tặng cho và tách thửa quyền sử dụng đất',
-      'Giao dịch mua bán, cho thuê nhà ở và quyền sở hữu theo Luật Nhà ở 2023',
-      'Tranh chấp ranh giới, thu hồi đất, bồi thường và hướng dẫn theo NĐ 102/2024/NĐ-CP',
+      'Giao dịch mua bán, cho thuê nhà ở và quyền sở hữu',
+      'Tranh chấp ranh giới, thu hồi đất và bồi thường',
     ],
-    corpusNote: 'Có Luật Đất đai 2024 (31/2024/QH15), Luật Nhà ở 2023 (27/2023/QH15), NĐ 102/2024/NĐ-CP và 32 câu hỏi mẫu.',
+    corpusNote: 'Có Nghị định 102/2024/NĐ-CP (hướng dẫn Luật Đất đai, thuộc nhóm Dân sự) và 32 câu hỏi mẫu.',
   },
   {
     id: 'hon-nhan-gia-dinh',
@@ -634,7 +633,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
         title: '02 · Hệ sinh thái Cloud 24/7',
         speaker: 'Cloud Architecture',
         caption:
-          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 67 văn bản / 7.415 chunks và mô hình LLM Tiếng Việt.',
+          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 65 văn bản / 6.632 chunks và mô hình LLM Tiếng Việt.',
       },
       {
         time: '01:10',
@@ -671,7 +670,7 @@ export const PRESENTATION_CHAPTERS: PresentationChapter[] = [
     videoId: 'video-01',
     durationSec: 12,
     talkingPoints: [
-      'Quảng trường 3D gồm 11 mô hình biểu tượng đại diện các lĩnh vực pháp luật thiết yếu trong đời sống (bao phủ 67 văn bản thật).',
+      'Quảng trường 3D gồm 11 mô hình biểu tượng đại diện các lĩnh vực pháp luật thiết yếu trong đời sống (bao phủ 65 văn bản thật).',
       'Kết nối trực tiếp bộ 269 câu hỏi mẫu & kho văn bản thật của dự án qua REST API.',
       'Minh bạch độ phủ dữ liệu: không tự bịa nội dung pháp luật cho các lĩnh vực chưa nạp văn bản (như Thuế, Hình sự).',
     ],

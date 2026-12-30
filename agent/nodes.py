@@ -27,25 +27,11 @@ from agent.text_utils import (
     extract_article_refs,
     extract_doc_codes,
     extract_doc_numbers,
+    normalize_chunk_id_tags_to_sources,
     normalize_vi,
 )
 
 _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
-    "dat_dai": (
-        "dat dai",
-        "luat dat dai",
-        "quyen su dung dat",
-        "thu hoi dat",
-        "tach thua",
-        "so do",
-        "so hong",
-        "luat nha o",
-        "nha o",
-        "chung cu",
-        "31/2024",
-        "27/2023",
-        "102/2024",
-    ),
     "dan_su": (
         "dan su",
         "hop dong",
@@ -635,6 +621,8 @@ class AgentNodes:
                 meta_parts.append(f"Phần {doc.phan}" + (f" ({doc.ten_phan})" if doc.ten_phan else ""))
             if state.get("as_of_date"):
                 meta_parts.append(temporal_label(doc))
+            if doc.chunk_id:
+                meta_parts.append(f"chunk_id: {doc.chunk_id}")
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
             context_blocks.append(f"{header}\n{doc.content}")
         context_text = "\n\n".join(context_blocks)
@@ -738,7 +726,8 @@ class AgentNodes:
         )
 
         try:
-            generation = self.llm.generate(system_prompt, user_prompt).strip()
+            raw_generation = self.llm.generate(system_prompt, user_prompt).strip()
+            generation = normalize_chunk_id_tags_to_sources(raw_generation, documents)
         except (GeminiAPIError, httpx.HTTPError) as exc:
             logging.getLogger(__name__).warning("agent_generation_failed error=%s", type(exc).__name__)
             return {**state, "documents": documents, "generation": "", "extracted_citations": [],

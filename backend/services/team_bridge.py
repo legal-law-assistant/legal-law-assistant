@@ -862,27 +862,6 @@ def _detect_legal_domain(query: str) -> str | None:
             ("kỳ thi", 2),
             ("học sinh", 1),
         ),
-        "dat_dai": (
-            ("luật đất đai", 5),
-            ("luật nhà ở", 5),
-            ("31/2024/qh15", 5),
-            ("27/2023/qh15", 5),
-            ("102/2024/nđ-cp", 5),
-            ("quyền sử dụng đất", 4),
-            ("giấy chứng nhận quyền sử dụng đất", 4),
-            ("thu hồi đất", 4),
-            ("tách thửa", 4),
-            ("sổ đỏ", 4),
-            ("sổ hồng", 4),
-            ("nhà ở hình thành trong tương lai", 4),
-            ("nhà ở xã hội", 4),
-            ("đất đai", 3),
-            ("nhà ở", 3),
-            ("chung cư", 3),
-            ("chuyển mục đích sử dụng đất", 4),
-            ("bồi thường về đất", 4),
-            ("thuê nhà", 2),
-        ),
         "dan_su": (
             ("bộ luật dân sự", 4),
             ("năng lực hành vi dân sự", 4),
@@ -994,26 +973,7 @@ def _search_supabase_fts(
                 with cur:
                     # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
                     fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
-                    if eff_domain == "dat_dai":
-                        cur.execute(
-                            """
-                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
-                                   ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
-                                     to_tsquery('simple', %s)
-                                   ) AS score
-                            FROM public.phap_luat_chunks
-                            WHERE linh_vuc IN ('dat_dai', 'dan_su')
-                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
-                                  @@ to_tsquery('simple', %s)
-                            ORDER BY score DESC
-                            LIMIT %s;
-                            """,
-                            (fts_query, fts_query, candidate_limit),
-                        )
-                    elif eff_domain:
+                    if eff_domain:
                         cur.execute(
                             """
                             SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
@@ -1570,6 +1530,8 @@ def run_team_ask(
                         if lim not in existing_lim:
                             existing_lim.append(lim)
                     agent_resp["limitations"] = existing_lim
+                    if isinstance(agent_resp.get("citations"), list) and agent_resp["citations"]:
+                        agent_resp["citations"] = hydrate_citations_from_supabase(agent_resp["citations"])
                     if agent_override is None and has_llm_key and not agent_resp.get("is_mock"):
                         record_llm_runtime_state(True)
                     return agent_resp
@@ -1710,6 +1672,62 @@ def run_team_ask(
         }
     finally:
         _CURRENT_AS_OF_DATE.reset(token)
+
+def hydrate_citations_from_supabase(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lấy Tên văn bản, Số hiệu, Điều, Khoản, Điểm trực tiếp từ Supabase theo `chunk_id` (chỉ đọc)."""
+    if not citations:
+        return citations
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    chunk_ids = [
+        str(c.get("chunk_id") or "").strip()
+        for c in citations
+        if isinstance(c, dict) and str(c.get("chunk_id") or "").strip()
+    ]
+    if not supa_url or not chunk_ids:
+        return citations
+    try:
+        with _checkout_supabase_connection(supa_url, timeout=8) as (conn, cur_factory):
+            cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+            with cur:
+                cur.execute(
+                    """
+                    SELECT chunk_id, ten_van_ban, so_hieu, dieu, khoan, diem, ngay_ban_hanh, trich_dan
+                    FROM public.phap_luat_chunks
+                    WHERE chunk_id = ANY(%s);
+                    """,
+                    (chunk_ids,),
+                )
+                db_map = {str(r["chunk_id"]): dict(r) for r in cur.fetchall()}
+        if not db_map:
+            return citations
+        hydrated: list[dict[str, Any]] = []
+        for c in citations:
+            if not isinstance(c, dict):
+                hydrated.append(c)
+                continue
+            cid = str(c.get("chunk_id") or "").strip()
+            row = db_map.get(cid)
+            if row is not None:
+                c = dict(c)
+                if row.get("ten_van_ban"):
+                    c["document_name"] = str(row["ten_van_ban"])
+                if row.get("so_hieu"):
+                    c["document_number"] = str(row["so_hieu"])
+                if row.get("dieu"):
+                    dieu_s = str(row["dieu"]).strip()
+                    c["article"] = dieu_s if dieu_s.lower().startswith("điều") else f"Điều {dieu_s}"
+                if row.get("khoan"):
+                    khoan_s = str(row["khoan"]).strip()
+                    c["clause"] = khoan_s if khoan_s.lower().startswith("khoản") else f"Khoản {khoan_s}"
+                if row.get("diem"):
+                    diem_s = str(row["diem"]).strip()
+                    c["point"] = diem_s if diem_s.lower().startswith("điểm") else f"Điểm {diem_s}"
+            hydrated.append(c)
+        return hydrated
+    except Exception as exc:
+        logger.debug("hydrate_citations_from_supabase bỏ qua (%s)", type(exc).__name__)
+        return citations
+
 
 def _embed_query_hf_api(query: str) -> list[float]:
     """Tạo vector truy vấn BAAI/bge-m3 (1024-dim, L2-normalized) qua Hugging Face Inference API."""
