@@ -774,7 +774,7 @@ def get_document_chunks_from_cloud(
     }
 
 
-_VALID_DOMAINS = {"dan_su", "giao_thong", "giao_duc", "lao_dong"}
+_VALID_DOMAINS = {"dan_su", "dat_dai", "giao_thong", "giao_duc", "lao_dong"}
 
 
 def _detect_legal_domain(query: str) -> str | None:
@@ -916,356 +916,18 @@ def _search_supabase_fts(
     domain: str | None = None,
     as_of_date: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Ủy quyền sang cơ chế truy xuất Hybrid tổng quát (GIN FTS + pgvector HNSW + RRF + IDF rerank).
+    Đã loại bỏ hoàn toàn các đoạn mở rộng từ khóa viết cứng theo từng câu hỏi.
     """
-    Truy xuất miễn phí (không cần thẻ, không cần HF_TOKEN) trực tiếp từ Supabase PostgreSQL
-    `public.phap_luat_chunks` (6.632 chunks / 65 văn bản) bằng Full-Text Search, fallback ILIKE.
-    Có cache TTL theo (query, top_k, domain, as_of_date, corpus_version) và retry giới hạn.
-    """
-    import time as _time
+    from backend.services.hybrid_retriever import retrieve_hybrid_supabase
 
-    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
-    if not supa_url or not (query or "").strip():
-        return []
-
-    parsed_as_of = validate_as_of_date(as_of_date)
-    eff_domain = domain or _detect_legal_domain(query) or ""
-    cache_key = (query.strip().lower(), int(top_k), eff_domain, as_of_date or "", _CORPUS_VERSION)
-    cached_entry = _FTS_CACHE.get(cache_key)
-    if cached_entry is not None:
-        ts, cached_rows = cached_entry
-        if (_time.monotonic() - ts) <= _FTS_CACHE_TTL_SEC:
-            return cached_rows
-        _FTS_CACHE.pop(cache_key, None)
-
-    tokens = sorted(_tokenize(query), key=len, reverse=True)[:10]
-    q_low = query.lower()
-    expansions: list[str] = []
-    alcohol_traffic = (
-        any(term in q_low for term in ("rượu", "bia", "nồng độ cồn"))
-        and any(term in q_low for term in (
-            "lái xe", "điều khiển", "giao thông", "xe máy", "mô tô",
-            "ô tô", "xe gắn máy", "xe đạp", "xe hơi", "xe tải",
-        ))
+    return retrieve_hybrid_supabase(
+        query,
+        top_k=top_k,
+        domain=domain,
+        as_of_date=as_of_date,
+        enable_query_rewrite=False,
     )
-    if alcohol_traffic:
-        tokens = list(dict.fromkeys(["nồng", "độ", "cồn", *tokens]))
-        expansions.extend(["hơi thở", "máu"])
-    if "giáo viên" in q_low or "chế độ" in q_low:
-        expansions.extend(["đãi ngộ", "phụ cấp", "nhà giáo"])
-    if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-        expansions.extend(["căn cứ", "nguyên tắc", "xâm phạm"])
-    if ("đơn phương" in q_low or "chấm dứt hợp đồng" in q_low) and ("lao động" in q_low or "nhân viên" in q_low):
-        expansions.extend(["báo trước", "45 ngày", "30 ngày"])
-        if any(term in q_low for term in ("quyền lợi", "trợ cấp", "trả", "thanh toán", "bồi thường")):
-            expansions.extend(["trợ cấp thôi việc", "trách nhiệm khi chấm dứt hợp đồng lao động"])
-    if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-        expansions.extend(["lộ trình", "điều kiện lao động bình thường", "tuổi nghỉ hưu thấp nhất"])
-    if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-        expansions.extend(["không chấp hành hiệu lệnh", "tín hiệu đèn giao thông", "mô tô", "xe gắn máy"])
-    fts_terms = list(dict.fromkeys(tokens + [t for ex in expansions for t in ex.split() if len(t) >= 2]))[:14]
-    candidate_limit = max(int(top_k) * 10, 50)
-    rows: list[dict[str, Any]] = []
-    last_exc: Exception | None = None
-    for attempt in range(2):
-        try:
-            with _checkout_supabase_connection(supa_url, timeout=10) as (conn, cur_factory):
-                cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
-                with cur:
-                    # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
-                    fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
-                    if eff_domain:
-                        cur.execute(
-                            """
-                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
-                                   ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
-                                     to_tsquery('simple', %s)
-                                   ) AS score
-                            FROM public.phap_luat_chunks
-                            WHERE linh_vuc = %s
-                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
-                                  @@ to_tsquery('simple', %s)
-                            ORDER BY score DESC
-                            LIMIT %s;
-                            """,
-                            (fts_query, eff_domain, fts_query, candidate_limit),
-                        )
-                    else:
-                        cur.execute(
-                            """
-                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
-                                   ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
-                                     to_tsquery('simple', %s)
-                                   ) AS score
-                            FROM public.phap_luat_chunks
-                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
-                                  @@ to_tsquery('simple', %s)
-                            ORDER BY score DESC
-                            LIMIT %s;
-                            """,
-                            (fts_query, fts_query, candidate_limit),
-                        )
-                    rows = [dict(r) for r in cur.fetchall()]
-
-                    # 1b) Truy vấn cụm từ mở rộng (UNION + dedup theo chunk_id trước rerank)
-                    phrase_hints: list[str] = []
-                    if "giáo viên" in q_low or "chế độ" in q_low or "nhà giáo" in q_low:
-                        phrase_hints.extend(["%phụ cấp ưu đãi nghề%", "%chính sách đặc thù%đãi ngộ%"])
-                    if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-                        phrase_hints.extend(["%hành vi xâm phạm tính mạng%", "%thiệt hại thực tế phải được bồi thường%"])
-                    if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-                        phrase_hints.extend(["%tuổi nghỉ hưu%lộ trình%", "%tuổi nghỉ hưu thấp nhất%"])
-                    if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-                        phrase_hints.extend(["%không chấp hành hiệu lệnh của đèn tín hiệu giao thông%"])
-                    if ("đơn phương" in q_low or "chấm dứt hợp đồng" in q_low) and any(
-                        term in q_low for term in ("quyền lợi", "trợ cấp", "trả", "thanh toán")
-                    ):
-                        phrase_hints.extend([
-                            "%trợ cấp thôi việc%",
-                            "%trách nhiệm khi chấm dứt hợp đồng lao động%",
-                        ])
-                    if phrase_hints:
-                        seen_ids = {str(r.get("chunk_id") or "") for r in rows}
-                        for pat in phrase_hints:
-                            if eff_domain:
-                                cur.execute(
-                                    """
-                                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                           chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.08 AS score
-                                    FROM public.phap_luat_chunks
-                                    WHERE linh_vuc = %s AND noi_dung ILIKE %s
-                                    LIMIT 15;
-                                    """,
-                                    (eff_domain, pat),
-                                )
-                            else:
-                                cur.execute(
-                                    """
-                                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                           chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.08 AS score
-                                    FROM public.phap_luat_chunks
-                                    WHERE noi_dung ILIKE %s
-                                    LIMIT 15;
-                                    """,
-                                    (pat,),
-                                )
-                            for extra in cur.fetchall():
-                                ed = dict(extra)
-                                eid = str(ed.get("chunk_id") or "")
-                                if eid and eid not in seen_ids:
-                                    seen_ids.add(eid)
-                                    rows.append(ed)
-
-                    # 2) Fallback ILIKE nếu FTS trả 0 kết quả
-                    if not rows and tokens:
-                        like_pat = f"%{tokens[0]}%"
-                        if eff_domain:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.25 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s OR coalesce(payload->>'ten_dieu','') ILIKE %s)
-                                LIMIT %s;
-                                """,
-                                (eff_domain, like_pat, like_pat, like_pat, int(top_k)),
-                            )
-                        else:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.25 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s OR coalesce(payload->>'ten_dieu','') ILIKE %s
-                                LIMIT %s;
-                                """,
-                                (like_pat, like_pat, like_pat, int(top_k)),
-                            )
-                        rows = [dict(r) for r in cur.fetchall()]
-            last_exc = None
-            break
-        except Exception as exc:
-            last_exc = exc
-            _reset_supabase_connection()
-            if attempt == 0:
-                continue
-            break
-
-    if last_exc is not None:
-        raise last_exc
-
-    # Re-rank candidates using token coverage, exact phrase bonus, and subject alignment
-    q_low = query.lower()
-    q_words = [w for w in re.findall(r"[0-9a-zà-ỹ]+", q_low) if len(w) >= 2]
-    q_bigrams = [f"{q_words[i]} {q_words[i + 1]}" for i in range(len(q_words) - 1)]
-    q_tok_set = set(tokens)
-
-    def _rerank_score(r: dict[str, Any]) -> float:
-        base = float(r.get("score") or 0.0)
-        text = f"{r.get('ten_van_ban', '')} {r.get('trich_dan', '')} {r.get('ten_dieu') or ''} {r.get('noi_dung', '')}".lower()
-        t_tok = _tokenize(text)
-        coverage = len(q_tok_set & t_tok) / max(len(q_tok_set), 1)
-        bigram_hits = sum(1 for bg in q_bigrams if bg in text)
-        bonus = coverage * 2.0 + min(bigram_hits, 8) * 0.25
-        if alcohol_traffic and "nồng độ cồn" in text:
-            bonus += 2.0
-            if "hơi thở" in text or "trong máu" in text:
-                bonus += 1.0
-            if "phạt" in q_low and "phạt tiền" in text:
-                bonus += 1.0
-            for group in (("xe máy", "mô tô", "xe gắn máy"), ("ô tô", "xe hơi"), ("xe đạp",)):
-                if any(v in q_low for v in group) and any(v in text for v in group):
-                    bonus += 1.5
-        # Exact document number or article mention
-        so = str(r.get("so_hieu") or "").lower()
-        if so and so in q_low:
-            bonus += 3.0
-        # Tên Điều thường nói đúng chủ đề câu hỏi (vd. "Hình thức xử lý kỷ luật lao động") nhưng không có trong noi_dung
-        title_tok = _tokenize(str(r.get("ten_dieu") or ""))
-        bonus += 2.0 * len(q_tok_set & title_tok) / max(len(title_tok), 1)
-        dieu = str(r.get("dieu") or "").strip()
-        if dieu and re.search(rf"điều\s+{re.escape(dieu)}\b", q_low):
-            bonus += 3.0
-        # Slight boost for core codes/laws/resolutions when asking general legal rules
-        loai = str(r.get("loai_van_ban") or "").lower()
-        if "bộ luật" in loai:
-            bonus += 0.9
-        elif "luật" in loai or "nghị quyết" in loai:
-            bonus += 0.45
-        # Subject alignment for unilateral termination by employee vs employer
-        if "người lao động" in q_low and "đơn phương" in q_low:
-            if "người lao động có quyền đơn phương" in text:
-                bonus += 1.5
-            elif "người sử dụng lao động có quyền đơn phương" in text:
-                bonus -= 0.6
-        if ("công ty" in q_low or "người sử dụng lao động" in q_low or "doanh nghiệp" in q_low) and (
-            "đơn phương" in q_low or "chấm dứt hợp đồng" in q_low
-        ):
-            if "người sử dụng lao động có quyền đơn phương" in text:
-                bonus += 2.2
-            if any(term in q_low for term in ("quyền lợi", "trợ cấp", "trả", "thanh toán")):
-                if "trợ cấp thôi việc" in text or "trách nhiệm khi chấm dứt hợp đồng lao động" in text:
-                    bonus += 2.0
-        # Direct substantive evidence boost for civil tort compensation (Q4)
-        if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-            if "hành vi xâm phạm tính mạng" in text or "thiệt hại thực tế phải được bồi thường" in text:
-                bonus += 2.2
-            if "tố tụng" in str(r.get("ten_van_ban") or "").lower():
-                bonus -= 0.8
-        # Direct substantive evidence boost for teacher allowance/incentive policy (Q5)
-        if "giáo viên" in q_low or "chế độ" in q_low:
-            if "phụ cấp ưu đãi nghề" in text:
-                bonus += 2.0
-            if "chính sách đặc thù" in text and "đãi ngộ" in text:
-                bonus += 1.5
-        # Direct substantive evidence boost for retirement age roadmap & lowest table (Q1)
-        if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-            if "tuổi nghỉ hưu" in text and ("lộ trình" in text or "tuổi nghỉ hưu thấp nhất" in text):
-                bonus += 1.8
-            if "2026" in text and "tuổi nghỉ hưu" in text:
-                bonus += 1.2
-            if "đơn phương chấm dứt" in text:
-                bonus -= 0.8
-        # Direct substantive evidence boost for running red light penalty (Q3)
-        if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-            if "không chấp hành hiệu lệnh của đèn tín hiệu giao thông" in text or "tín hiệu đèn giao thông" in text:
-                bonus += 2.2
-            if "xử phạt" in text and ("xe mô tô" in text or "mô tô" in text or "xe gắn máy" in text):
-                bonus += 1.0
-        return base + bonus
-
-    rows.sort(key=_rerank_score, reverse=True)
-    # Hợp nhất các khóa metadata từ cột payload JSONB (nếu có) để hỗ trợ ngay khi Hiền bổ sung ngay_hieu_luc/version_date
-    for r in rows:
-        pl = r.get("payload")
-        if isinstance(pl, dict):
-            r.setdefault("metadata", {})
-            if isinstance(r["metadata"], dict):
-                for k in (
-                    "ngay_hieu_luc",
-                    "effective_date",
-                    "ngay_het_hieu_luc",
-                    "expiry_date",
-                    "version_id",
-                    "version_date",
-                    "ngay_hop_nhat",
-                    "la_vbhn",
-                    "tinh_trang_hieu_luc",
-                ):
-                    if pl.get(k) not in (None, ""):
-                        r["metadata"][k] = pl[k]
-    if parsed_as_of is not None:
-        rows = [r for r in rows if is_item_effective_on(r, parsed_as_of)]
-    deduped: list[dict[str, Any]] = []
-    seen_art: dict[tuple[str, str], int] = {}
-    for r in rows:
-        key = (str(r.get("so_hieu") or ""), str(r.get("dieu") or ""))
-        cnt = seen_art.get(key, 0)
-        if cnt >= 2:
-            continue
-        seen_art[key] = cnt + 1
-        deduped.append(r)
-        if len(deduped) >= int(top_k):
-            break
-    rows = deduped
-
-    mapped = []
-    for i, r in enumerate(rows):
-        issue_d, eff_d, exp_d = resolve_item_dates(r)
-        so_hieu = r.get("so_hieu")
-        mapped.append(
-            {
-                "chunk_id": str(r.get("chunk_id") or f"supa_{i}"),
-                "document_id": str(so_hieu or r.get("file_goc") or f"supa_doc_{i}"),
-                "doc_code": str(so_hieu or r.get("file_goc") or ""),
-                "document_name": str(r.get("ten_van_ban") or r.get("trich_dan") or "Văn bản pháp luật"),
-                "document_number": so_hieu,
-                "domain": str(r.get("linh_vuc") or eff_domain or "tong_hop"),
-                "article": r.get("dieu"),
-                "clause": r.get("khoan"),
-                "point": r.get("diem"),
-                "topic": r.get("ten_phan"),
-                "source_file": r.get("file_goc"),
-                "issue_date": issue_d.isoformat() if issue_d else None,
-                "effective_date": eff_d.isoformat() if eff_d else None,
-                "expiry_date": exp_d.isoformat() if exp_d else None,
-                "content": re.sub(r"\s+", " ", str(r.get("noi_dung") or "")).strip(),
-                "score": float(r.get("score") or 0.0),
-                "metadata": {
-                    "trich_dan": r.get("trich_dan"),
-                    "ngay_ban_hanh": r.get("ngay_ban_hanh"),
-                    # Agent (eligible_at) cần các khóa này để không loại nhầm văn bản hợp nhất khi lọc as_of_date
-                    "la_vbhn": (r["metadata"].get("la_vbhn") if isinstance(r.get("metadata"), dict) else None),
-                    "ngay_hop_nhat": (r["metadata"].get("ngay_hop_nhat") if isinstance(r.get("metadata"), dict) else None),
-                    "version_date": (r["metadata"].get("version_date") if isinstance(r.get("metadata"), dict) else None),
-                    "version_id": (r["metadata"].get("version_id") if isinstance(r.get("metadata"), dict) else None),
-                    "issue_date": issue_d.isoformat() if issue_d else None,
-                    "effective_date": eff_d.isoformat() if eff_d else None,
-                    "expiry_date": exp_d.isoformat() if exp_d else None,
-                    "chuong": r.get("chuong"),
-                    "phan": r.get("phan"),
-                    "ten_phan": r.get("ten_phan"),
-                    "loai_van_ban": r.get("loai_van_ban"),
-                    "file_goc": r.get("file_goc"),
-                    "source_branch": "supabase_fts",
-                },
-                "source_branch": "supabase_fts",
-            }
-        )
-    if len(_FTS_CACHE) >= _FTS_CACHE_MAX:
-        _FTS_CACHE.clear()
-    _FTS_CACHE[cache_key] = (_time.monotonic(), mapped)
-    return mapped
-
 
 def retrieve_unified_real_evidence(
     query: str,
@@ -1307,21 +969,26 @@ def retrieve_unified_real_evidence(
     supa_succeeded = False
     if (os.getenv("SUPABASE_DB_URL") or "").strip():
         try:
-            supa_hits = _search_supabase_fts(
+            from backend.services.hybrid_retriever import retrieve_hybrid_supabase
+
+            use_rewrite = os.getenv("QUERY_REWRITE_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
+            supa_hits = retrieve_hybrid_supabase(
                 query,
-                top_k=top_k,
+                top_k=max(int(top_k), 5),
+                candidate_pool=30,
                 domain=effective_domain,
                 as_of_date=eff_as_of_str,
+                enable_query_rewrite=use_rewrite,
             )
             supa_succeeded = True
             if supa_hits:
-                return supa_hits
+                return supa_hits[: int(top_k)]
             # Nếu Supabase Cloud đã kết nối thành công nhưng lọc as_of_date còn 0 hit (thiếu metadata/chưa hiệu lực)
             # -> trả [] ngay theo nguyên tắc fail-closed, KHÔNG khởi tạo embedding local dư thừa (~24s).
             if parsed_as_of is not None:
                 return []
         except Exception as exc:
-            logger.warning("Supabase FTS truy xuất lỗi (%s) -> thử phương án dự phòng.", exc)
+            logger.warning("Supabase Hybrid retrieval lỗi (%s) -> thử phương án dự phòng.", exc)
 
     root = _find_repo_root()
     cfg_path = root / "data" / "chunks" / "qdrant_cau_hinh.json"

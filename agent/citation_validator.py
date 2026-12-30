@@ -34,6 +34,7 @@ from agent.schemas import (
 from agent.text_utils import (
     _SOURCE_TAG_GROUP_RE,
     extract_article_refs,
+    extract_chunk_id_tags,
     extract_citations_strings,
     extract_clause_refs,
     extract_doc_codes,
@@ -239,7 +240,7 @@ def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
     )
 
 
-_CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong"})
+_CONCRETE_DOMAINS = frozenset({"dan_su", "dat_dai", "giao_thong", "giao_duc", "lao_dong"})
 
 
 def _resolve_chunk_domain_for_citation(chunk: LegalDocumentChunk) -> str:
@@ -612,6 +613,12 @@ class CitationValidator:
         for idx in src_indices:
             if idx < 1 or idx > len(chunks):
                 invalid_citations.append(f"[Nguồn {idx}] (vượt quá {len(chunks)} nguồn truy xuất)")
+
+        # Chặn mọi thẻ [chunk_id] bịa đặt không nằm trong danh sách đoạn đã truy xuất
+        retrieved_chunk_ids = {str(ch.chunk_id or "").strip().lower() for ch in chunks if ch.chunk_id}
+        for cid_tag in extract_chunk_id_tags(gen_text):
+            if cid_tag.lower() not in retrieved_chunk_ids:
+                invalid_citations.append(f"[chunk_id: {cid_tag}] (không nằm trong các đoạn đã truy xuất)")
 
         all_articles = extract_article_refs(gen_text)
         for art in all_articles:

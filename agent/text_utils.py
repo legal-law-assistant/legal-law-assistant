@@ -196,6 +196,45 @@ def strip_markdown(text: str) -> str:
     return cleaned.strip()
 
 
+_CHUNK_ID_TAG_RE = re.compile(
+    r"\[\s*(?:chunk_id\s*[:=]\s*)?([a-z0-9]{1,20}(?:_[a-z0-9-]+){2,})\s*\]",
+    flags=re.IGNORECASE,
+)
+
+
+def extract_chunk_id_tags(text: str) -> list[str]:
+    """Trích xuất các thẻ [chunk_id] hoặc [chunk_id: ...] xuất hiện trong câu trả lời."""
+    cleaned = strip_markdown(text)
+    found: list[str] = []
+    for match in _CHUNK_ID_TAG_RE.finditer(cleaned):
+        cid = match.group(1).strip()
+        if cid and cid not in found:
+            found.append(cid)
+    return found
+
+
+def normalize_chunk_id_tags_to_sources(text: str, documents: list) -> str:
+    """Ánh xạ thẻ [chunk_id] hợp lệ (thuộc tập đã truy xuất) sang [Nguồn i].
+    Giữ nguyên thẻ [chunk_id] không tồn tại để CitationValidator phát hiện & bác bỏ.
+    """
+    if not text or not documents:
+        return text
+    id_to_idx: dict[str, int] = {}
+    for idx, doc in enumerate(documents, start=1):
+        cid = str(getattr(doc, "chunk_id", "") or "").strip().lower()
+        if cid and cid not in id_to_idx:
+            id_to_idx[cid] = idx
+
+    def _repl(match: re.Match[str]) -> str:
+        raw_cid = match.group(1).strip().lower()
+        idx = id_to_idx.get(raw_cid)
+        if idx is not None:
+            return f"[Nguồn {idx}]"
+        return match.group(0)
+
+    return _CHUNK_ID_TAG_RE.sub(_repl, text)
+
+
 def extract_source_indices(text: str) -> list[int]:
     """Trích xuất chỉ số [Nguồn X], [Nguồn 1, 3], [Nguồn 1 và 3] hoặc [X] (1-2 chữ số)."""
     text = strip_markdown(text)

@@ -65,7 +65,7 @@ class Settings(BaseSettings):
         or (
             "live"
             if (os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY"))
-            and bool((os.getenv("QDRANT_URL") or "").strip())
+            and bool((os.getenv("SUPABASE_DB_URL") or os.getenv("QDRANT_URL") or "").strip())
             else "demo"
         )
     )  # demo | live
@@ -88,7 +88,7 @@ class Settings(BaseSettings):
     qdrant_mode: str = os.getenv("QDRANT_MODE", "auto")
     qdrant_url: str = os.getenv("QDRANT_URL", "http://localhost:6333")
     qdrant_api_key: str = os.getenv("QDRANT_API_KEY", "")
-    qdrant_collection: str = os.getenv("QDRANT_COLLECTION", "vietnam_legal_docs")
+    qdrant_collection: str = os.getenv("QDRANT_COLLECTION", "phap_luat")
     qdrant_local_path: str = os.getenv(
         "QDRANT_LOCAL_PATH",
         "/tmp/qdrant_storage" if os.getenv("VERCEL") else str(PROJECT_ROOT / "data" / "qdrant_storage"),
@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     llm_api_key: str = os.getenv("LLM_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
     embedding_model: str = os.getenv(
         "EMBEDDING_MODEL",
-        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        "BAAI/bge-m3",
     )
 
     # Upload validation limits

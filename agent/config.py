@@ -89,7 +89,9 @@ class AgentConfig:
             llm_api_key=llm_api_key,
             google_api_key=google_api_key,
             openai_api_key=openai_api_key,
-            openai_base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
+            openai_base_url=(
+                os.getenv("LLM_BASE_URL") or os.getenv("OPENAI_BASE_URL") or "https://api.openai.com/v1"
+            ).rstrip("/"),
             llm_model=(os.getenv("LLM_MODEL") or "").strip() or None,
             embedding_model=os.getenv("EMBEDDING_MODEL") or None,
             temperature=_parse_float(os.getenv("LLM_TEMPERATURE"), 0.0),
