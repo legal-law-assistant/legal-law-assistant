@@ -220,6 +220,11 @@ export interface LegalDocumentListResponse {
   note: string;
 }
 
+export interface ChapterSummary {
+  name: string;
+  chunk_count: number;
+}
+
 export interface LegalDocumentChunksResponse {
   document_id: string;
   version_id?: string | null;
@@ -227,6 +232,13 @@ export interface LegalDocumentChunksResponse {
   document_title: string;
   document_number?: string | null;
   total_chunks: number;
+  page?: number;
+  page_size?: number;
+  has_more?: boolean;
+  chapters?: ChapterSummary[];
+  data_source?: string;
+  is_fallback?: boolean;
+  fallback_warning?: string | null;
   needs_review: boolean;
   items: LegalChunkItem[];
 }

@@ -659,48 +659,170 @@ def _matches_exact_article_label(candidate: str | None, query_article: str | Non
     return c_raw == q_raw
 
 
+_VI_LETTER_ORDER = {
+    ch: idx
+    for idx, ch in enumerate(
+        ["a", "ă", "â", "b", "c", "d", "đ", "e", "ê", "g", "h", "i", "k", "l", "m",
+         "n", "o", "ô", "ơ", "p", "q", "r", "s", "t", "u", "ư", "v", "w", "x", "y", "z"],
+        start=1,
+    )
+}
+
+_ROMAN_VALS = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def _parse_roman(token: str) -> int | None:
+    s = (token or "").strip().upper()
+    if not s or any(ch not in _ROMAN_VALS for ch in s):
+        return None
+    total = 0
+    prev = 0
+    for ch in reversed(s):
+        v = _ROMAN_VALS[ch]
+        total = total - v if v < prev else total + v
+        prev = v
+    return total if total > 0 else None
+
+
+def _vi_alpha_rank(ch_str: str | None) -> tuple[int, ...]:
+    if not ch_str:
+        return (0,)
+    s = ch_str.strip().lower()
+    if not s:
+        return (0,)
+    return tuple(_VI_LETTER_ORDER.get(c, 100 + ord(c)) for c in s)
+
+
+def _natural_chunk_id_key(chunk_id: str | None) -> tuple:
+    parts = re.split(r"(\d+)", str(chunk_id or "").lower())
+    out: list[tuple[int, int | str]] = []
+    for p in parts:
+        if not p:
+            continue
+        if p.isdigit():
+            out.append((0, int(p)))
+        else:
+            out.append((1, p))
+    return tuple(out)
+
+
+def legal_chunk_sort_key(row: dict[str, Any]) -> tuple:
+    """Khóa sắp xếp tự nhiên chuẩn thứ tự văn bản pháp luật Việt Nam:
+    Phần -> Chương (La Mã/Ả Rập) -> Điều (2 < 5 < 5a < 5b < 10) -> Khoản (2 < 10, khoảng 1-6 < 7-8) -> Điểm (d < đ < e).
+    """
+    # 1. Phần (nếu có; mặc định 0)
+    phan_raw = row.get("phan")
+    try:
+        phan_num = int(phan_raw) if phan_raw not in (None, "") else 0
+    except (ValueError, TypeError):
+        phan_num = 0
+
+    # 2. Chương (Chương I..XXXVIII hoặc Chương 1..99; thiếu chương để (1, 0) để không đẩy lên trước Chương I khi có một phần chương)
+    ch_raw = str(row.get("chapter") or row.get("chuong") or "").strip()
+    if not ch_raw:
+        chapter_key = (0, 0, "")
+    else:
+        m_ch = re.search(r"chương\s+([ivxlc]+|\d+)", ch_raw, re.IGNORECASE)
+        if m_ch:
+            tok = m_ch.group(1)
+            if tok.isdigit():
+                chapter_key = (0, int(tok), ch_raw.lower())
+            else:
+                rom = _parse_roman(tok)
+                chapter_key = (0, rom if rom is not None else 9999, ch_raw.lower())
+        else:
+            chapter_key = (0, 9999, ch_raw.lower())
+
+    # 3. Điều (2 < 5 < 5a < 5b < 10; xử lý cả hậu tố tiếng Việt như 5đ)
+    art_raw = str(row.get("article") or row.get("dieu") or "").strip()
+    m_art = re.search(r"(?:điều\s+)?(\d+)([a-zđăâêôơư]?)", art_raw, re.IGNORECASE)
+    if m_art:
+        art_num = int(m_art.group(1))
+        art_suf = _vi_alpha_rank(m_art.group(2)) if m_art.group(2) else (0,)
+        art_key = (0, art_num, art_suf)
+    else:
+        art_key = (1, 999999, (0,))
+
+    # 4. Khoản (số đơn hoặc khoảng như "1-6", "7-8", "10")
+    cl_raw = str(row.get("clause") or row.get("khoan") or "").strip()
+    cl_nums = [int(n) for n in re.findall(r"\d+", cl_raw)]
+    if cl_nums:
+        clause_key = (0, cl_nums[0], cl_nums[-1])
+    else:
+        clause_key = (0, 0, 0)
+
+    # 5. Điểm (bảng chữ cái tiếng Việt chuẩn: d < đ < e; hỗ trợ khoảng như "c-đ", "đ-e")
+    pt_raw = str(row.get("point") or row.get("diem") or "").strip()
+    pt_clean = re.sub(r"^điểm\s+", "", pt_raw, flags=re.IGNORECASE).strip().lower()
+    pt_letters = re.findall(r"[a-zđăâêôơư]", pt_clean)
+    if pt_letters:
+        point_key = (0, _vi_alpha_rank(pt_letters[0]), _vi_alpha_rank(pt_letters[-1]))
+    else:
+        point_key = (0, (0,), (0,))
+
+    return (phan_num, chapter_key, art_key, clause_key, point_key, _natural_chunk_id_key(row.get("chunk_id")))
+
+
 def get_document_chunks_from_cloud(
     document_id: str,
     article: str | None = None,
     search: str | None = None,
+    chapter: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
 ) -> dict[str, Any] | None:
     """
-    Truy xuất nguyên văn các đoạn (chunks) của văn bản thật từ Supabase Cloud hoặc kho tích hợp
-    theo đúng document_id / so_hieu với bộ lọc Điều chính xác (không khớp chuỗi con sai).
-    Trả None nếu văn bản không tồn tại — tuyệt đối không bịa dữ liệu.
+    Truy xuất nguyên văn đầy đủ các đoạn (chunks) của văn bản thật từ Supabase Cloud (chỉ đọc SELECT, không LIMIT 200),
+    sắp xếp đúng thứ tự pháp lý (Phần -> Chương -> Điều -> Khoản -> Điểm), hỗ trợ phân trang và lọc theo Chương/Điều.
+    Nếu Supabase lỗi, ghi log lỗi rõ ràng và đánh dấu `is_fallback=True`, `data_source="fallback_repo"` khi dùng kho cục bộ.
     """
+    import unicodedata as _ud
+
     doc_key = (document_id or "").strip()
     if not doc_key:
         return None
+    doc_key_nfc = _ud.normalize("NFC", doc_key)
+    doc_key_nfd = _ud.normalize("NFD", doc_key)
+
+    page = max(1, int(page or 1))
+    page_size = max(1, min(200, int(page_size or 50)))
 
     rows: list[dict[str, Any]] = []
     doc_title = ""
     doc_number: str | None = None
+    data_source = "supabase"
+    is_fallback = False
+    fallback_warning: str | None = None
+    supabase_error: str | None = None
 
     supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
     if supa_url:
         try:
-            conn, cur_factory = _open_supabase_connection(supa_url, timeout=10)
+            conn, cur_factory = _open_supabase_connection(supa_url, timeout=15)
             try:
                 cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
                 with cur:
                     cur.execute(
                         """
-                        SELECT chunk_id, ten_van_ban, so_hieu, chuong, dieu, khoan, diem, noi_dung, file_goc
+                        SELECT chunk_id, ten_van_ban, so_hieu, phan, chuong, dieu, khoan, diem, noi_dung, file_goc
                         FROM public.phap_luat_chunks
-                        WHERE lower(coalesce(so_hieu, '')) = lower(%s)
-                           OR lower(coalesce(file_goc, '')) = lower(%s)
-                           OR lower(coalesce(ten_van_ban, '')) = lower(%s)
-                        ORDER BY chunk_id
-                        LIMIT 2000;
+                        WHERE lower(coalesce(so_hieu, '')) IN (lower(%s), lower(%s))
+                           OR lower(coalesce(file_goc, '')) IN (lower(%s), lower(%s))
+                           OR lower(coalesce(ten_van_ban, '')) IN (lower(%s), lower(%s));
                         """,
-                        (doc_key, doc_key, doc_key),
+                        (doc_key_nfc, doc_key_nfd, doc_key_nfc, doc_key_nfd, doc_key_nfc, doc_key_nfd),
                     )
                     supa_rows = [dict(r) for r in cur.fetchall()]
                     for idx, r in enumerate(supa_rows):
                         doc_title = doc_title or str(r.get("ten_van_ban") or doc_key)
                         doc_number = doc_number or r.get("so_hieu")
-                        art = f"Điều {r['dieu']}" if r.get("dieu") and not str(r["dieu"]).lower().startswith("điều") else r.get("dieu")
+                        raw_dieu = str(r.get("dieu") or "").strip()
+                        art = f"Điều {raw_dieu}" if raw_dieu and not raw_dieu.lower().startswith("điều") else (raw_dieu or None)
+                        raw_khoan = str(r.get("khoan") or "").strip()
+                        clause = f"Khoản {raw_khoan}" if raw_khoan and not raw_khoan.lower().startswith("khoản") else (raw_khoan or None)
+                        raw_diem = str(r.get("diem") or "").strip()
+                        point = f"Điểm {raw_diem}" if raw_diem and not raw_diem.lower().startswith("điểm") else (raw_diem or None)
+                        raw_chuong = str(r.get("chuong") or "").strip() or None
                         rows.append(
                             {
                                 "chunk_id": str(r.get("chunk_id") or f"supa-{idx}"),
@@ -708,32 +830,39 @@ def get_document_chunks_from_cloud(
                                 "version_id": None,
                                 "version_number": 1,
                                 "chunk_index": idx,
-                                "chapter": r.get("chuong"),
+                                "phan": r.get("phan"),
+                                "chapter": raw_chuong,
                                 "article": art,
-                                "clause": f"Khoản {r['khoan']}" if r.get("khoan") else None,
-                                "point": f"Điểm {r['diem']}" if r.get("diem") else None,
+                                "clause": clause,
+                                "point": point,
                                 "content": str(r.get("noi_dung") or "").strip(),
                             }
                         )
             finally:
                 conn.close()
         except Exception as exc:
-            logger.warning("Không thể đọc nguyên văn từ Supabase cho %s: %s", doc_key, type(exc).__name__)
+            supabase_error = type(exc).__name__
+            logger.error(
+                "Lỗi truy vấn Supabase khi tải văn bản '%s' (%s) -> kiểm tra dữ liệu dự phòng cục bộ.",
+                doc_key,
+                supabase_error,
+            )
 
     if not rows:
-        # Tra cứu trong kho seed/Hiền thật đã nạp cục bộ (chỉ trả đúng văn bản có thật)
-        key_low = doc_key.lower()
+        # Tra cứu trong kho seed/Hiền thật đã nạp cục bộ (chỉ trả đúng văn bản có thật, báo rõ is_fallback)
+        key_lows = {doc_key_nfc.lower(), doc_key_nfd.lower()}
         for src in (_load_agent_seed_chunks(), _load_hien_txt_chunks()):
             for idx, item in enumerate(src):
                 candidates = {
-                    str(item.get("document_number") or "").lower(),
-                    str(item.get("doc_code") or "").lower(),
-                    str(item.get("source_file") or "").lower(),
-                    str(item.get("chunk_id") or "").lower(),
+                    _ud.normalize("NFC", str(item.get("document_number") or "")).lower(),
+                    _ud.normalize("NFC", str(item.get("doc_code") or "")).lower(),
+                    _ud.normalize("NFC", str(item.get("source_file") or "")).lower(),
+                    _ud.normalize("NFC", str(item.get("chunk_id") or "")).lower(),
                 }
-                if key_low in candidates:
+                if key_lows & candidates:
                     doc_title = doc_title or str(item.get("document_name") or doc_key)
                     doc_number = doc_number or item.get("document_number")
+                    raw_chuong = str(item.get("chapter") or "").strip() or None
                     rows.append(
                         {
                             "chunk_id": str(item.get("chunk_id") or f"local-{idx}"),
@@ -741,17 +870,37 @@ def get_document_chunks_from_cloud(
                             "version_id": None,
                             "version_number": 1,
                             "chunk_index": len(rows),
-                            "chapter": item.get("chapter"),
+                            "phan": item.get("phan"),
+                            "chapter": raw_chuong,
                             "article": item.get("article"),
                             "clause": item.get("clause"),
                             "point": item.get("point"),
                             "content": str(item.get("content") or "").strip(),
                         }
                     )
+        if rows:
+            data_source = "fallback_repo"
+            is_fallback = True
+            if supabase_error:
+                fallback_warning = (
+                    f"Đang hiển thị dữ liệu dự phòng từ kho cục bộ do lỗi kết nối Supabase ({supabase_error}); "
+                    "nội dung có thể chưa đầy đủ."
+                )
+            else:
+                fallback_warning = (
+                    "Đang hiển thị dữ liệu dự phòng từ kho cục bộ (không tìm thấy trên Supabase); "
+                    "nội dung có thể chưa đầy đủ."
+                )
 
     if not rows:
         return None
 
+    # Sắp xếp toàn bộ đoạn theo đúng thứ tự văn bản pháp luật trước khi phân trang
+    rows.sort(key=legal_chunk_sort_key)
+    for idx, r in enumerate(rows):
+        r["chunk_index"] = idx
+
+    # Bộ lọc Điều / tìm kiếm (áp dụng trước khi thống kê danh sách Chương hiện có)
     if article and article.strip():
         rows = [r for r in rows if _matches_exact_article_label(r.get("article"), article)]
     if search and search.strip():
@@ -762,7 +911,29 @@ def get_document_chunks_from_cloud(
             if term in (r.get("content") or "").lower()
             or term in (r.get("article") or "").lower()
             or term in (r.get("clause") or "").lower()
+            or term in (r.get("chapter") or "").lower()
         ]
+
+    # Thống kê danh sách Chương thực tế từ DB (TUYỆT ĐỐI KHÔNG tự đặt tên chương cho đoạn thiếu `chuong`)
+    chapter_counts: dict[str, int] = {}
+    for r in rows:
+        cname = str(r.get("chapter") or "").strip()
+        if cname:
+            chapter_counts[cname] = chapter_counts.get(cname, 0) + 1
+    chapters = [{"name": name, "chunk_count": cnt} for name, cnt in chapter_counts.items()]
+
+    # Lọc theo Chương nếu người dùng chọn
+    if chapter and chapter.strip():
+        ch_target = chapter.strip().lower()
+        rows = [r for r in rows if str(r.get("chapter") or "").strip().lower() == ch_target]
+
+    total_chunks = len(rows)
+    start = (page - 1) * page_size
+    paged_rows = rows[start : start + page_size]
+    has_more = (start + len(paged_rows)) < total_chunks
+
+    # Loại trường phụ nội bộ `phan` trước khi trả về schema `LegalChunk`
+    clean_items = [{k: v for k, v in r.items() if k != "phan"} for r in paged_rows]
 
     return {
         "document_id": doc_key,
@@ -770,7 +941,15 @@ def get_document_chunks_from_cloud(
         "version_number": 1,
         "document_title": doc_title or doc_key,
         "document_number": doc_number,
-        "items": rows,
+        "total_chunks": total_chunks,
+        "page": page,
+        "page_size": page_size,
+        "has_more": has_more,
+        "chapters": chapters,
+        "data_source": data_source,
+        "is_fallback": is_fallback,
+        "fallback_warning": fallback_warning,
+        "items": clean_items,
     }
 
 

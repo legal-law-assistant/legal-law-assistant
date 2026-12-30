@@ -186,7 +186,7 @@ export function LegalAiWorldExperience() {
 
       if (hasSupaDocs && (isLiveMode || localDocs.length === 0)) {
         const mappedDocs: LegalDocumentSummary[] = qDocsRes.value.items.map((d: any, idx: number) => ({
-          document_id: String(d.file_goc || `supa_${idx}`),
+          document_id: String(d.so_hieu || d.file_goc || `supa_${idx}`),
           title: String(d.ten_van_ban || d.file_goc || 'Văn bản pháp luật'),
           domain: d.linh_vuc || d.domain || null,
           document_number: d.so_hieu || null,

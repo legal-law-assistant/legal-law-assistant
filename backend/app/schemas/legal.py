@@ -552,6 +552,11 @@ class LegalDocumentListResponse(BaseModel):
     note: str = ""
 
 
+class ChapterSummary(BaseModel):
+    name: str
+    chunk_count: int = 0
+
+
 class LegalDocumentChunksResponse(BaseModel):
     document_id: str
     version_id: str | None = None
@@ -559,6 +564,13 @@ class LegalDocumentChunksResponse(BaseModel):
     document_title: str
     document_number: str | None = None
     total_chunks: int = 0
+    page: int = 1
+    page_size: int = 50
+    has_more: bool = False
+    chapters: list[ChapterSummary] = Field(default_factory=list)
+    data_source: str = "supabase"
+    is_fallback: bool = False
+    fallback_warning: str | None = None
     needs_review: bool = False
     items: list[LegalChunk] = Field(default_factory=list)
 
