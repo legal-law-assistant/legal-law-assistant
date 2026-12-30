@@ -10,9 +10,44 @@ OUT_OF_SCOPE_ANSWER = (
     "Hệ thống chỉ hỗ trợ câu hỏi pháp lý dựa trên tài liệu nguồn."
 )
 
+GREETING_ANSWER = (
+    "Xin chào! Tôi là Trợ lý Tra cứu Pháp luật Việt Nam (Legal AI Assistant).\n"
+    "Tôi có thể hỗ trợ bạn tra cứu quy định, mức xử phạt, điều kiện và thủ tục pháp lý kèm trích dẫn Điều/Khoản được kiểm chứng trong các lĩnh vực:\n"
+    "- Lao động & Bảo hiểm xã hội (thử việc, nghỉ việc, tiền lương, thai sản, nghỉ hưu)\n"
+    "- Giao thông đường bộ (mức phạt nồng độ cồn, vượt đèn đỏ, trừ điểm GPLX)\n"
+    "- Dân sự & Hôn nhân Gia đình (hợp đồng, đặt cọc, ly hôn, thừa kế, bồi thường)\n"
+    "- Đất đai & Nhà ở (Luật Đất đai 2024, Luật Nhà ở 2023, sổ đỏ, thời hạn sử dụng đất)\n"
+    "- Giáo dục (tuyển sinh, học phí, quy chế thi, chế độ nhà giáo)\n\n"
+    "Bạn hãy đặt một câu hỏi pháp luật cụ thể để tôi tra cứu nhé!"
+)
+
+
+def is_greeting_or_capability_query(question: str) -> bool:
+    """Detect simple Vietnamese/English greetings or capability questions with no legal query."""
+    q = normalize_vi(question).strip(" !.?,;:")
+    if not q:
+        return False
+    if re.search(
+        r"\b(?:luat|phap ly|phap luat|quy dinh|xu phat|muc phat|vi pham|giay phep|"
+        r"trach nhiem|boi thuong|hop dong|thue|ly hon|ket hon|dat dai|so do|nha o|"
+        r"thu viec|nghi viec|luong|nong do con|den do|giao thong|hoc phi|bao hiem)\b",
+        q,
+    ):
+        return False
+    return bool(
+        re.fullmatch(r"(?:xin chao|chao|chao ban|chao ad|chao bot|hello|hi|hey)(?:\s+(?:ban|bot|ad|tro ly|he thong))?", q)
+        or re.search(
+            r"^(?:xin chao|chao ban|chao|hello|hi)?[\s,]*(?:ban|em|he thong|tro ly|chatbot)\s+"
+            r"(?:la ai|co the (?:ho tro|giup|lam)(?: duoc)? gi|ho tro(?: duoc)? gi|giup(?: duoc)? gi)",
+            q,
+        )
+    )
+
 
 def is_clearly_non_legal(question: str) -> bool:
     """Reject clear non-legal intents without excluding unknown legal topics."""
+    if is_greeting_or_capability_query(question):
+        return True
     q = normalize_vi(question)
     if re.search(r"\b(?:luat|phap ly|phap luat|quy dinh|xu phat|muc phat|vi pham|"
                  r"giay phep|an toan thuc pham|trach nhiem|boi thuong|hop dong|thue)\b", q):
@@ -98,7 +133,7 @@ def article_clause_pairs(text: str) -> list[tuple[str, int]]:
     return pairs
 OUTSIDE_CORPUS_ANSWER = (
     "Câu hỏi thuộc lĩnh vực pháp luật ngoài phạm vi dữ liệu hiện có của hệ thống "
-    "(Dân sự, Giao thông, Giáo dục, Lao động). Chưa đủ căn cứ để trả lời."
+    "(Dân sự, Giao thông, Giáo dục, Lao động, Đất đai & Nhà ở). Chưa đủ căn cứ để trả lời."
 )
 
 
@@ -117,4 +152,6 @@ def is_outside_supported_scope(question: str) -> bool:
 
 
 def scope_refusal(question: str) -> str:
+    if is_greeting_or_capability_query(question):
+        return GREETING_ANSWER
     return OUTSIDE_CORPUS_ANSWER if is_clearly_outside_corpus(question) else OUT_OF_SCOPE_ANSWER

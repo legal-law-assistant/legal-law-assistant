@@ -77,8 +77,12 @@ header {
 
 .bg-white,
 .bg-\[\#F8FAFC\],
+.bg-\[\#F7F8FA\],
+.bg-\[\#F5F8FC\],
 .bg-white\/95,
-.bg-white\/90 {
+.bg-white\/90,
+.bg-white\/80,
+.bg-white\/70 {
   background-color: rgba(20, 15, 48, 0.9) !important;
 }
 
@@ -102,6 +106,7 @@ header {
 }
 
 .text-\[\#0F2544\],
+.text-\[\#243247\],
 .text-slate-900,
 .text-slate-800 {
   color: #f8fafc !important;
@@ -112,6 +117,7 @@ header {
   color: #e2e8f0 !important;
 }
 
+.text-\[\#6B7788\],
 .text-slate-500,
 .text-slate-400 {
   color: #cbd5e1 !important;
@@ -148,9 +154,17 @@ header {
 }
 
 .bg-blue-50,
-.bg-\[\#EFF6FF\] {
+.bg-\[\#EFF6FF\],
+.bg-\[\#EAF3FC\] {
   background-color: rgba(30, 58, 138, 0.46) !important;
   border-color: rgba(53, 217, 242, 0.4) !important;
+}
+
+input:disabled,
+select:disabled,
+textarea:disabled {
+  color: #cbd5e1 !important;
+  opacity: 0.78;
 }
 
 input,

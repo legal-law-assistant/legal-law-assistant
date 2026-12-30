@@ -7,9 +7,11 @@ import {
   ArrowUp,
   BookOpen,
   Calendar,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Copy,
   Globe,
   LogIn,
   LogOut,
@@ -58,6 +60,7 @@ const STARTER_QUESTIONS = [
   'Nghỉ việc không báo trước có bị phạt không?',
   'Thử việc tối đa bao nhiêu ngày?',
   'Người thuê nhà có quyền chấm dứt hợp đồng trước hạn không?',
+  'Thời hạn giao đất nông nghiệp theo Luật Đất đai 2024 là bao nhiêu năm?',
 ];
 
 function formatDirectAnswerContent(text: string) {
@@ -170,6 +173,7 @@ export function LegalChatWorkspace({
   const [statusNote, setStatusNote] = useState<string>('');
 
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sourceDocModal, setSourceDocModal] = useState<{
     docId: string;
     title: string;
@@ -196,6 +200,15 @@ export function LegalChatWorkspace({
   const convEpochRef = useRef<number>(0);
   const inFlightRef = useRef<boolean>(false);
   const pendingRequestRef = useRef<{ requestId: string; fingerprint: string } | null>(null);
+
+  useEffect(() => {
+    if (!authModalOpen) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setAuthModalOpen(false);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [authModalOpen]);
 
   const ACTIVE_CONV_STORAGE_KEY = 'legal_ai_active_conversation_id';
 
@@ -768,8 +781,8 @@ export function LegalChatWorkspace({
               </div>
             )}
 
-            {messages.length === 0 ? (
-              <div className="py-8 sm:py-14 space-y-8">
+            {messages.length === 0 && !loading ? (
+              <div className="pt-8 pb-24 sm:pt-14 sm:pb-24 space-y-8">
                 <div className="text-center space-y-3">
                   <div className="w-12 h-12 rounded-2xl bg-[#0F2544] text-white flex items-center justify-center mx-auto shadow-sm">
                     <Scale className="w-6 h-6" />
@@ -861,8 +874,32 @@ export function LegalChatWorkspace({
                       <div className="flex-1 min-w-0 space-y-3.5">
                         {/* A. Trả lời trực tiếp */}
                         <div className="space-y-1.5">
-                          <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F2544]">
-                            A. Trả lời trực tiếp
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-[#0F2544]">
+                              A. Trả lời trực tiếp
+                            </div>
+                            <button
+                              type="button"
+                              aria-label="Sao chép câu trả lời"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(directAnswer);
+                                setCopiedId(m.request_id);
+                                setTimeout(() => setCopiedId((prev) => (prev === m.request_id ? null : prev)), 2000);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-[#0F2544] hover:bg-slate-100 transition"
+                            >
+                              {copiedId === m.request_id ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span>Đã chép</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Sao chép</span>
+                                </>
+                              )}
+                            </button>
                           </div>
                           <div className="space-y-1">{formatDirectAnswerContent(directAnswer)}</div>
                         </div>
@@ -1110,7 +1147,12 @@ export function LegalChatWorkspace({
             if (e.target === e.currentTarget) setAuthModalOpen(false);
           }}
         >
-          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4 text-slate-900">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={authMode === 'login' ? 'Đăng nhập tài khoản' : 'Đăng ký tài khoản mới'}
+            className="w-full max-w-md rounded-2xl bg-white border border-slate-200 p-6 shadow-2xl space-y-4 text-slate-900"
+          >
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <User className="w-5 h-5 text-[#0F2544]" />
@@ -1120,6 +1162,7 @@ export function LegalChatWorkspace({
               </div>
               <button
                 type="button"
+                aria-label="Đóng"
                 onClick={() => setAuthModalOpen(false)}
                 className="p-1 rounded-lg text-slate-400 hover:text-slate-700"
               >

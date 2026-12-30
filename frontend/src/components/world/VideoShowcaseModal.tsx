@@ -161,7 +161,8 @@ export function VideoShowcaseModal({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition"
+              aria-label="Đóng màn hình video"
+              className="p-2 rounded-xl text-slate-300 hover:text-white hover:bg-white/10 transition shrink-0"
               title="Đóng màn hình video"
             >
               <X className="w-5 h-5" />
@@ -171,7 +172,7 @@ export function VideoShowcaseModal({
           {/* Stage Player: Real MP4 when available, honest VIDEO COMING SOON storyboard otherwise */}
           <div
             ref={stageRef}
-            className="relative aspect-video overflow-hidden bg-[#080B1E] flex flex-col justify-between"
+            className="relative aspect-video max-h-[52vh] overflow-hidden bg-[#080B1E] flex flex-col justify-between"
             style={{
               background: `radial-gradient(circle at 25% 25%, ${video.accentTo}55 0%, transparent 50%), linear-gradient(135deg, ${video.accentFrom} 0%, #080B1E 100%)`,
             }}
