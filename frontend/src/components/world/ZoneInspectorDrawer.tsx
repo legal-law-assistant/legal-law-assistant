@@ -130,6 +130,22 @@ export function ZoneInspectorDrawer({
 
   const matchedDocs = documents.filter((d) => {
     const title = d.title.toLowerCase();
+    const docDomain = (d.domain || '').toLowerCase();
+    if (
+      selectedDomain.excludeDocKeywords &&
+      selectedDomain.excludeDocKeywords.some((kw) => title.includes(kw.toLowerCase()))
+    ) {
+      return false;
+    }
+    if (selectedDomain.supabaseDomains && selectedDomain.supabaseDomains.length > 0 && docDomain) {
+      if (selectedDomain.supabaseDomains.includes(docDomain)) {
+        return true;
+      }
+      // For domains that strictly map to a Supabase domain (lao_dong, giao_duc, giao_thong), avoid cross-domain footnote false positives
+      if (selectedDomain.id !== 'dat-dai-nha-o') {
+        return false;
+      }
+    }
     return selectedDomain.docKeywords.some((kw) => title.includes(kw.toLowerCase()));
   });
 
@@ -315,8 +331,8 @@ export function ZoneInspectorDrawer({
                     Chưa có văn bản chuyên ngành này trong kho dự án. Hệ thống không tự tạo nội dung thay thế.
                   </div>
                 ) : (
-                  <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
-                    {matchedDocs.slice(0, 5).map((d) => (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                    {matchedDocs.map((d) => (
                       <button
                         key={d.document_id}
                         type="button"
@@ -394,7 +410,7 @@ export function ZoneInspectorDrawer({
                   'User Question',
                   'Query Processing',
                   'Embedding',
-                  'Qdrant Vector Search',
+                  'Supabase Vector / FTS',
                   'Retrieved Legal Chunks',
                 ].map((stage, i, arr) => (
                   <div key={stage} className="flex items-center gap-1">
@@ -406,14 +422,14 @@ export function ZoneInspectorDrawer({
                 ))}
               </div>
               <p className="text-[11px] text-slate-300 leading-relaxed">
-                Văn bản pháp luật được tách theo cấu trúc Điều/Khoản/Điểm gắn metadata số hiệu, ngày hiệu lực và phiên bản ACTIVE, sau đó tìm kiếm ngữ nghĩa trên Qdrant.
+                Văn bản pháp luật được tách theo cấu trúc Điều/Khoản/Điểm gắn metadata số hiệu, ngày hiệu lực và phiên bản ACTIVE, sau đó tìm kiếm ngữ nghĩa & toàn văn trên Supabase pgvector/FTS.
               </p>
             </div>
 
             <div className="rounded-2xl bg-[#050E22]/85 border border-blue-400/25 p-3.5 space-y-2.5">
               <div className="text-xs font-bold text-white flex items-center gap-1.5">
                 <FileSearch className="w-4 h-4 text-[#22D3EE]" />
-                <span>Truy xuất thử trên Qdrant (POST /api/rag/search)</span>
+                <span>Truy xuất thử trên Supabase RAG (POST /api/rag/search)</span>
               </div>
               <div className="flex gap-2">
                 <input

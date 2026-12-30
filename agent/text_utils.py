@@ -197,9 +197,23 @@ def extract_doc_numbers(text: str) -> list[str]:
     return numbers
 
 
+_INVISIBLE_UNICODE_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
+_UNICODE_SPACE_RE = re.compile(r"[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+
+
+def sanitize_invisible_unicode(text: str) -> str:
+    """Loại bỏ ký tự zero-width (\\u200b, \\ufeff...) và chuẩn hóa khoảng trắng Unicode (\\u202f, \\u00a0) từ LLM."""
+    if not text:
+        return ""
+    cleaned = _INVISIBLE_UNICODE_RE.sub("", text)
+    cleaned = _UNICODE_SPACE_RE.sub(" ", cleaned)
+    return cleaned
+
+
 def strip_markdown(text: str) -> str:
     """Loại bỏ ký hiệu định dạng Markdown cơ bản, giữ nguyên thẻ [Nguồn X] và [DS01]."""
-    cleaned = re.sub(r"(?m)^\s*#{1,6}\s+", "", text)
+    cleaned = sanitize_invisible_unicode(text)
+    cleaned = re.sub(r"(?m)^\s*#{1,6}\s+", "", cleaned)
     cleaned = re.sub(r"\*\*(.+?)\*\*", r"\1", cleaned)
     cleaned = re.sub(r"__(.+?)__", r"\1", cleaned)
     cleaned = re.sub(r"(?<!\*)\*(?!\s)(.+?)(?<!\s)\*(?!\*)", r"\1", cleaned)
@@ -207,6 +221,45 @@ def strip_markdown(text: str) -> str:
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
     cleaned = cleaned.replace("**", "").replace("__", "")
     return cleaned.strip()
+
+
+_CHUNK_ID_TAG_RE = re.compile(
+    r"\[\s*(?:chunk_id\s*[:=]\s*)?([a-z0-9]{1,20}(?:_[a-z0-9-]+){2,})\s*\]",
+    flags=re.IGNORECASE,
+)
+
+
+def extract_chunk_id_tags(text: str) -> list[str]:
+    """Trích xuất các thẻ [chunk_id] hoặc [chunk_id: ...] xuất hiện trong câu trả lời."""
+    cleaned = strip_markdown(text)
+    found: list[str] = []
+    for match in _CHUNK_ID_TAG_RE.finditer(cleaned):
+        cid = match.group(1).strip()
+        if cid and cid not in found:
+            found.append(cid)
+    return found
+
+
+def normalize_chunk_id_tags_to_sources(text: str, documents: list) -> str:
+    """Ánh xạ thẻ [chunk_id] hợp lệ (thuộc tập đã truy xuất) sang [Nguồn i].
+    Giữ nguyên thẻ [chunk_id] không tồn tại để CitationValidator phát hiện & bác bỏ.
+    """
+    if not text or not documents:
+        return text
+    id_to_idx: dict[str, int] = {}
+    for idx, doc in enumerate(documents, start=1):
+        cid = str(getattr(doc, "chunk_id", "") or "").strip().lower()
+        if cid and cid not in id_to_idx:
+            id_to_idx[cid] = idx
+
+    def _repl(match: re.Match[str]) -> str:
+        raw_cid = match.group(1).strip().lower()
+        idx = id_to_idx.get(raw_cid)
+        if idx is not None:
+            return f"[Nguồn {idx}]"
+        return match.group(0)
+
+    return _CHUNK_ID_TAG_RE.sub(_repl, text)
 
 
 def extract_source_indices(text: str) -> list[int]:

@@ -179,6 +179,7 @@ export interface LegalChunkItem {
 export interface LegalDocumentSummary {
   document_id: string;
   title: string;
+  domain?: string | null;
   document_number?: string | null;
   document_type?: string | null;
   issuing_authority?: string | null;

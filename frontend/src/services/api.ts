@@ -441,10 +441,12 @@ export const legalApi = {
     apiFetch<LegalDocumentSummary & { chunks: any[] }>(
       `/api/legal-documents/${encodeURIComponent(documentId)}`
     ),
-  getLegalDocumentChunks: (documentId: string, params = '') =>
-    apiFetch<LegalDocumentChunksResponse>(
-      `/api/legal-documents/${encodeURIComponent(documentId)}/chunks${params}`
-    ),
+  getLegalDocumentChunks: (documentId: string, params = '') => {
+    const cleanParams = params.startsWith('?') ? params.slice(1) : params;
+    const sp = new URLSearchParams(cleanParams);
+    sp.set('document_id', documentId);
+    return apiFetch<LegalDocumentChunksResponse>(`/api/legal-documents/chunks?${sp.toString()}`);
+  },
   getLegalDocumentsStats: () => apiFetch<any>('/api/legal-documents/stats'),
   scanLegalDocuments: (autoIngest = true, allowUpdate = false) =>
     apiFetch<any>('/api/legal-documents/scan', {

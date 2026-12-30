@@ -27,6 +27,7 @@ from agent.text_utils import (
     extract_article_refs,
     extract_doc_codes,
     extract_doc_numbers,
+    normalize_chunk_id_tags_to_sources,
     normalize_vi,
     sanitize_llm_output,
 )
@@ -645,6 +646,8 @@ class AgentNodes:
                 meta_parts.append(f"Phần {doc.phan}" + (f" ({doc.ten_phan})" if doc.ten_phan else ""))
             if state.get("as_of_date"):
                 meta_parts.append(temporal_label(doc))
+            if doc.chunk_id:
+                meta_parts.append(f"chunk_id: {doc.chunk_id}")
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
             content_body = doc.content if len(doc.content) <= 1200 else (doc.content[:1200].rstrip() + "...")
             context_blocks.append(f"{header}\n{content_body}")
@@ -722,7 +725,8 @@ class AgentNodes:
         )
 
         try:
-            generation = sanitize_llm_output(self.llm.generate(system_prompt, user_prompt))
+            raw_generation = sanitize_llm_output(self.llm.generate(system_prompt, user_prompt))
+            generation = normalize_chunk_id_tags_to_sources(raw_generation, documents)
         except (GeminiAPIError, httpx.HTTPError) as exc:
             logging.getLogger(__name__).warning("agent_generation_failed error=%s", type(exc).__name__)
             return {**state, "documents": documents, "generation": "", "extracted_citations": [],

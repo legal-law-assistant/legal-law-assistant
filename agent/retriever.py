@@ -25,7 +25,7 @@ from agent.text_utils import (
     tokenize_vi,
 )
 
-_CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong"})
+_CONCRETE_DOMAINS = frozenset({"dan_su", "dat_dai", "giao_thong", "giao_duc", "lao_dong"})
 
 
 class BaseRetriever(ABC):

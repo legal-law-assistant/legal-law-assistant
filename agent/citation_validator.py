@@ -34,6 +34,7 @@ from agent.schemas import (
 from agent.text_utils import (
     _SOURCE_TAG_GROUP_RE,
     extract_article_refs,
+    extract_chunk_id_tags,
     extract_citations_strings,
     extract_clause_refs,
     extract_doc_codes,
@@ -42,6 +43,7 @@ from agent.text_utils import (
     extract_point_refs,
     extract_source_indices,
     normalize_vi,
+    sanitize_invisible_unicode,
     split_legal_sentences,
     strip_markdown,
     tokenize_vi,
@@ -238,7 +240,7 @@ def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
     )
 
 
-_CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong", "dat_dai"})
+_CONCRETE_DOMAINS = frozenset({"dan_su", "dat_dai", "giao_thong", "giao_duc", "lao_dong"})
 
 
 def _resolve_chunk_domain_for_citation(chunk: LegalDocumentChunk) -> str:
@@ -446,6 +448,14 @@ def _is_intro_or_disclaimer_sentence(sentence: str) -> bool:
     if extract_citations_strings(sentence):
         return False
     norm = normalize_vi(plain)
+    # Câu thừa nhận trung thực thiếu dữ liệu cho một ý phụ (không bịa đặt số tiền/điều luật)
+    if (
+        "[khong du thong tin trong tai lieu" in norm
+        or "khong du thong tin trong tai lieu de tra loi" in norm
+        or "khong duoc neu cu the trong cac tai lieu" in norm
+        or "khong duoc neu trong cac tai lieu da cung cap" in norm
+    ) and not money_amounts(plain):
+        return True
     norm_no_years = re.sub(r"\b20\d{2}\b", " ", norm)
     if _NUMERIC_UNIT_RE.search(norm_no_years):
         return False
@@ -539,7 +549,7 @@ class CitationValidator:
         """Đối chiếu câu trả lời với danh sách tài liệu nguồn và trả về ValidationResult."""
         chunks = _coerce_chunks(documents)
         as_of_date = normalize_as_of_date(as_of_date)
-        gen_text = (generation or "").strip()
+        gen_text = sanitize_invisible_unicode(generation or "").strip()
 
         if not gen_text:
             return ValidationResult(
@@ -603,6 +613,12 @@ class CitationValidator:
         for idx in src_indices:
             if idx < 1 or idx > len(chunks):
                 invalid_citations.append(f"[Nguồn {idx}] (vượt quá {len(chunks)} nguồn truy xuất)")
+
+        # Chặn mọi thẻ [chunk_id] bịa đặt không nằm trong danh sách đoạn đã truy xuất
+        retrieved_chunk_ids = {str(ch.chunk_id or "").strip().lower() for ch in chunks if ch.chunk_id}
+        for cid_tag in extract_chunk_id_tags(gen_text):
+            if cid_tag.lower() not in retrieved_chunk_ids:
+                invalid_citations.append(f"[chunk_id: {cid_tag}] (không nằm trong các đoạn đã truy xuất)")
 
         all_articles = extract_article_refs(gen_text)
         for art in all_articles:
@@ -1193,8 +1209,23 @@ class CitationValidator:
                 attribution = f"{head} {inherited_refs}"
         pairs = article_clause_pairs(attribution)
         if pairs:
-            scoped = [ch for ch in matched_chunks if any(_clause_is_covered(a, n, ch) for a, n in pairs)]
-            missing = [(a, n) for a, n in pairs if not any(_clause_is_covered(a, n, ch) for ch in scoped)]
+            def _pair_supported(art_label: str, clause_num: int, ch: LegalDocumentChunk) -> bool:
+                if _clause_is_covered(art_label, clause_num, ch):
+                    return True
+                # Chấp nhận dẫn chiếu nguyên văn nằm trong thân điều luật gốc (vd: "quy định tại khoản 2 Điều 16" trong Điều 36)
+                art_num_m = re.search(r"(\d+[a-z]?)", normalize_vi(art_label))
+                if art_num_m and ch.content:
+                    art_num = art_num_m.group(1)
+                    body_norm = normalize_vi(ch.content)
+                    if re.search(
+                        rf"quy dinh tai\s+(?:diem\s+[a-z]\s+)?khoan\s+{clause_num}\s+dieu\s+{re.escape(art_num)}(?![0-9a-z])",
+                        body_norm,
+                    ):
+                        return True
+                return False
+
+            scoped = [ch for ch in matched_chunks if any(_pair_supported(a, n, ch) for a, n in pairs)]
+            missing = [(a, n) for a, n in pairs if not any(_pair_supported(a, n, ch) for ch in scoped)]
             if missing:
                 return ClaimVerification(
                     claim=sentence, cited_refs=cited_refs, supported=False,
