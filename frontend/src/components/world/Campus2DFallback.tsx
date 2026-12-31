@@ -117,13 +117,13 @@ export function Campus2DFallback({
           })}
         </div>
 
-        {/* 11 Legal Discovery Domains Quick Grid */}
+        {/* 4 Legal Discovery Domains Quick Grid */}
         <div className="glass-panel rounded-2xl p-5 space-y-3">
           <div className="flex items-center gap-2 text-xs font-bold text-[#D6B36A] uppercase tracking-wider">
             <BookOpen className="w-4 h-4" />
-            <span>Khu vực 01 · 11 Lĩnh vực Pháp luật (Legal Discovery)</span>
+            <span>Khu vực 01 · 4 Lĩnh vực Pháp luật (Legal Discovery)</span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {LEGAL_DOMAINS.map((dom) => {
               const selected = selectedDomainId === dom.id;
               return (

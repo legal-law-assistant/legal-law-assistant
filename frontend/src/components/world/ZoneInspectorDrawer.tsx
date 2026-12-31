@@ -139,30 +139,14 @@ export function ZoneInspectorDrawer({
       return false;
     }
     if (selectedDomain.supabaseDomains && selectedDomain.supabaseDomains.length > 0 && docDomain) {
-      if (selectedDomain.supabaseDomains.includes(docDomain)) {
-        return true;
-      }
-      // For domains that strictly map to a Supabase domain (lao_dong, giao_duc, giao_thong), avoid cross-domain footnote false positives
-      if (selectedDomain.id !== 'dat-dai-nha-o') {
-        return false;
-      }
+      return selectedDomain.supabaseDomains.includes(docDomain);
     }
     return selectedDomain.docKeywords.some((kw) => title.includes(kw.toLowerCase()));
   });
 
   const matchedQuestions = questions.filter((q) => {
     if (!selectedDomain.questionDomain) return false;
-    if (q.domain.toUpperCase() !== selectedDomain.questionDomain.toUpperCase()) return false;
-    if (selectedDomain.id === 'bao-hiem') {
-      const qText = `${q.question} ${q.category_name}`.toLowerCase();
-      return /(bảo hiểm|bhxh|bhyt|bhtn|thai sản|hưu trí|ốm đau|trợ cấp thất nghiệp)/i.test(qText);
-    }
-    if (selectedDomain.questionCategories && selectedDomain.questionCategories.length > 0) {
-      return selectedDomain.questionCategories.some((cat) =>
-        q.category_name.toLowerCase().includes(cat.toLowerCase())
-      );
-    }
-    return true;
+    return q.domain.toUpperCase() === selectedDomain.questionDomain.toUpperCase();
   });
 
   async function handleRagSearch() {
