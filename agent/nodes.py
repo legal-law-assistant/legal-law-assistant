@@ -646,7 +646,7 @@ class AgentNodes:
             if state.get("as_of_date"):
                 meta_parts.append(temporal_label(doc))
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
-            content_body = doc.content if len(doc.content) <= 1200 else (doc.content[:1200].rstrip() + "...")
+            content_body = doc.content if len(doc.content) <= 1800 else (doc.content[:1800].rstrip() + "...")
             context_blocks.append(f"{header}\n{content_body}")
         context_text = "\n\n".join(context_blocks)
 
@@ -674,7 +674,8 @@ class AgentNodes:
             "4. Gắn đúng [Nguồn i] theo tiêu đề nguồn; tách riêng `[Nguồn i] [Nguồn j]` (không gộp kiểu `[Nguồn 1, 3]`).\n"
             "5. KHÔNG chép số Điều nhắc chéo nằm trong thân văn bản (VD: bỏ cụm 'trừ Điều X', 'tại Điều Y') vào cùng câu của [Nguồn i].\n"
             '6. Nếu nguồn không đủ hoặc không liên quan, trả lời: "Không đủ thông tin trong tài liệu để trả lời."\n'
-            "7. Nếu hỏi mức phạt, nêu rõ số tiền, phương tiện và điều kiện từ nguồn; không thay bằng quy định chung chung.\n"
+            "7. Nếu hỏi mức phạt, nêu rõ số tiền, phương tiện và điều kiện từ nguồn; phân biệt rõ 'chở theo X người' (người ngồi sau) với 'tổng Y người trên xe' (gồm cả người lái); khi hỏi 'xe máy' (không nói 'chuyên dùng') chỉ dùng quy định xe mô tô, xe gắn máy (Điều 7 NĐ 168/2024), không dùng xe máy chuyên dùng (Điều 8) hay xe đạp (Điều 9); không thay bằng quy định chung chung.\n"
+            "8. Tuyệt đối KHÔNG tự thêm điều kiện/ngoại lệ (như 'trừ khi...', 'trừ trường hợp...', 'mà không có...') nếu không có trong nguồn, và KHÔNG ghi chú về việc văn bản/nguồn bị cắt cụt.\n"
             "9. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật.\n"
         )
         context = prompt_context(state)

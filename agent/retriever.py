@@ -9,6 +9,7 @@ from agent.evidence_priority import (exact_target_match, prioritized_chunks,
 from abc import ABC, abstractmethod
 from collections import Counter
 import math
+import re
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
@@ -26,6 +27,26 @@ from agent.text_utils import (
 )
 
 _CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong"})
+
+
+def _is_motorbike_without_special_vehicle(question: str) -> bool:
+    """True khi câu hỏi nói về 'xe máy'/'xe mô tô'/'xe gắn máy' mà không nhắc chuyên dùng, xe đạp, ô tô."""
+    q = normalize_vi(question)
+    if not re.search(r"\b(?:xe may|xe mo to|xe gan may)\b", q):
+        return False
+    if re.search(r"\b(?:xe may chuyen dung|chuyen dung|xe dap|o to)\b", q):
+        return False
+    return True
+
+
+def _nd168_article_number(chunk: LegalDocumentChunk) -> str | None:
+    """Trả về số Điều nếu chunk thuộc Nghị định 168/2024/NĐ-CP."""
+    doc_num = normalize_vi(chunk.document_number or "")
+    if "168/2024/nd-cp" not in doc_num and chunk.doc_code != "GT06":
+        return None
+    art_raw = normalize_vi(chunk.article or "")
+    match = re.match(r"^(?:dieu\s+)?(\d+[a-z]?)\b", art_raw)
+    return match.group(1) if match else None
 
 
 class BaseRetriever(ABC):
@@ -583,6 +604,21 @@ class MultiDocumentRetriever:
                 )
                 _ingest("amendment_expansion", amend_hits, weight=1.05)
 
+        # 4b. Khi hỏi "xe máy" (không nói chuyên dùng/xe đạp/ô tô), bổ sung Điều 7 NĐ 168/2024 nếu thiếu
+        motorbike_query = _is_motorbike_without_special_vehicle(question)
+        if motorbike_query and not any(_nd168_article_number(c) == "7" for c in best_chunks.values()):
+            mb_filters: dict[str, Any] = {"so_hieu": ["168/2024/NĐ-CP"]}
+            if as_of_date:
+                mb_filters["as_of_date"] = as_of_date
+            mb_hits = self.base_retriever.retrieve(
+                f"Điều 7 xe mô tô xe gắn máy {question}",
+                top_k=max(self.per_issue_k, 8),
+                filters=mb_filters,
+            )
+            mb_dieu7 = [c for c in mb_hits if _nd168_article_number(c) == "7"]
+            if mb_dieu7:
+                _ingest("motorbike_dieu7", mb_dieu7, weight=2.2)
+
         # 5. Lọc nghiêm ngặt theo lĩnh vực và độ liên quan trước khi xếp hạng RRF
         filtered_chunks = self._filter_domain_and_relevance(
             list(best_chunks.values()),
@@ -590,6 +626,16 @@ class MultiDocumentRetriever:
             question=question,
             issues=issues,
         )
+
+        # 5b. Ưu tiên Điều 7 (xe mô tô, xe gắn máy) và loại bỏ Điều 8 (chuyên dùng) / Điều 9 (xe đạp)
+        if motorbike_query and any(_nd168_article_number(c) == "7" for c in filtered_chunks):
+            for ch in filtered_chunks:
+                if _nd168_article_number(ch) == "7":
+                    rrf_scores[ch.chunk_id] = rrf_scores.get(ch.chunk_id, 0.0) * 1.8 + 0.08
+            filtered_chunks = [
+                ch for ch in filtered_chunks
+                if _nd168_article_number(ch) not in {"8", "9"}
+            ]
 
         # 6. Sắp xếp RRF kèm cân bằng đa dạng doc_code (multi-document diversity)
         ranked = sorted(
