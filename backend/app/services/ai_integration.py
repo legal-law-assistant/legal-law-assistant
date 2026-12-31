@@ -449,12 +449,13 @@ def search_rag_corpus(
     as_of_date: str | None = None,
     version_id: str | None = None,
 ) -> RagSearchResponse:
+    import os
+
     available, detail = retriever.is_available()
     norm_as_of = normalize_date_str(as_of_date) if as_of_date else None
     parsed_as_of = date.fromisoformat(norm_as_of) if norm_as_of else None
 
-    if not available:
-        # Fallback sang Supabase Cloud (dữ liệu thật 65 văn bản / 6.632 chunks) khi Qdrant local trống trên serverless
+    def _search_supabase_cloud_hits() -> RagSearchResponse | None:
         try:
             from backend.services.team_bridge import retrieve_unified_real_evidence
 
@@ -463,48 +464,60 @@ def search_rag_corpus(
                 top_k=top_k,
                 as_of_date=norm_as_of,
             )
-            if supa_hits:
-                cloud_hits: list[RagSearchHit] = []
-                for idx, item in enumerate(supa_hits, start=1):
-                    dieu_raw = str(item.get("article") or item.get("dieu") or "").strip()
-                    khoan_raw = str(item.get("clause") or item.get("khoan") or "").strip()
-                    diem_raw = str(item.get("point") or item.get("diem") or "").strip()
-                    doc_num = str(item.get("document_number") or item.get("so_hieu") or "").strip() or None
-                    doc_id = str(item.get("document_id") or doc_num or item.get("file_goc") or f"SUPA-{idx}").strip()
-                    eff_date = str(item.get("effective_date") or item.get("ngay_hieu_luc") or "").strip() or None
-                    exp_date = str(item.get("expiry_date") or item.get("ngay_het_hieu_luc") or "").strip() or None
-                    validity_label, _ = evaluate_document_validity(eff_date, exp_date, "active", as_of=parsed_as_of)
-                    cloud_hits.append(
-                        RagSearchHit(
-                            chunk_id=str(item.get("chunk_id") or f"supa-{idx}"),
-                            document_id=doc_id,
-                            version_id=str(item.get("version_id") or "supabase-active"),
-                            version_number=1,
-                            document_name=str(item.get("document_name") or item.get("ten_van_ban") or doc_id),
-                            document_number=doc_num,
-                            issuing_authority=item.get("issuing_authority"),
-                            issue_date=item.get("issue_date") or item.get("ngay_ban_hanh"),
-                            chapter=item.get("chapter") or item.get("chuong"),
-                            article=dieu_raw or None,
-                            clause=khoan_raw or None,
-                            point=diem_raw or None,
-                            content=str(item.get("content") or item.get("text") or ""),
-                            relevance_score=round(float(item.get("score") or item.get("relevance_score") or 0.75), 4),
-                            effective_date=eff_date,
-                            expiry_date=exp_date,
-                            validity_status=validity_label,
-                        )
+            if not supa_hits:
+                return None
+            cloud_hits: list[RagSearchHit] = []
+            for idx, item in enumerate(supa_hits, start=1):
+                dieu_raw = str(item.get("article") or item.get("dieu") or "").strip()
+                khoan_raw = str(item.get("clause") or item.get("khoan") or "").strip()
+                diem_raw = str(item.get("point") or item.get("diem") or "").strip()
+                doc_num = str(item.get("document_number") or item.get("so_hieu") or "").strip() or None
+                doc_id = str(item.get("document_id") or doc_num or item.get("file_goc") or f"SUPA-{idx}").strip()
+                eff_date = str(item.get("effective_date") or item.get("ngay_hieu_luc") or "").strip() or None
+                exp_date = str(item.get("expiry_date") or item.get("ngay_het_hieu_luc") or "").strip() or None
+                validity_label, _ = evaluate_document_validity(eff_date, exp_date, "active", as_of=parsed_as_of)
+                cloud_hits.append(
+                    RagSearchHit(
+                        chunk_id=str(item.get("chunk_id") or f"supa-{idx}"),
+                        document_id=doc_id,
+                        version_id=str(item.get("version_id") or "supabase-active"),
+                        version_number=1,
+                        document_name=str(item.get("document_name") or item.get("ten_van_ban") or doc_id),
+                        document_number=doc_num,
+                        issuing_authority=item.get("issuing_authority"),
+                        issue_date=item.get("issue_date") or item.get("ngay_ban_hanh"),
+                        chapter=item.get("chapter") or item.get("chuong"),
+                        article=dieu_raw or None,
+                        clause=khoan_raw or None,
+                        point=diem_raw or None,
+                        content=str(item.get("content") or item.get("text") or ""),
+                        relevance_score=round(float(item.get("score") or item.get("relevance_score") or 0.75), 4),
+                        effective_date=eff_date,
+                        expiry_date=exp_date,
+                        validity_status=validity_label,
                     )
-                return RagSearchResponse(
-                    query=query,
-                    as_of_date=norm_as_of,
-                    qdrant_available=True,
-                    detail="Supabase Cloud pgvector/FTS (65 văn bản / 6.632 chunks)",
-                    total_hits=len(cloud_hits),
-                    hits=cloud_hits,
                 )
+            return RagSearchResponse(
+                query=query,
+                as_of_date=norm_as_of,
+                qdrant_available=True,
+                detail="Supabase Cloud pgvector/FTS (65 văn bản / 6.632 chunks)",
+                total_hits=len(cloud_hits),
+                hits=cloud_hits,
+            )
         except Exception:
-            pass
+            return None
+
+    # Ưu tiên dữ liệu thật Supabase Cloud (65 văn bản / 6.632 chunks của Hiền) khi được cấu hình
+    if (os.getenv("SUPABASE_DB_URL") or "").strip() and not version_id:
+        cloud_res = _search_supabase_cloud_hits()
+        if cloud_res is not None:
+            return cloud_res
+
+    if not available:
+        cloud_res = _search_supabase_cloud_hits()
+        if cloud_res is not None:
+            return cloud_res
         return RagSearchResponse(
             query=query,
             as_of_date=norm_as_of,
@@ -520,6 +533,10 @@ def search_rag_corpus(
         as_of_date=norm_as_of,
         version_id=version_id,
     )
+    if not evidences and not version_id:
+        cloud_res = _search_supabase_cloud_hits()
+        if cloud_res is not None:
+            return cloud_res
     hits: list[RagSearchHit] = []
     for ev in evidences:
         validity_label, _ = evaluate_document_validity(
