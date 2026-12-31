@@ -765,11 +765,17 @@ export function ZoneInspectorDrawer({
                 placeholder="Nhập nhận định pháp lý (Legal Claim) cần kiểm chứng..."
                 className="w-full px-3 py-2 rounded-xl text-xs bg-[#040B1A] border border-blue-400/25 text-white placeholder-slate-400 focus:outline-none focus:border-[#D4AF37]"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
                   value={valDoc}
                   onChange={(e) => setValDoc(e.target.value)}
                   placeholder="Tên văn bản (tùy chọn)"
+                  className="px-3 py-1.5 rounded-xl text-xs bg-[#040B1A] border border-blue-400/25 text-white placeholder-slate-400 focus:outline-none focus:border-[#D4AF37]"
+                />
+                <input
+                  value={valDocNumber}
+                  onChange={(e) => setValDocNumber(e.target.value)}
+                  placeholder="Số hiệu (VD: 52/2014/QH13)"
                   className="px-3 py-1.5 rounded-xl text-xs bg-[#040B1A] border border-blue-400/25 text-white placeholder-slate-400 focus:outline-none focus:border-[#D4AF37]"
                 />
                 <input
