@@ -107,3 +107,71 @@ def test_validate_citation_rejects_mismatched_evidence_quote(tmp_path) -> None:
         )
         assert res.validation_status == "FAIL"
         assert res.checks.quote_matches is False
+
+
+def test_colloquial_query_expansion_covers_everyday_table_cases() -> None:
+    from backend.services.hybrid_retriever import _expand_colloquial_queries
+
+    assert any("sử dụng điện thoại" in q for q in _expand_colloquial_queries("đi xe máy mà nghe điện thoại công an phạt nhiêu"))
+    assert any("chở theo 02 người" in q for q in _expand_colloquial_queries("kẹp 3 đi xe máy phạt bao nhiêu"))
+    assert any("kết hôn" in q for q in _expand_colloquial_queries("nghỉ cưới mấy ngày"))
+    assert any("tự ý bỏ việc" in q for q in _expand_colloquial_queries("nghỉ làm không xin phép mấy hôm thì bị đuổi"))
+    assert any("đánh rơi" in q for q in _expand_colloquial_queries("nhặt được cái ví ngoài đường có được giữ luôn không"))
+    assert any("học sinh sử dụng điện thoại" in q for q in _expand_colloquial_queries("con mình mang điện thoại vào lớp dùng có bị cấm không"))
+    assert any("buộc thôi học" in q for q in _expand_colloquial_queries("khi nào bị đuổi học đại học"))
+
+
+def test_validator_blocks_xe_may_chuyen_dung_carry_two_and_fabricated_exception() -> None:
+    from agent.citation_validator import CitationValidator
+    from agent.schemas import LegalDocumentChunk
+
+    validator = CitationValidator()
+
+    # 3c: hỏi xe máy ngược chiều nhưng trả Điều 8 (xe máy chuyên dùng) -> KHÔNG được VALID
+    chunk_d8 = LegalDocumentChunk(
+        chunk_id="c-168-d8",
+        document_name="Nghị định 168/2024/NĐ-CP",
+        document_number="168/2024/NĐ-CP",
+        domain="giao_thong",
+        article="Điều 8",
+        content="Phạt tiền từ 6.000.000 đồng đến 8.000.000 đồng đối với người điều khiển xe máy chuyên dùng đi ngược chiều.",
+    )
+    res_3c = validator.validate(
+        "- Theo Điều 8 Nghị định 168/2024/NĐ-CP [Nguồn 1]: Phạt tiền từ 6.000.000 đồng đến 8.000.000 đồng khi đi ngược chiều.",
+        [chunk_d8],
+        question="xe máy đi ngược chiều phạt bao nhiêu?",
+    )
+    assert res_3c.is_valid is False
+
+    # 2a: hỏi chở theo 2 người (tổng 3 người) nhưng trả mức từ 03 người (600-800k) -> KHÔNG được VALID
+    chunk_d7 = LegalDocumentChunk(
+        chunk_id="c-168-d7",
+        document_name="Nghị định 168/2024/NĐ-CP",
+        document_number="168/2024/NĐ-CP",
+        domain="giao_thong",
+        article="Điều 7",
+        content="Điểm b khoản 3: Phạt tiền từ 600.000 đồng đến 800.000 đồng đối với hành vi chở theo từ 03 người trở lên trên xe.",
+    )
+    res_2a = validator.validate(
+        "- Theo điểm b khoản 3 Điều 7 Nghị định 168/2024/NĐ-CP [Nguồn 1]: Phạt tiền từ 600.000 đồng đến 800.000 đồng đối với hành vi chở theo từ 03 người trở lên trên xe.",
+        [chunk_d7],
+        question="Xe máy chở theo 2 người lớn (tổng 3 người trên xe) bị phạt bao nhiêu tiền?",
+    )
+    assert res_2a.is_valid is False
+
+    # 8b: tự thêm ngoại lệ "trừ khi đã được công chứng" không có trong Điều 629 -> KHÔNG được VALID
+    chunk_629 = LegalDocumentChunk(
+        chunk_id="c-91-629",
+        document_name="Bộ luật Dân sự",
+        document_number="91/2015/QH13",
+        domain="dan_su",
+        article="Điều 629",
+        content="Sau 03 tháng, kể từ thời điểm di chúc miệng mà người lập di chúc còn sống, minh mẫn, sáng suốt thì di chúc miệng mặc nhiên bị hủy bỏ.",
+    )
+    res_8b = validator.validate(
+        "- Theo Điều 629 Bộ luật Dân sự 91/2015/QH13 [Nguồn 1]: Sau 03 tháng người lập di chúc còn sống thì di chúc miệng bị hủy bỏ, trừ khi đã được công chứng.",
+        [chunk_629],
+        question="ông mình chỉ dặn miệng chia nhà trước khi mất thì có tính là di chúc không",
+    )
+    assert res_8b.is_valid is False
+

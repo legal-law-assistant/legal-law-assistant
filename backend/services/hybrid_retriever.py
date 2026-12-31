@@ -361,11 +361,23 @@ def _rerank_candidates(
         # 6) Soft domain alignment
         dom_bonus = 0.0
         item_dom = str(item.get("linh_vuc") or "").lower()
-        if preferred_domain:
-            if item_dom == preferred_domain:
-                dom_bonus = 0.35
-            elif preferred_domain == "dat_dai" and item_dom == "dan_su":
-                dom_bonus = 0.15
+        if preferred_domain and item_dom == preferred_domain:
+            dom_bonus = 0.35
+
+        # 7) Phân biệt chính xác loại phương tiện trong NĐ 168/2024/NĐ-CP
+        # ("xe máy" trong tiếng Việt = xe mô tô, xe gắn máy ở Điều 7; KHÔNG phải "xe máy chuyên dùng" ở Điều 8)
+        vehicle_adj = 0.0
+        orig_l = (original_query or "").lower()
+        asks_motorbike = any(k in orig_l for k in ("xe máy", "mô tô", "xe gắn máy", "kẹp 3", "kep 3")) and (
+            "chuyên dùng" not in orig_l
+        )
+        if asks_motorbike and "168/2024" in so_hieu:
+            if dieu == "7":
+                vehicle_adj = 2.4
+            elif dieu == "8" or "xe máy chuyên dùng" in ten_dieu:
+                vehicle_adj = -2.8
+            elif dieu == "9" or "xe đạp" in ten_dieu:
+                vehicle_adj = -2.0
 
         return (
             rrf * 14.0
@@ -378,6 +390,7 @@ def _rerank_candidates(
             + explicit_bonus
             + hierarchy_bonus
             + dom_bonus
+            + vehicle_adj
         )
 
     scored_pairs = [( _score((idx, item)), item) for idx, item in enumerate(candidates)]
@@ -387,6 +400,27 @@ def _rerank_candidates(
         item["_final_score"] = round(sc, 4)
         ranked.append(item)
     return ranked
+
+
+def _expand_colloquial_queries(orig_q: str) -> list[str]:
+    """Bổ sung truy vấn thuật ngữ pháp lý chuẩn cho các cách nói đời thường / câu cụt."""
+    q = (orig_q or "").lower()
+    extras: list[str] = []
+    in_school_ctx = any(w in q for w in ("lớp", "giờ học", "học sinh", "trường học", "giáo viên"))
+    rules: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("nghe điện thoại", "dùng điện thoại", "điện thoại"), "" if in_school_ctx else "sử dụng điện thoại khi đang điều khiển xe mô tô xe gắn máy"),
+        (("kẹp 3", "kep 3", "chở 3", "cho 3", "chở theo 2 người", "chở theo 02 người"), "xe mô tô xe gắn máy chở theo 02 người trên xe xử phạt"),
+        (("ngược chiều", "đường cấm"), "xe mô tô xe gắn máy đi ngược chiều đường một chiều xử phạt"),
+        (("nghỉ cưới", "sắp cưới", "đám cưới", "cưới"), "người lao động kết hôn nghỉ việc riêng hưởng nguyên lương"),
+        (("không xin phép", "bỏ việc", "bị đuổi", "mấy hôm"), "người lao động tự ý bỏ việc kỷ luật sa thải"),
+        (("nhặt được", "cái ví", "của rơi", "đánh rơi"), "tài sản do người khác đánh rơi bỏ quên ủy ban nhân dân xác lập quyền sở hữu"),
+        (("vào lớp", "trong lớp", "giờ học"), "học sinh sử dụng điện thoại di động trong giờ học phục vụ học tập"),
+        (("đuổi học", "buộc thôi học", "điểm kém"), "sinh viên bị buộc thôi học cảnh báo học tập đào tạo theo tín chỉ niên chế"),
+    )
+    for triggers, legal_q in rules:
+        if legal_q and any(t in q for t in triggers):
+            extras.append(legal_q)
+    return extras[:3]
 
 
 def retrieve_hybrid_supabase(
@@ -439,6 +473,10 @@ def retrieve_hybrid_supabase(
         queries = rewrite_legal_queries(orig_q, llm=llm, num_queries=3, include_original=True)
     else:
         queries = [orig_q]
+    # Bổ sung truy vấn thuật ngữ chuẩn cho khẩu ngữ đời thường để FTS luôn tìm đúng Điều luật
+    for eq in _expand_colloquial_queries(orig_q):
+        if eq.lower() not in {x.lower() for x in queries}:
+            queries.append(eq)
 
     # Bước 2: Tìm kết hợp FTS + Vector trên Supabase và gộp bằng RRF
     rrf_k = 60.0

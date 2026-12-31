@@ -56,12 +56,24 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "nang luc hanh vi",
         "khang cao",
         "can ho",
+        "nhat duoc",
+        "cua roi",
+        "danh roi",
+        "cai vi",
+        "bo quen",
+        "dat dai",
+        "quyen su dung dat",
     ),
     "giao_thong": (
         "giao thong",
         "o to",
         "xe may",
         "xe gan may",
+        "kep 3",
+        "cho 3",
+        "nguoc chieu",
+        "duong cam",
+        "nghe dien thoai",
         "bien so",
         "cao toc",
         "toc do",
@@ -108,6 +120,12 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "nguyen vong",
         "phuc khao",
         "hoc them",
+        "vao lop",
+        "trong lop",
+        "gio hoc",
+        "duoi hoc",
+        "buoc thoi hoc",
+        "canh bao hoc tap",
         "13/2026",
         "238/2025",
         "248/2025",
@@ -125,6 +143,11 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "don phuong",
         "cham dut hop dong",
         "nghi viec",
+        "nghi cuoi",
+        "sap cuoi",
+        "khong xin phep",
+        "bo viec",
+        "bi duoi",
         "sa thai",
         "tro cap thoi viec",
         "that nghiep",
@@ -140,25 +163,6 @@ _DOMAIN_KEYWORDS: dict[str, tuple[str, ...]] = {
         "quay roi tinh duc",
         "15 tuoi",
         "14 tuoi",
-    ),
-    "dat_dai": (
-        "dat dai",
-        "so do",
-        "giay chung nhan",
-        "quyen su dung dat",
-        "giao dat",
-        "cho thue dat",
-        "thu hoi dat",
-        "tai dinh cu",
-        "dat nong nghiep",
-        "dat o",
-        "nha o",
-        "chung cu",
-        "thue nha",
-        "mua ban nha",
-        "nha o xa hoi",
-        "31/2024",
-        "27/2023",
     ),
 }
 
@@ -649,7 +653,7 @@ class AgentNodes:
             if doc.chunk_id:
                 meta_parts.append(f"chunk_id: {doc.chunk_id}")
             header = f"[Nguồn {idx}] ({' | '.join(meta_parts)}):"
-            content_body = doc.content if len(doc.content) <= 1200 else (doc.content[:1200].rstrip() + "...")
+            content_body = doc.content if len(doc.content) <= 1850 else (doc.content[:1850].rstrip() + "...")
             context_blocks.append(f"{header}\n{content_body}")
         context_text = "\n\n".join(context_blocks)
 
@@ -677,7 +681,8 @@ class AgentNodes:
             "4. Gắn đúng [Nguồn i] theo tiêu đề nguồn; tách riêng `[Nguồn i] [Nguồn j]` (không gộp kiểu `[Nguồn 1, 3]`).\n"
             "5. KHÔNG chép số Điều nhắc chéo nằm trong thân văn bản (VD: bỏ cụm 'trừ Điều X', 'tại Điều Y') vào cùng câu của [Nguồn i].\n"
             '6. Nếu nguồn không đủ hoặc không liên quan, trả lời: "Không đủ thông tin trong tài liệu để trả lời."\n'
-            "7. Nếu hỏi mức phạt, nêu rõ số tiền, phương tiện và điều kiện từ nguồn; không thay bằng quy định chung chung.\n"
+            "7. Nếu hỏi mức phạt, nêu rõ số tiền, loại phương tiện và điều kiện từ nguồn; không thay bằng quy định chung chung. Phân biệt chặt: 'xe máy' = xe mô tô, xe gắn máy (Điều 7 NĐ 168/2024), KHÔNG lấy mức của 'xe máy chuyên dùng' (Điều 8) hay 'xe đạp' (Điều 9); tổng 3 người trên xe máy = 1 người lái + 'chở theo 02 người' (không nhầm với 'chở theo từ 03 người trở lên'). Nếu câu hỏi cụt không nêu rõ loại xe, ghi rõ đang áp dụng cho loại xe nào hoặc đề nghị làm rõ loại xe.\n"
+            "8. TUYỆT ĐỐI KHÔNG tự thêm ngoại lệ/điều kiện không có trong văn bản nguồn (VD: 'trừ khi đã được công chứng', 'mà không có hành động xác nhận lại'). Khi đoạn nguồn gộp nhiều Khoản, đối chiếu đúng số Khoản (1., 2., 3.) và luôn ghi rõ số Điều.\n"
             "9. Nếu có văn bản sửa đổi/bổ sung năm 2026 trong nguồn, phải nêu rõ quy định cập nhật.\n"
         )
         context = prompt_context(state)
