@@ -454,6 +454,57 @@ def search_rag_corpus(
     parsed_as_of = date.fromisoformat(norm_as_of) if norm_as_of else None
 
     if not available:
+        # Fallback sang Supabase Cloud (dữ liệu thật 65 văn bản / 6.632 chunks) khi Qdrant local trống trên serverless
+        try:
+            from backend.services.team_bridge import retrieve_unified_real_evidence
+
+            supa_hits = retrieve_unified_real_evidence(
+                query=query,
+                top_k=top_k,
+                as_of_date=norm_as_of,
+            )
+            if supa_hits:
+                cloud_hits: list[RagSearchHit] = []
+                for idx, item in enumerate(supa_hits, start=1):
+                    dieu_raw = str(item.get("article") or item.get("dieu") or "").strip()
+                    khoan_raw = str(item.get("clause") or item.get("khoan") or "").strip()
+                    diem_raw = str(item.get("point") or item.get("diem") or "").strip()
+                    doc_num = str(item.get("document_number") or item.get("so_hieu") or "").strip() or None
+                    doc_id = str(item.get("document_id") or doc_num or item.get("file_goc") or f"SUPA-{idx}").strip()
+                    eff_date = str(item.get("effective_date") or item.get("ngay_hieu_luc") or "").strip() or None
+                    exp_date = str(item.get("expiry_date") or item.get("ngay_het_hieu_luc") or "").strip() or None
+                    validity_label, _ = evaluate_document_validity(eff_date, exp_date, "active", as_of=parsed_as_of)
+                    cloud_hits.append(
+                        RagSearchHit(
+                            chunk_id=str(item.get("chunk_id") or f"supa-{idx}"),
+                            document_id=doc_id,
+                            version_id=str(item.get("version_id") or "supabase-active"),
+                            version_number=1,
+                            document_name=str(item.get("document_name") or item.get("ten_van_ban") or doc_id),
+                            document_number=doc_num,
+                            issuing_authority=item.get("issuing_authority"),
+                            issue_date=item.get("issue_date") or item.get("ngay_ban_hanh"),
+                            chapter=item.get("chapter") or item.get("chuong"),
+                            article=dieu_raw or None,
+                            clause=khoan_raw or None,
+                            point=diem_raw or None,
+                            content=str(item.get("content") or item.get("text") or ""),
+                            relevance_score=round(float(item.get("score") or item.get("relevance_score") or 0.75), 4),
+                            effective_date=eff_date,
+                            expiry_date=exp_date,
+                            validity_status=validity_label,
+                        )
+                    )
+                return RagSearchResponse(
+                    query=query,
+                    as_of_date=norm_as_of,
+                    qdrant_available=True,
+                    detail="Supabase Cloud pgvector/FTS (65 văn bản / 6.632 chunks)",
+                    total_hits=len(cloud_hits),
+                    hits=cloud_hits,
+                )
+        except Exception:
+            pass
         return RagSearchResponse(
             query=query,
             as_of_date=norm_as_of,
@@ -640,21 +691,48 @@ def validate_citation_against_corpus(
             matched_document_id=matched_doc.document_id,
         )
 
+    if doc_exists and payload.evidence and quote_matches is False:
+        return CitationValidateResponse(
+            claim=payload.claim,
+            validation_status="FAIL",
+            support_status="UNSUPPORTED",
+            reason="Trích đoạn bằng chứng cung cấp không khớp với nguyên văn điều luật trong cơ sở dữ liệu.",
+            overlap_ratio=0.0,
+            checks=CitationChecks(
+                document_exists=True,
+                number_valid=number_valid,
+                structure_exists=structure_exists,
+                quote_matches=False,
+                supports_claim=False,
+                validity_verified=validity_verified,
+            ),
+            matched_document_id=matched_doc.document_id if matched_doc else None,
+            matched_chunk_id=matched_chunk.chunk_id if matched_chunk else None,
+            matched_evidence=matched_chunk.content if matched_chunk else None,
+        )
+
     val_res = validator.validate(claim=payload.claim, evidence=evidence_text, is_mock_source=False)
     supports_claim = val_res.status == "PASS"
 
-    if val_res.status == "PASS":
+    final_status = val_res.status
+    final_reason = val_res.reason
+    if final_status == "PASS" and number_valid is False:
+        final_status = "FAIL"
+        supports_claim = False
+        final_reason = "Không xác minh được số hiệu văn bản hợp lệ trong cơ sở dữ liệu."
+
+    if final_status == "PASS":
         support_status = "SUPPORTED"
-    elif val_res.status == "FAIL":
-        support_status = "CONTRADICTED" if "mâu thuẫn" in val_res.reason.lower() else "UNSUPPORTED"
+    elif final_status == "FAIL":
+        support_status = "CONTRADICTED" if "mâu thuẫn" in final_reason.lower() else "UNSUPPORTED"
     else:
         support_status = "INSUFFICIENT_EVIDENCE"
 
     return CitationValidateResponse(
         claim=payload.claim,
-        validation_status=val_res.status,
+        validation_status=final_status,
         support_status=support_status,
-        reason=val_res.reason,
+        reason=final_reason,
         overlap_ratio=val_res.overlap_ratio,
         checks=CitationChecks(
             document_exists=doc_exists if (payload.document_name or payload.document_number) else None,

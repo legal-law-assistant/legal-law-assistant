@@ -103,7 +103,7 @@ export function ZoneInspectorDrawer({
   const [ragError, setRagError] = useState<string | null>(null);
 
   // Agent Zone state
-  const [agentQuestion, setAgentQuestion] = useState('');
+  const [agentQuestion, setAgentQuestion] = useState(AGENT_FEATURED_SCENARIO.question);
   const [agentLoading, setAgentLoading] = useState(false);
   const [agentResult, setAgentResult] = useState<AgentAnalyzeResponse | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
@@ -111,6 +111,7 @@ export function ZoneInspectorDrawer({
   // Validator Zone state
   const [valClaim, setValClaim] = useState('');
   const [valDoc, setValDoc] = useState('');
+  const [valDocNumber, setValDocNumber] = useState('');
   const [valArticle, setValArticle] = useState('');
   const [valEvidence, setValEvidence] = useState('');
   const [valLoading, setValLoading] = useState(false);
@@ -152,6 +153,10 @@ export function ZoneInspectorDrawer({
   const matchedQuestions = questions.filter((q) => {
     if (!selectedDomain.questionDomain) return false;
     if (q.domain.toUpperCase() !== selectedDomain.questionDomain.toUpperCase()) return false;
+    if (selectedDomain.id === 'bao-hiem') {
+      const qText = `${q.question} ${q.category_name}`.toLowerCase();
+      return /(bảo hiểm|bhxh|bhyt|bhtn|thai sản|hưu trí|ốm đau|trợ cấp thất nghiệp)/i.test(qText);
+    }
     if (selectedDomain.questionCategories && selectedDomain.questionCategories.length > 0) {
       return selectedDomain.questionCategories.some((cat) =>
         q.category_name.toLowerCase().includes(cat.toLowerCase())
@@ -198,6 +203,7 @@ export function ZoneInspectorDrawer({
       const res = await legalApi.validateCitation({
         claim: valClaim.trim(),
         document_name: valDoc.trim() || null,
+        document_number: valDocNumber.trim() || null,
         article: valArticle.trim() || null,
         evidence: valEvidence.trim() || null,
       });
@@ -730,20 +736,23 @@ export function ZoneInspectorDrawer({
                     label: 'Mẫu khớp DB (Hôn nhân & GĐ)',
                     claim: 'Nam từ đủ 20 tuổi trở lên, nữ từ đủ 18 tuổi trở lên được kết hôn theo quy định.',
                     doc: 'LUẬT HÔN NHÂN VÀ GIA ĐÌNH',
+                    docNumber: '52/2014/QH13',
                     article: 'Điều 8',
                     evidence: '',
                   },
                   {
                     label: 'Mẫu sai số hiệu (Test FAIL)',
-                    claim: 'Quy định về đăng ký biện pháp bảo đảm bằng quyền sử dụng đất.',
-                    doc: 'LUẬT ĐẤT ĐAI',
-                    article: 'Điều 1',
+                    claim: 'Người lao động làm việc theo hợp đồng không xác định thời hạn phải báo trước ít nhất 45 ngày.',
+                    doc: 'BỘ LUẬT LAO ĐỘNG',
+                    docNumber: '999/2099/QH99',
+                    article: 'Điều 35',
                     evidence: 'Số hiệu giả định không tồn tại trong văn bản.',
                   },
                   {
                     label: 'Mẫu ngoài kho (Test INSUFFICIENT)',
                     claim: 'Mức thuế suất thuế thu nhập cá nhân áp dụng cho thu nhập từ tiền lương.',
                     doc: '',
+                    docNumber: '',
                     article: '',
                     evidence: '',
                   },
@@ -754,6 +763,7 @@ export function ZoneInspectorDrawer({
                     onClick={() => {
                       setValClaim(preset.claim);
                       setValDoc(preset.doc);
+                      setValDocNumber(preset.docNumber);
                       setValArticle(preset.article);
                       setValEvidence(preset.evidence);
                     }}
@@ -909,7 +919,7 @@ export function ZoneInspectorDrawer({
                   <span>Chạy Demo Trực tiếp Toàn Pipeline</span>
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-[#22D3EE] border border-cyan-400/30">
-                  POST /api/chat
+                  POST /api/v1/ask
                 </span>
               </div>
 

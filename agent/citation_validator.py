@@ -240,7 +240,7 @@ def _chunk_searchable_norm(chunk: LegalDocumentChunk) -> str:
     )
 
 
-_CONCRETE_DOMAINS = frozenset({"dan_su", "dat_dai", "giao_thong", "giao_duc", "lao_dong"})
+_CONCRETE_DOMAINS = frozenset({"dan_su", "giao_thong", "giao_duc", "lao_dong"})
 
 
 def _resolve_chunk_domain_for_citation(chunk: LegalDocumentChunk) -> str:

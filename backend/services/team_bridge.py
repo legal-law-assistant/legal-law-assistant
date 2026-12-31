@@ -1427,6 +1427,11 @@ def run_team_ask(
                     agent_resp["limitations"] = existing_lim
                     if isinstance(agent_resp.get("citations"), list) and agent_resp["citations"]:
                         agent_resp["citations"] = hydrate_citations_from_supabase(agent_resp["citations"])
+                        if isinstance(agent_resp.get("answer"), str):
+                            agent_resp["answer"], agent_resp["citations"] = _renumber_answer_citations(
+                                agent_resp["answer"],
+                                agent_resp["citations"],
+                            )
                     if agent_override is None and has_llm_key and not agent_resp.get("is_mock"):
                         record_llm_runtime_state(True)
                     return agent_resp
@@ -1568,6 +1573,60 @@ def run_team_ask(
     finally:
         _CURRENT_AS_OF_DATE.reset(token)
 
+def _clean_display_document_name(name: str) -> str:
+    """Làm sạch tiêu đề hiển thị bị cắt lửng hoặc lặp từ (không sửa DB)."""
+    s = re.sub(r"\s+", " ", (name or "").strip())
+    if not s:
+        return s
+    s = re.sub(r"(?i)\bQuy định\s+quy định\b", "Quy định", s)
+    s = re.sub(r"\s+được sửa đổi,\s*bổ sung bởi\s*:?\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[\s,;:-]+$", "", s)
+    return s
+
+
+def _renumber_answer_citations(
+    answer: str,
+    citations: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Đánh lại số [Nguồn X] trong câu trả lời khớp 1-1 với danh sách citations (1..N)."""
+    if not answer or not citations:
+        return answer, citations
+    old_to_new: dict[int, int] = {}
+    updated: list[dict[str, Any]] = []
+    for new_idx, c in enumerate(citations, start=1):
+        if isinstance(c, dict):
+            c_copy = dict(c)
+            old_idx = c_copy.get("source_index")
+            if isinstance(old_idx, int) and old_idx >= 1 and old_idx not in old_to_new:
+                old_to_new[old_idx] = new_idx
+            c_copy["source_index"] = new_idx
+            updated.append(c_copy)
+        else:
+            updated.append(c)
+    if not old_to_new or all(k == v for k, v in old_to_new.items()):
+        return answer, updated
+
+    def _replace_tag(match: re.Match[str]) -> str:
+        raw_nums = re.findall(r"\d+", match.group(0))
+        mapped: list[str] = []
+        for n_str in raw_nums:
+            n = int(n_str)
+            target = old_to_new.get(n)
+            if target is not None:
+                mapped.append(f"[Nguồn {target}]")
+        if mapped:
+            return " ".join(mapped)
+        return match.group(0)
+
+    renumbered = re.sub(
+        r"\[Nguồn\s+\d+(?:\s*(?:,|;|và|&)\s*\d+)*\]",
+        _replace_tag,
+        answer,
+        flags=re.IGNORECASE,
+    )
+    return renumbered, updated
+
+
 def hydrate_citations_from_supabase(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lấy Tên văn bản, Số hiệu, Điều, Khoản, Điểm trực tiếp từ Supabase theo `chunk_id` (chỉ đọc)."""
     if not citations:
@@ -1578,50 +1637,55 @@ def hydrate_citations_from_supabase(citations: list[dict[str, Any]]) -> list[dic
         for c in citations
         if isinstance(c, dict) and str(c.get("chunk_id") or "").strip()
     ]
-    if not supa_url or not chunk_ids:
-        return citations
-    try:
-        with _checkout_supabase_connection(supa_url, timeout=8) as (conn, cur_factory):
-            cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
-            with cur:
-                cur.execute(
-                    """
-                    SELECT chunk_id, ten_van_ban, so_hieu, dieu, khoan, diem, ngay_ban_hanh, trich_dan
-                    FROM public.phap_luat_chunks
-                    WHERE chunk_id = ANY(%s);
-                    """,
-                    (chunk_ids,),
-                )
-                db_map = {str(r["chunk_id"]): dict(r) for r in cur.fetchall()}
-        if not db_map:
-            return citations
-        hydrated: list[dict[str, Any]] = []
-        for c in citations:
-            if not isinstance(c, dict):
-                hydrated.append(c)
-                continue
-            cid = str(c.get("chunk_id") or "").strip()
-            row = db_map.get(cid)
-            if row is not None:
-                c = dict(c)
-                if row.get("ten_van_ban"):
-                    c["document_name"] = str(row["ten_van_ban"])
-                if row.get("so_hieu"):
-                    c["document_number"] = str(row["so_hieu"])
-                if row.get("dieu"):
-                    dieu_s = str(row["dieu"]).strip()
-                    c["article"] = dieu_s if dieu_s.lower().startswith("điều") else f"Điều {dieu_s}"
-                if row.get("khoan"):
-                    khoan_s = str(row["khoan"]).strip()
-                    c["clause"] = khoan_s if khoan_s.lower().startswith("khoản") else f"Khoản {khoan_s}"
-                if row.get("diem"):
-                    diem_s = str(row["diem"]).strip()
-                    c["point"] = diem_s if diem_s.lower().startswith("điểm") else f"Điểm {diem_s}"
+    db_map: dict[str, dict[str, Any]] = {}
+    if supa_url and chunk_ids:
+        try:
+            with _checkout_supabase_connection(supa_url, timeout=8) as (conn, cur_factory):
+                cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+                with cur:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, ten_van_ban, so_hieu, file_goc, dieu, khoan, diem, ngay_ban_hanh, trich_dan
+                        FROM public.phap_luat_chunks
+                        WHERE chunk_id = ANY(%s);
+                        """,
+                        (chunk_ids,),
+                    )
+                    db_map = {str(r["chunk_id"]): dict(r) for r in cur.fetchall()}
+        except Exception as exc:
+            logger.debug("hydrate_citations_from_supabase bỏ qua (%s)", type(exc).__name__)
+
+    hydrated: list[dict[str, Any]] = []
+    for c in citations:
+        if not isinstance(c, dict):
             hydrated.append(c)
-        return hydrated
-    except Exception as exc:
-        logger.debug("hydrate_citations_from_supabase bỏ qua (%s)", type(exc).__name__)
-        return citations
+            continue
+        c = dict(c)
+        cid = str(c.get("chunk_id") or "").strip()
+        row = db_map.get(cid)
+        if row is not None:
+            if row.get("ten_van_ban"):
+                c["document_name"] = _clean_display_document_name(str(row["ten_van_ban"]))
+            if row.get("so_hieu"):
+                c["document_number"] = str(row["so_hieu"])
+            if not c.get("document_id"):
+                c["document_id"] = str(row.get("so_hieu") or row.get("file_goc") or "").strip() or None
+            if row.get("dieu"):
+                dieu_s = str(row["dieu"]).strip()
+                c["article"] = dieu_s if dieu_s.lower().startswith("điều") else f"Điều {dieu_s}"
+            if row.get("khoan"):
+                khoan_s = str(row["khoan"]).strip()
+                c["clause"] = khoan_s if khoan_s.lower().startswith("khoản") else f"Khoản {khoan_s}"
+            if row.get("diem"):
+                diem_s = str(row["diem"]).strip()
+                c["point"] = diem_s if diem_s.lower().startswith("điểm") else f"Điểm {diem_s}"
+        else:
+            if c.get("document_name"):
+                c["document_name"] = _clean_display_document_name(str(c["document_name"]))
+            if not c.get("document_id") and c.get("document_number"):
+                c["document_id"] = str(c["document_number"]).strip()
+        hydrated.append(c)
+    return hydrated
 
 
 def _embed_query_hf_api(query: str) -> list[float]:
