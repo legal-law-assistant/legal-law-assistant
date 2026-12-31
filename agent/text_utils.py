@@ -285,5 +285,11 @@ def extract_doc_title_mentions(text: str) -> list[str]:
         # Bỏ qua tham chiếu đại từ như "Luật này", "Nghị định này", "Quy chế đó"
         if re.match(r"^(?:nay|do|tren|day|nao|gi|sau|duoi|khac|moi|cu|nay,)\b", tail_norm):
             continue
+        # Bỏ qua cụm nội bộ không phải tên văn bản pháp luật (vd: "Quy chế của cơ sở đào tạo")
+        if normalize_vi(title).startswith("quy che ") and re.match(
+            r"^cua\s+(?:co\s+so\s+dao\s+tao|nha\s+truong|co\s+quan|to\s+chuc|doanh\s+nghiep|don\s+vi)\b",
+            tail_norm,
+        ):
+            continue
         titles.append(title)
     return titles

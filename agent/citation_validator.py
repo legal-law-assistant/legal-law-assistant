@@ -22,7 +22,7 @@ from agent.llm import BaseLLMClient, DeterministicLegalLLM, LangChainLLMAdapter
 from agent.answer_guards import (
     article_clause_pairs, clause_numbers, is_outside_supported_scope, money_amounts, requests_fine_amount,
 )
-from agent.exact_evidence import exact_claim_error
+from agent.exact_evidence import clause_sections, exact_claim_error
 from agent.education_evidence import education_kind, education_missing, leading_refusal
 from agent.schemas import (
     CitationItem,
@@ -56,6 +56,231 @@ _REFUSAL_MARKERS = (
 )
 
 _STOP_NUMBERS = frozenset({"1", "2", "3", "4", "5", "6"})
+
+_CROSS_REF_PHRASE_RE = re.compile(
+    r"(?:theo\s+quy\s+dịnh\s+tại|quy\s+định\s+tại|nêu\s+tại|tại)\s+"
+    r"(?:điểm\s+[a-zđ]\s+)?"
+    r"(?:khoản\s+\d+\s+)?"
+    r"điều\s+\d+[a-zđ]?"
+    r"(?:\s+của\s+(?:quy\s+chế|thông\s+tư|luật|nghị\s+định|bộ\s+luật|văn\s+bản)\s+này)?",
+    flags=re.IGNORECASE,
+)
+
+_EXCEPTION_MARKER_RE = re.compile(
+    r"\b(?:tru khi|tru truong hop|ngoai tru|ma khong co|nhung khong co|neu khong co hanh dong)\b"
+)
+
+_EXCEPTION_STOP_TOKENS = frozenset(
+    {
+        "tru", "khi", "truong", "hop", "ngoai", "ma", "nhung", "khong", "co",
+        "duoc", "da", "se", "dang", "bi", "la", "cua", "cho", "trong", "theo",
+        "va", "hoac", "nay", "do", "mot", "cac", "nguoi", "viec", "phai",
+        "neu", "thi", "den", "tu", "ve", "tai", "de", "voi", "nhu", "da",
+    }
+)
+
+_CLAUSE_HEADER_STOP_TOKENS = frozenset(
+    {"khoan", "dieu", "diem", "nghi", "dinh", "bo", "luat", "thong", "tu", "nguon", "van", "ban"}
+)
+
+
+def _is_motorbike_without_special_vehicle(question: str) -> bool:
+    q = normalize_vi(question or "")
+    if not re.search(r"\b(?:xe may|xe mo to|xe gan may)\b", q):
+        return False
+    if re.search(r"\b(?:xe may chuyen dung|chuyen dung|xe dap|o to)\b", q):
+        return False
+    return True
+
+
+def _nd168_article_number(chunk: LegalDocumentChunk) -> str | None:
+    doc_num = normalize_vi(chunk.document_number or "")
+    if "168/2024/nd-cp" not in doc_num and chunk.doc_code != "GT06":
+        return None
+    art_raw = normalize_vi(chunk.article or "")
+    match = re.match(r"^(?:dieu\s+)?(\d+[a-z]?)\b", art_raw)
+    return match.group(1) if match else None
+
+
+def _strip_verified_internal_cross_refs(
+    text: str,
+    bound_chunks: Sequence[LegalDocumentChunk],
+) -> str:
+    """Loại bỏ cụm tham chiếu chéo nội bộ (vd: 'theo quy định tại khoản 3 Điều 3 của Quy chế này')
+    CHỈ khi cụm đó thực sự xuất hiện nguyên văn trong `content` của một chunk đã được gắn trực tiếp
+    và chunk đó thuộc Điều khác (tránh báo sai khi trích dẫn Điều 14, 15 TT 56/2026/TT-BGDĐT).
+    """
+    if not text or not bound_chunks:
+        return text
+
+    def _is_verified(match: re.Match[str]) -> bool:
+        phrase = match.group(0)
+        phrase_norm = normalize_vi(phrase)
+        art_m = re.search(r"\bdieu\s+(\d+[a-z]?)\b", phrase_norm)
+        if not art_m:
+            return False
+        ref_art_norm = f"dieu {art_m.group(1)}"
+        core_m = re.search(r"(?:khoan\s+\d+\s+)?dieu\s+\d+[a-z]?\b", phrase_norm)
+        if not core_m:
+            return False
+        core_norm = core_m.group(0)
+        for ch in bound_chunks:
+            if not ch.content:
+                continue
+            # Chunk phải khớp metadata một Điều khác Điều được nhắc chéo
+            if _article_match_strength(ref_art_norm, ch) == 2:
+                continue
+            ch_content_norm = normalize_vi(ch.content)
+            if phrase_norm in ch_content_norm or (
+                f"tai {core_norm}" in ch_content_norm and f"tai {core_norm}" in phrase_norm
+            ):
+                return True
+        return False
+
+    return _CROSS_REF_PHRASE_RE.sub(lambda m: " " if _is_verified(m) else m.group(0), text)
+
+
+def _passenger_count_mismatch(question: str, sentence: str) -> str | None:
+    """Phát hiện nhầm lẫn giữa 'chở theo 02 người (tổng 3 người gồm người lái)' và 'chở theo từ 03 người'."""
+    q = normalize_vi(question or "")
+    asks_two_passengers = bool(
+        re.search(r"\bcho(?:\s+theo)?\s+0?2\s+nguoi\b", q)
+        or re.search(r"\btong(?:\s+cong)?\s+0?3\s+nguoi\b", q)
+        or re.search(r"\bkep\s+3\b", q)
+    )
+    if not asks_two_passengers:
+        return None
+    if re.search(r"\bcho(?:\s+theo)?\s+tu\s+0?3\s+nguoi\b|\bcho(?:\s+theo)?\s+0?3\s+nguoi\s+tro\s+len\b", q):
+        return None
+
+    s = normalize_vi(strip_markdown(sentence))
+    amounts = money_amounts(sentence)
+    # Nếu câu đã nêu rõ cả mức đúng (400.000) và hành vi chở theo 02 người (vd: câu so sánh), không chặn
+    if 400_000 in amounts and re.search(r"\bcho(?:\s+theo)?\s+0?2\s+nguoi\b", s):
+        return None
+    claims_three_plus = bool(
+        re.search(r"\bcho(?:\s+theo)?\s+tu\s+0?3\s+nguoi\b", s)
+        or re.search(r"\btu\s+0?3\s+nguoi\s+tro\s+len\b", s)
+        or (800_000 in amounts and 600_000 in amounts and 400_000 not in amounts)
+    )
+    if claims_three_plus:
+        return (
+            "Câu hỏi nêu chở theo 02 người (tổng 3 người gồm người lái), thuộc Điểm g khoản 2 Điều 7 "
+            "Nghị định 168/2024/NĐ-CP (400.000–600.000 đồng), không phải hành vi chở theo từ 03 người trở lên "
+            "(Điểm b khoản 3 Điều 7: 600.000–800.000 đồng)."
+        )
+    return None
+
+
+def _has_unsupported_exception_clause(
+    sentence: str,
+    matched_chunks: Sequence[LegalDocumentChunk],
+) -> str | None:
+    """Phát hiện mệnh đề ngoại lệ/điều kiện tự bịa (vd: 'trừ khi đã được công chứng',
+    'mà không có hành động xác nhận lại') không xuất hiện trong nội dung nguồn.
+    """
+    if not matched_chunks:
+        return None
+    cleaned = _SOURCE_TAG_GROUP_RE.sub(" ", strip_markdown(sentence))
+    s = normalize_vi(cleaned)
+    matches = list(_EXCEPTION_MARKER_RE.finditer(s))
+    if not matches:
+        return None
+    src_tokens = set().union(*(set(tokenize_vi(normalize_vi(ch.content or ""))) for ch in matched_chunks))
+    for match in matches:
+        tail = re.split(r"[.;:,]", s[match.end():], maxsplit=1)[0]
+        tail_tokens = [t for t in tokenize_vi(tail) if t not in _EXCEPTION_STOP_TOKENS]
+        if len(tail_tokens) < 2:
+            continue
+        covered = sum(1 for t in tail_tokens if t in src_tokens) / len(tail_tokens)
+        if covered < 0.5:
+            return "Câu trả lời tự thêm điều kiện/ngoại lệ không có trong nội dung nguồn đã trích dẫn."
+    return None
+
+
+def _claim_body_tokens_for_clause(sentence: str) -> set[str]:
+    text = strip_markdown(sentence)
+    if ":" in text:
+        head, body = text.split(":", 1)
+        if extract_source_indices(head) or extract_article_refs(head):
+            text = body
+    text = _SOURCE_TAG_GROUP_RE.sub(" ", text)
+    text = re.sub(r"^\s*theo\s+(?:điểm\s+[a-zđ]\s+)?(?:khoản\s+\d+\s+)?điều\s+\d+[a-zđ]?[^,]*,", " ", text, flags=re.IGNORECASE)
+    return {t for t in tokenize_vi(text) if t not in _CLAUSE_HEADER_STOP_TOKENS}
+
+
+def _clause_content_mismatch(
+    sentence: str,
+    cited_clause: int,
+    chunk: LegalDocumentChunk,
+    sibling_chunks: Sequence[LegalDocumentChunk] = (),
+) -> int | None:
+    """Kiểm tra nội dung khẳng định có thực sự nằm ở đúng Khoản đã trích dẫn không
+    (hỗ trợ cả chunk gộp nhiều Khoản kiểu '1-2' và các chunk khác Khoản cùng Điều).
+    """
+    claim_tokens = _claim_body_tokens_for_clause(sentence)
+    if len(claim_tokens) < 4:
+        return None
+
+    sections_by_clause: dict[int, set[str]] = {}
+    local_sections = clause_sections(chunk.content or "")
+    for n, body_text in local_sections.items():
+        sections_by_clause.setdefault(n, set()).update(tokenize_vi(body_text))
+    if cited_clause not in sections_by_clause:
+        declared = clause_numbers(chunk.clause or "")
+        if len(declared) == 1 and cited_clause in declared:
+            sections_by_clause[cited_clause] = set(tokenize_vi(chunk.content or ""))
+        else:
+            return None
+
+    chunk_doc = normalize_vi(chunk.document_number or "") or chunk.doc_code or normalize_vi(chunk.document_name)
+    chunk_art = normalize_vi(chunk.article or "")
+    for sib in sibling_chunks:
+        if sib is chunk:
+            continue
+        sib_doc = normalize_vi(sib.document_number or "") or sib.doc_code or normalize_vi(sib.document_name)
+        if sib_doc != chunk_doc or normalize_vi(sib.article or "") != chunk_art:
+            continue
+        sib_sections = clause_sections(sib.content or "")
+        if sib_sections:
+            for n, body_text in sib_sections.items():
+                sections_by_clause.setdefault(n, set()).update(tokenize_vi(body_text))
+        else:
+            sib_declared = clause_numbers(sib.clause or "")
+            if len(sib_declared) == 1:
+                n = next(iter(sib_declared))
+                sections_by_clause.setdefault(n, set()).update(tokenize_vi(sib.content or ""))
+
+    if len(sections_by_clause) < 2:
+        return None
+
+    cited_tokens = sections_by_clause[cited_clause]
+    cited_overlap = len(claim_tokens & cited_tokens)
+    cited_ratio = cited_overlap / len(claim_tokens)
+
+    best_other: tuple[int, float, int] | None = None
+    for other_n, other_tokens in sections_by_clause.items():
+        if other_n == cited_clause:
+            continue
+        other_overlap = len(claim_tokens & other_tokens)
+        other_ratio = other_overlap / len(claim_tokens)
+        unique_to_other = len(claim_tokens & (other_tokens - cited_tokens))
+        unique_to_cited = len(claim_tokens & (cited_tokens - other_tokens))
+        disjoint_mismatch = (
+            cited_ratio < 0.45
+            and other_overlap >= cited_overlap + 3
+            and other_ratio >= cited_ratio + 0.18
+        )
+        distinctive_mismatch = (
+            unique_to_other >= 3
+            and unique_to_cited == 0
+            and other_ratio >= cited_ratio + 0.18
+        )
+        if disjoint_mismatch or distinctive_mismatch:
+            cand = (other_overlap, other_ratio, other_n)
+            if best_other is None or cand[:2] > best_other[:2]:
+                best_other = cand
+    return best_other[2] if best_other else None
 
 # Các quy định đã được sửa đổi/bổ sung trong bộ DATA (2026)
 _AMENDMENT_HINTS: list[dict[str, Any]] = [
@@ -730,7 +955,12 @@ class CitationValidator:
         unsupported_claims: list[str] = []
 
         for sentence, inherited_refs in sentence_items:
-            verdict = self._verify_single_claim(sentence, chunks, inherited_refs=inherited_refs)
+            verdict = self._verify_single_claim(
+                sentence,
+                chunks,
+                inherited_refs=inherited_refs,
+                question=question,
+            )
             claim_verifications.append(verdict)
             if verdict.supported:
                 supported_claims.append(sentence)
@@ -738,6 +968,10 @@ class CitationValidator:
                 unsupported_claims.append(sentence)
                 if verdict.issue_type == "WRONG_ARTICLE_OR_LAW":
                     invalid_citations.append(f"Gán sai văn bản/điều luật trong câu: {sentence[:80]}")
+                    if _is_motorbike_without_special_vehicle(question):
+                        suggested_queries.append(
+                            f"Điều 7 Nghị định 168/2024/NĐ-CP xe mô tô xe gắn máy {question}"
+                        )
                 missing_aspects.append(verdict.reason)
                 if question:
                     suggested_queries.append(f"{question} {' '.join(tokenize_vi(sentence)[:6])}".strip())
@@ -858,6 +1092,7 @@ class CitationValidator:
         sentence: str,
         chunks: list[LegalDocumentChunk],
         inherited_refs: str = "",
+        question: str = "",
     ) -> ClaimVerification:
         """Đối chiếu một câu khẳng định với các đoạn tài liệu đã truy xuất (đơn hoặc đa văn bản)."""
         sentence = strip_markdown(sentence)
@@ -968,7 +1203,8 @@ class CitationValidator:
                     reason=f"Chỉ số [Nguồn {src_idx}] không tồn tại trong {len(chunks)} nguồn truy xuất.",
                 )
             bound_chunk = chunks[src_idx - 1]
-            span_arts = extract_article_refs(span)
+            span_clean = _strip_verified_internal_cross_refs(span, [bound_chunk])
+            span_arts = extract_article_refs(span_clean)
             span_codes = extract_doc_codes(span)
             span_nums = extract_doc_numbers(span)
             span_titles = extract_doc_title_mentions(span)
@@ -978,7 +1214,7 @@ class CitationValidator:
             ) if span_arts else True
             doc_ok = _doc_matches_chunk(span_codes, span_nums, span_titles, bound_chunk)
             phan_ok = _phan_matches_claim(span, bound_chunk)
-            clauses_ok = all(_clause_is_covered(a, n, bound_chunk) for a, n in article_clause_pairs(span))
+            clauses_ok = all(_clause_is_covered(a, n, bound_chunk) for a, n in article_clause_pairs(span_clean))
             if not (arts_ok and doc_ok and phan_ok and clauses_ok):
                 return ClaimVerification(
                     claim=sentence,
@@ -1005,11 +1241,14 @@ class CitationValidator:
         )
 
         matched_chunks: list[LegalDocumentChunk] = []
+        # Mọi tham chiếu Điều luật phải kiểm tra sau khi bỏ cụm nhắc chéo nội bộ hợp lệ (nếu chunk đã được gắn)
         if is_multi_source:
+            cleaned_for_arts = _strip_verified_internal_cross_refs(ref_source, candidate_chunks)
+            eff_art_refs = extract_article_refs(cleaned_for_arts)
             # Mọi Điều luật, mã, số hiệu và tên văn bản trích dẫn phải được ít nhất 1 nguồn ứng viên hỗ trợ
             uncovered_arts = [
                 art
-                for art in art_refs
+                for art in eff_art_refs
                 if not any(_article_matches_chunk_strict(art, ch, chunks) for ch in candidate_chunks)
             ]
             uncovered_codes = [
@@ -1129,7 +1368,11 @@ class CitationValidator:
                     single_src_header_nums = extract_doc_numbers(inherited_refs)
                     single_src_header_titles = extract_doc_title_mentions(inherited_refs)
 
-            check_arts = single_src_header_arts if single_src_header_arts is not None else art_refs
+            check_arts = (
+                single_src_header_arts
+                if single_src_header_arts is not None
+                else extract_article_refs(_strip_verified_internal_cross_refs(ref_source, candidate_chunks))
+            )
             check_codes = single_src_header_codes if single_src_header_codes is not None else doc_codes
             check_nums = single_src_header_nums if single_src_header_nums is not None else doc_numbers
             check_titles = single_src_header_titles if single_src_header_titles is not None else doc_titles
@@ -1191,6 +1434,7 @@ class CitationValidator:
             head = sentence.split(":", 1)[0]
             if extract_source_indices(head) and extract_article_refs(head):
                 attribution = f"{head} {inherited_refs}"
+        attribution = _strip_verified_internal_cross_refs(attribution, matched_chunks)
         pairs = article_clause_pairs(attribution)
         if pairs:
             scoped = [ch for ch in matched_chunks if any(_clause_is_covered(a, n, ch) for a, n in pairs)]
@@ -1205,6 +1449,68 @@ class CitationValidator:
             paired_articles = {normalize_vi(a) for a, _ in pairs}
             matched_chunks = [ch for ch in matched_chunks if ch in scoped or not any(
                 _article_match_strength(a, ch) == 2 for a in paired_articles)]
+            # Kiểm tra nội dung câu trả lời có thực sự thuộc đúng Khoản đã nêu (chunk gộp nhiều Khoản / các chunk cùng Điều)
+            for art_ref, clause_num in pairs:
+                art_chunks = [ch for ch in matched_chunks if _clause_is_covered(art_ref, clause_num, ch)]
+                if art_chunks:
+                    mismatches = [
+                        _clause_content_mismatch(sentence, clause_num, ch, sibling_chunks=chunks)
+                        for ch in art_chunks
+                    ]
+                    if all(m is not None for m in mismatches):
+                        actual_clause = mismatches[0]
+                        return ClaimVerification(
+                            claim=sentence,
+                            cited_refs=cited_refs,
+                            supported=False,
+                            matched_chunk_ids=[ch.chunk_id for ch in art_chunks],
+                            issue_type="WRONG_ARTICLE_OR_LAW",
+                            reason=f"Nội dung câu trả lời thuộc Khoản {actual_clause} {art_ref}, không phải Khoản {clause_num} {art_ref}.",
+                        )
+
+        # Kiểm tra đúng loại phương tiện cho câu hỏi "xe máy" (Điều 7 NĐ 168/2024 vs Điều 8/9)
+        if _is_motorbike_without_special_vehicle(question):
+            sent_norm = normalize_vi(strip_markdown(sentence))
+            if not re.search(r"\b(?:xe may chuyen dung|chuyen dung|xe dap)\b", sent_norm):
+                wrong_vehicle_chunks = [
+                    ch for ch in matched_chunks if _nd168_article_number(ch) in {"8", "9"}
+                ]
+                if wrong_vehicle_chunks:
+                    return ClaimVerification(
+                        claim=sentence,
+                        cited_refs=cited_refs,
+                        supported=False,
+                        matched_chunk_ids=[ch.chunk_id for ch in wrong_vehicle_chunks],
+                        issue_type="WRONG_ARTICLE_OR_LAW",
+                        reason=(
+                            "Câu hỏi về xe mô tô, xe gắn máy (Điều 7 Nghị định 168/2024/NĐ-CP), "
+                            "không áp dụng quy định của xe máy chuyên dùng (Điều 8) hoặc xe đạp (Điều 9)."
+                        ),
+                    )
+
+        # Kiểm tra nhầm số người chở theo (chở theo 02 người / tổng 3 người vs chở theo từ 03 người trở lên)
+        passenger_err = _passenger_count_mismatch(question, sentence)
+        if passenger_err:
+            return ClaimVerification(
+                claim=sentence,
+                cited_refs=cited_refs,
+                supported=False,
+                matched_chunk_ids=[ch.chunk_id for ch in matched_chunks],
+                issue_type="MISATTRIBUTED_QUOTE",
+                reason=passenger_err,
+            )
+
+        # Kiểm tra ngoại lệ/điều kiện tự thêm không có trong nguồn (vd: 'trừ khi đã được công chứng')
+        exception_err = _has_unsupported_exception_clause(sentence, matched_chunks)
+        if exception_err:
+            return ClaimVerification(
+                claim=sentence,
+                cited_refs=cited_refs,
+                supported=False,
+                matched_chunk_ids=[ch.chunk_id for ch in matched_chunks],
+                issue_type="UNSUPPORTED_CLAIM",
+                reason=exception_err,
+            )
 
         if chunks and all((ch.metadata or {}).get("agent_exact_kind") for ch in chunks):
             scope_error = ""
@@ -1412,6 +1718,9 @@ class CitationValidator:
             "Dùng đúng số hiệu, tên Điều, Khoản, Điểm và Phần của từng nguồn; "
             "Điều luật được nhắc chéo trong nguyên văn không phải căn cứ trực tiếp riêng. "
             "Phân biệt điều kiện áp dụng, ngoại lệ, chủ thể và đơn vị ngày/ngày làm việc. "
+            "Phân biệt rõ 'chở theo X người' (người ngồi sau) với 'tổng Y người trên xe' (gồm người lái), "
+            "đúng loại phương tiện (xe mô tô/xe gắn máy Điều 7 vs xe máy chuyên dùng Điều 8 vs xe đạp Điều 9 NĐ 168/2024), "
+            "và bác bỏ mọi điều kiện/ngoại lệ tự thêm ('trừ khi...', 'mà không có...') không có trong nguồn. "
             "Luôn trả đủ ba trường JSON; unsupported_claims là mảng chuỗi, không phải văn bản tự do."
         )
         if partial_answer:
