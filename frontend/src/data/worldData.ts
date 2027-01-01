@@ -33,13 +33,16 @@ export interface LegalDomainItem {
     | 'traffic_light'
     | 'contract_pen'
     | 'business_office'
+    | 'education_cap'
     | 'admin_docs'
     | 'justice_gavel'
     | 'tax_calc'
     | 'insurance_umbrella';
   questionDomain: string | null;
   questionCategories?: string[];
+  supabaseDomains?: string[];
   docKeywords: string[];
+  excludeDocKeywords?: string[];
   description: string;
   commonIssues: string[];
   corpusNote: string;
@@ -93,14 +96,14 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     agentPos: [3.2, 0, 5.2],
     videoId: 'video-01',
     guideSpeech:
-      'Chào mừng đến với LEGAL AI WORLD! Từ Quảng trường Trung tâm, bạn có thể khám phá 5 phân khu công nghệ: 11 lĩnh vực pháp luật (Zone 01), Thư viện RAG & Qdrant (Zone 02), Trung tâm AI Agent (Zone 03), Kiểm chứng Trích dẫn (Zone 04) và Sân khấu Demo Arena (Zone 05).',
+      'Chào mừng đến với LEGAL AI WORLD! Từ Quảng trường Trung tâm, bạn có thể khám phá 5 phân khu công nghệ: 4 lĩnh vực pháp luật (Zone 01), Thư viện RAG & Supabase pgvector (Zone 02), Trung tâm AI Agent (Zone 03), Kiểm chứng Trích dẫn (Zone 04) và Sân khấu Demo Arena (Zone 05).',
   },
   discovery: {
     id: 'discovery',
     code: 'KHU VỰC 01',
     name: 'Legal Discovery',
     viTitle: 'Quảng trường Khám phá Pháp luật',
-    subtitle: '11 lĩnh vực pháp luật liên kết trực tiếp kho dữ liệu & bộ câu hỏi dự án',
+    subtitle: '4 lĩnh vực pháp luật liên kết trực tiếp 65 văn bản thật & 269 câu hỏi mẫu',
     color: '#2563EB',
     accent: '#22D3EE',
     position: [-15, 0, -9],
@@ -109,14 +112,14 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     agentPos: [-9.8, 0, -5.8],
     videoId: 'video-01',
     guideSpeech:
-      'Đây là Khu vực 01 – Legal Discovery với 11 mô hình 3D đại diện cho 11 lĩnh vực pháp luật. Nhấn vào từng bục để xem giới thiệu, câu hỏi mẫu từ bộ dữ liệu thật và độ phủ văn bản hiện có trong hệ thống.',
+      'Đây là Khu vực 01 – Legal Discovery với 4 mô hình 3D đại diện cho 4 lĩnh vực pháp luật trong kho dữ liệu thật (Dân sự, Giáo dục, Giao thông, Lao động). Nhấn vào từng bục để xem văn bản thật và câu hỏi mẫu tương ứng.',
   },
   rag: {
     id: 'rag',
     code: 'KHU VỰC 02',
     name: 'RAG Library',
-    viTitle: 'Thư viện Văn bản Pháp luật 3D & Qdrant',
-    subtitle: 'User Question → Query Processing → Embedding → Qdrant Vector Search → Legal Chunks',
+    viTitle: 'Thư viện Văn bản Pháp luật 3D & Supabase pgvector',
+    subtitle: 'User Question → Query Processing → Embedding → Supabase Vector / FTS → Legal Chunks',
     color: '#22D3EE',
     accent: '#3B82F6',
     position: [15, 0, -9],
@@ -125,7 +128,7 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
     agentPos: [10.2, 0, -5.8],
     videoId: 'video-02',
     guideSpeech:
-      'RAG Library lưu trữ văn bản pháp luật được tách chuẩn theo cấu trúc Điều/Khoản/Điểm. Khi nhận câu hỏi, hệ thống tạo vector Embedding, tìm kiếm tương đồng trên Qdrant và trả về các Legal Chunks kèm metadata đầy đủ.',
+      'RAG Library lưu trữ văn bản pháp luật được tách chuẩn theo cấu trúc Điều/Khoản/Điểm. Khi nhận câu hỏi, hệ thống tạo vector Embedding, tìm kiếm ngữ nghĩa & toàn văn trên Supabase pgvector/FTS và trả về các Legal Chunks kèm metadata đầy đủ.',
   },
   agent: {
     id: 'agent',
@@ -179,75 +182,53 @@ export const ZONES: Record<ZoneId, ZoneConfig> = {
 
 export const LEGAL_DOMAINS: LegalDomainItem[] = [
   {
-    id: 'lao-dong',
-    name: 'Lao động',
-    shortName: 'Lao động',
-    color: '#22D3EE',
-    emblemType: 'worker',
-    questionDomain: 'LAO ĐỘNG',
-    docKeywords: ['lao động', 'bảo hiểm xã hội'],
-    description:
-      'Quan hệ lao động, hợp đồng lao động, tiền lương, thời giờ làm việc, nghỉ ngơi và đơn phương chấm dứt hợp đồng.',
-    commonIssues: [
-      'Điều kiện đơn phương chấm dứt hợp đồng lao động và nghĩa vụ báo trước',
-      'Tiền lương, làm thêm giờ, thử việc và trợ cấp thôi việc',
-      'Quyền lợi người lao động và trách nhiệm bồi thường khi chấm dứt trái luật',
+    id: 'dan-su',
+    name: 'Dân sự',
+    shortName: 'Dân sự',
+    color: '#3B82F6',
+    emblemType: 'contract_pen',
+    questionDomain: 'DÂN SỰ',
+    supabaseDomains: ['dan_su'],
+    docKeywords: [
+      'dân sự',
+      'hôn nhân và gia đình',
+      'hộ tịch',
+      'sở hữu trí tuệ',
+      'người tiêu dùng',
+      'công chứng',
+      'đất đai',
+      'bảo đảm',
+      'lãi suất',
+      'bồi thường',
+      'tố tụng dân sự',
+      'dòng họ',
     ],
-    corpusNote: 'Có văn bản và bộ câu hỏi thực tế trong kho dữ liệu dự án.',
+    description:
+      'Bộ luật Dân sự, Tố tụng dân sự, Hôn nhân & Gia đình, Hộ tịch, Sở hữu trí tuệ, Bảo vệ người tiêu dùng, Công chứng, Biện pháp bảo đảm và NĐ 102/2024 hướng dẫn Luật Đất đai.',
+    commonIssues: [
+      'Hợp đồng dân sự, vay tài sản, lãi suất, biện pháp bảo đảm và bồi thường thiệt hại',
+      'Kết hôn, ly hôn, tài sản vợ chồng, thừa kế, di chúc và công chứng',
+      'Quyền lợi người tiêu dùng, sở hữu trí tuệ và thi hành Luật Đất đai (NĐ 102/2024)',
+    ],
+    corpusNote: '13 văn bản thật · 2.037 Điều · 2.631 chunks và 116 câu hỏi mẫu Dân sự.',
   },
   {
-    id: 'dat-dai-nha-o',
-    name: 'Đất đai và nhà ở',
-    shortName: 'Đất đai & Nhà ở',
-    color: '#2DD4BF',
-    emblemType: 'house_land',
-    questionDomain: 'DÂN SỰ',
-    questionCategories: ['Đất đai', 'Nhà ở'],
-    docKeywords: ['đất đai', 'nhà ở'],
+    id: 'giao-duc',
+    name: 'Giáo dục',
+    shortName: 'Giáo dục',
+    color: '#93C5FD',
+    emblemType: 'education_cap',
+    questionDomain: 'GIÁO DỤC',
+    supabaseDomains: ['giao_duc'],
+    docKeywords: ['giáo dục', 'tuyển sinh', 'đào tạo', 'nhà giáo', 'trẻ em', 'học phí', 'dạy thêm', 'tốt nghiệp'],
     description:
-      'Quyền sử dụng đất, cấp Giấy chứng nhận, chuyển nhượng, tặng cho, mua bán và cho thuê nhà ở.',
+      'Luật Giáo dục, Giáo dục đại học, Giáo dục nghề nghiệp, Luật Nhà giáo, Luật Trẻ em, quy chế thi THPT, tuyển sinh, học phí và dạy thêm học thêm.',
     commonIssues: [
-      'Điều kiện chuyển nhượng, tặng cho và tách thửa quyền sử dụng đất',
-      'Giao dịch mua bán, cho thuê nhà ở và quyền sở hữu',
-      'Tranh chấp ranh giới, thu hồi đất và bồi thường',
+      'Quy chế đào tạo đại học, tuyển sinh ĐH/THCS/THPT và thi tốt nghiệp THPT',
+      'Chính sách học phí, miễn giảm học phí (NĐ 238/2025, NQ 217/2025) và dạy thêm (TT 29/2024)',
+      'Môi trường giáo dục an toàn, quyền trẻ em và xử phạt VPHC trong lĩnh vực giáo dục',
     ],
-    corpusNote: 'Liên kết với nhóm câu hỏi Dân sự (Đất đai, Nhà ở) và văn bản hợp nhất Dân sự.',
-  },
-  {
-    id: 'hon-nhan-gia-dinh',
-    name: 'Hôn nhân và gia đình',
-    shortName: 'Hôn nhân & GĐ',
-    color: '#60A5FA',
-    emblemType: 'family',
-    questionDomain: 'DÂN SỰ',
-    questionCategories: ['Hôn nhân và gia đình'],
-    docKeywords: ['hôn nhân và gia đình'],
-    description:
-      'Điều kiện kết hôn, tài sản chung – tài sản riêng vợ chồng, ly hôn, quyền nuôi con và nghĩa vụ cấp dưỡng.',
-    commonIssues: [
-      'Điều kiện kết hôn và chế độ tài sản của vợ chồng',
-      'Thủ tục thuận tình ly hôn và đơn phương ly hôn',
-      'Quyền trực tiếp nuôi con sau ly hôn và mức cấp dưỡng',
-    ],
-    corpusNote: 'Có văn bản Luật Hôn nhân và Gia đình và nhóm câu hỏi trong kho dự án.',
-  },
-  {
-    id: 'thua-ke',
-    name: 'Thừa kế',
-    shortName: 'Thừa kế',
-    color: '#D4AF37',
-    emblemType: 'inheritance',
-    questionDomain: 'DÂN SỰ',
-    questionCategories: ['Thừa kế'],
-    docKeywords: ['dân sự', 'tố tụng dân sự'],
-    description:
-      'Di chúc hợp pháp, hàng thừa kế theo pháp luật, người thừa kế không phụ thuộc nội dung di chúc và chia di sản.',
-    commonIssues: [
-      'Điều kiện có hiệu lực của di chúc bằng văn bản và di chúc miệng',
-      'Phân chia di sản theo pháp luật và xác định hàng thừa kế',
-      'Thời hiệu khởi kiện yêu cầu chia di sản thừa kế',
-    ],
-    corpusNote: 'Đối chiếu trực tiếp Bộ luật Dân sự và nhóm câu hỏi Thừa kế.',
+    corpusNote: '25 văn bản thật · 852 Điều · 1.372 chunks và 45 câu hỏi mẫu Giáo dục.',
   },
   {
     id: 'giao-thong',
@@ -256,115 +237,34 @@ export const LEGAL_DOMAINS: LegalDomainItem[] = [
     color: '#38BDF8',
     emblemType: 'traffic_light',
     questionDomain: 'GIAO THÔNG',
-    docKeywords: ['giao thông', 'đường bộ', 'tốc độ', 'tải trọng', 'bến xe'],
+    supabaseDomains: ['giao_thong'],
+    docKeywords: ['giao thông', 'đường bộ', 'tốc độ', 'tải trọng', 'bến xe', 'lái xe'],
     description:
-      'Quy tắc giao thông đường bộ, giấy phép lái xe, tốc độ, khoảng cách an toàn và xử phạt vi phạm hành chính.',
+      'Luật Đường bộ, Luật Trật tự ATGT đường bộ 2024, đào tạo & sát hạch GPLX, tốc độ, tải trọng, thu phí cao tốc và xử phạt trừ điểm GPLX (NĐ 168/2024 & NĐ 238/2026).',
     commonIssues: [
-      'Quy tắc tham gia giao thông, tốc độ và khoảng cách an toàn',
-      'Hạng giấy phép lái xe, độ tuổi và điểm giấy phép',
-      'Xử phạt vi phạm nồng độ cồn, vượt đèn đỏ và tai nạn giao thông',
+      'Quy tắc tham gia giao thông, tốc độ, khoảng cách an toàn và thu phí cao tốc',
+      'Hạng giấy phép lái xe, đào tạo sát hạch, trừ điểm & phục hồi điểm GPLX',
+      'Xử phạt vi phạm nồng độ cồn, vượt đèn đỏ, xe quá tải theo NĐ 168/2024/NĐ-CP',
     ],
-    corpusNote: 'Có nhiều văn bản Luật/Thông tư Giao thông và bộ câu hỏi Giao thông trong kho.',
+    corpusNote: '14 văn bản thật · 555 Điều · 1.199 chunks và 46 câu hỏi mẫu Giao thông.',
   },
   {
-    id: 'hop-dong-dan-su',
-    name: 'Hợp đồng và dân sự',
-    shortName: 'Hợp đồng & DS',
-    color: '#3B82F6',
-    emblemType: 'contract_pen',
-    questionDomain: 'DÂN SỰ',
-    questionCategories: ['Hợp đồng', 'Vay nợ', 'Bồi thường thiệt hại'],
-    docKeywords: ['dân sự', 'biện pháp bảo đảm', 'sở hữu trí tuệ'],
-    description:
-      'Giao kết và thực hiện hợp đồng dân sự, hợp đồng vay tài sản, biện pháp bảo đảm và bồi thường thiệt hại.',
-    commonIssues: [
-      'Hình thức hợp đồng, điều kiện có hiệu lực và trường hợp vô hiệu',
-      'Hợp đồng vay tài sản, lãi suất và đăng ký biện pháp bảo đảm',
-      'Trách nhiệm bồi thường thiệt hại ngoài hợp đồng',
-    ],
-    corpusNote: 'Có văn bản Bộ luật Dân sự, biện pháp bảo đảm và câu hỏi mẫu trong kho.',
-  },
-  {
-    id: 'kinh-doanh-doanh-nghiep',
-    name: 'Kinh doanh và doanh nghiệp',
-    shortName: 'Kinh doanh & DN',
-    color: '#818CF8',
-    emblemType: 'business_office',
-    questionDomain: null,
-    docKeywords: ['sở hữu trí tuệ', 'doanh nghiệp', 'thương mại'],
-    description:
-      'Hoạt động kinh doanh, sở hữu trí tuệ trong thương mại và khung pháp lý thành lập, quản trị doanh nghiệp.',
-    commonIssues: [
-      'Quyền sở hữu công nghiệp, nhãn hiệu và bản quyền (đã có Luật SHTT trong kho)',
-      'Đăng ký thành lập doanh nghiệp & quản trị công ty (chờ bổ sung thêm văn bản Luật Doanh nghiệp)',
-    ],
-    corpusNote: 'Hiện có Luật Sở hữu trí tuệ; nội dung Luật Doanh nghiệp sẽ trả INSUFFICIENT EVIDENCE nếu chưa nạp.',
-  },
-  {
-    id: 'hanh-chinh-giay-to',
-    name: 'Hành chính và giấy tờ',
-    shortName: 'Hành chính & GT',
-    color: '#93C5FD',
-    emblemType: 'admin_docs',
-    questionDomain: 'GIÁO DỤC',
-    docKeywords: ['giáo dục', 'tuyển sinh', 'đào tạo', 'nghị quyết', 'nghị định'],
-    description:
-      'Quy chế giáo dục – đào tạo, hồ sơ thủ tục hành chính công và các nghị định, nghị quyết hướng dẫn thi hành.',
-    commonIssues: [
-      'Quy chế đào tạo, tuyển sinh, học bổng và hỗ trợ người học (có trong kho dữ liệu)',
-      'Thủ tục giấy tờ hành chính chuyên ngành (mở rộng khi nạp thêm văn bản)',
-    ],
-    corpusNote: 'Liên kết văn bản Giáo dục, Nghị định/Nghị quyết và bộ câu hỏi Giáo dục.',
-  },
-  {
-    id: 'hinh-su-to-tung',
-    name: 'Hình sự và tố tụng',
-    shortName: 'Hình sự & TT',
-    color: '#F59E0B',
-    emblemType: 'justice_gavel',
-    questionDomain: null,
-    docKeywords: ['tố tụng'],
-    description:
-      'Thẩm quyền Tòa án, chứng cứ và trình tự tố tụng; sẵn sàng mở rộng văn bản Bộ luật Hình sự vào kho RAG.',
-    commonIssues: [
-      'Trình tự, thủ tục giải quyết vụ án và chứng cứ (theo văn bản tố tụng nếu có trong kho)',
-      'Tội danh và khung hình phạt hình sự (chưa nạp Bộ luật Hình sự — hệ thống báo INSUFFICIENT EVIDENCE)',
-    ],
-    corpusNote: 'Không tự tạo quy định hình sự ngoài kho dữ liệu; trả về INSUFFICIENT EVIDENCE khi thiếu văn bản.',
-  },
-  {
-    id: 'thue',
-    name: 'Thuế',
-    shortName: 'Thuế',
-    color: '#EAB308',
-    emblemType: 'tax_calc',
-    questionDomain: null,
-    docKeywords: ['thuế'],
-    description:
-      'Nghĩa vụ kê khai, quyết toán thuế thu nhập cá nhân, thuế doanh nghiệp và hóa đơn chứng từ.',
-    commonIssues: [
-      'Kê khai và quyết toán thuế (chưa có Luật Quản lý thuế trong kho văn bản hiện tại)',
-      'Citation Validator sẽ giữ trạng thái INSUFFICIENT EVIDENCE thay vì tự suy diễn',
-    ],
-    corpusNote: 'Lĩnh vực chưa nạp văn bản Luật Thuế — minh bạch hiển thị giới hạn dữ liệu.',
-  },
-  {
-    id: 'bao-hiem',
-    name: 'Bảo hiểm',
-    shortName: 'Bảo hiểm',
-    color: '#06B6D4',
-    emblemType: 'insurance_umbrella',
+    id: 'lao-dong',
+    name: 'Lao động',
+    shortName: 'Lao động',
+    color: '#22D3EE',
+    emblemType: 'worker',
     questionDomain: 'LAO ĐỘNG',
-    questionCategories: ['Tiền lương và bảo hiểm'],
-    docKeywords: ['bảo hiểm xã hội'],
+    supabaseDomains: ['lao_dong'],
+    docKeywords: ['lao động', 'bảo hiểm xã hội', 'bảo hiểm y tế', 'tuổi nghỉ hưu', 'mức lương', 'việc làm', 'hưu trí'],
     description:
-      'Bảo hiểm xã hội bắt buộc và tự nguyện, chế độ ốm đau, thai sản, hưu trí và bảo hiểm thất nghiệp.',
+      'Bộ luật Lao động, Luật Bảo hiểm xã hội 2024, Luật Việc làm, Luật An toàn vệ sinh lao động, BHYT, hợp đồng lao động điện tử, tiền lương, tuổi nghỉ hưu và xử phạt VPHC.',
     commonIssues: [
-      'Điều kiện hưởng chế độ ốm đau, thai sản và hưu trí',
-      'Mức đóng, thời gian đóng BHXH và giải quyết chế độ BHXH một lần',
-      'Trách nhiệm đóng bảo hiểm của người sử dụng lao động',
+      'Điều kiện đơn phương chấm dứt hợp đồng lao động, báo trước và trợ cấp thôi việc',
+      'Tiền lương tối thiểu vùng, lương cơ sở, làm thêm giờ và tuổi nghỉ hưu (NĐ 135/2020)',
+      'Bảo hiểm xã hội bắt buộc, Bảo hiểm y tế (NĐ 188/2025) và xử phạt VPHC lao động',
     ],
-    corpusNote: 'Đối chiếu qua nhóm câu hỏi Tiền lương & Bảo hiểm và văn bản Lao động/BHXH trong kho.',
+    corpusNote: '13 văn bản thật · 868 Điều · 1.430 chunks và 62 câu hỏi mẫu Lao động.',
   },
 ];
 
@@ -436,7 +336,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
         title: '03 · Kiến trúc 3 tầng',
         speaker: 'AI Guide',
         caption:
-          'Kết hợp Kho tri thức RAG trên Qdrant, Multi-Agent điều phối suy luận và Citation Validator 6 tiêu chí nhằm chống bịa đặt thông tin.',
+          'Kết hợp Kho tri thức RAG trên Supabase pgvector/FTS, Multi-Agent điều phối suy luận và Citation Validator 6 tiêu chí nhằm chống bịa đặt thông tin.',
       },
     ],
   },
@@ -444,7 +344,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
     id: 'video-02',
     code: 'VIDEO 02',
     title: 'RAG Retrieval — Truy xuất Văn bản Pháp luật',
-    subtitle: 'Quy trình Chunking Điều/Khoản/Điểm, Embedding & Qdrant Vector Search',
+    subtitle: 'Quy trình Chunking Điều/Khoản/Điểm, Embedding & Supabase Vector / FTS',
     zoneId: 'rag',
     duration: '01:30',
     videoSrc: null,
@@ -452,7 +352,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
     accentTo: '#06B6D4',
     badge: 'VIDEO COMING SOON',
     summary:
-      'Minh họa trực quan cách hệ thống tách văn bản quy phạm pháp luật mà không làm rách Điều/Khoản, nhúng vector vào Qdrant và truy xuất top-k đoạn luật có hiệu lực.',
+      'Minh họa trực quan cách hệ thống tách văn bản quy phạm pháp luật mà không làm rách Điều/Khoản, nhúng vector vào Supabase pgvector và truy xuất top-k đoạn luật có hiệu lực.',
     beats: [
       {
         time: '00:00',
@@ -463,10 +363,10 @@ export const VIDEOS: VideoShowcaseItem[] = [
       },
       {
         time: '00:32',
-        title: '02 · Vector Embedding & Qdrant',
+        title: '02 · Vector Embedding & Supabase pgvector',
         speaker: 'RAG Pipeline',
         caption:
-          'Câu hỏi người dùng được chuẩn hóa và chuyển thành vector ngữ nghĩa để truy vấn trên Qdrant Vector Database theo phiên bản ACTIVE.',
+          'Câu hỏi người dùng được chuẩn hóa và chuyển thành vector ngữ nghĩa để truy vấn trên Supabase pgvector / Full-Text Search theo phiên bản ACTIVE.',
       },
       {
         time: '01:02',
@@ -614,7 +514,7 @@ export const VIDEOS: VideoShowcaseItem[] = [
         title: '02 · Hệ sinh thái Cloud 24/7',
         speaker: 'Cloud Architecture',
         caption:
-          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 65 văn bản / 6.632 chunks và Gemini 3.1 Flash Lite.',
+          'Kết nối trực tiếp Next.js 3D World, FastAPI Production, Supabase 65 văn bản / 6.632 chunks và mô hình LLM Tiếng Việt.',
       },
       {
         time: '01:10',
@@ -639,33 +539,33 @@ export const PRESENTATION_CHAPTERS: PresentationChapter[] = [
     talkingPoints: [
       'Bài toán: Tra cứu pháp luật Việt Nam bằng ngôn ngữ tự nhiên với yêu cầu trích dẫn đúng Điều/Khoản/Điểm và không ảo giác.',
       'Thông điệp cốt lõi: "Tra cứu pháp luật thông minh – Tìm kiếm chính xác – Trích dẫn có kiểm chứng."',
-      'Kiến trúc 3 tầng hợp nhất trên FastAPI Backend: RAG (Qdrant) → LangGraph Multi-Agent → Citation Validator 6 tiêu chí.',
+      'Kiến trúc 3 tầng hợp nhất trên FastAPI Backend: RAG (Supabase pgvector/FTS) → LangGraph Multi-Agent → Citation Validator 6 tiêu chí.',
     ],
   },
   {
     id: 'ch-2',
     index: 2,
-    title: 'Khu vực 01 — Legal Discovery (11 Lĩnh vực)',
+    title: 'Khu vực 01 — Legal Discovery (4 Lĩnh vực)',
     zoneId: 'discovery',
     agentAnim: 'pointing',
     videoId: 'video-01',
     durationSec: 12,
     talkingPoints: [
-      'Quảng trường 3D gồm 11 mô hình biểu tượng đại diện các lĩnh vực pháp luật thiết yếu trong đời sống.',
-      'Kết nối trực tiếp bộ câu hỏi mẫu & kho văn bản thật của dự án qua REST API.',
-      'Minh bạch độ phủ dữ liệu: không tự bịa nội dung pháp luật cho các lĩnh vực chưa nạp văn bản.',
+      'Quảng trường 3D gồm 4 mô hình biểu tượng đại diện đúng 4 lĩnh vực pháp luật trong kho dữ liệu thật: Dân sự (13), Giáo dục (25), Giao thông (14), Lao động (13) — tổng 65 văn bản.',
+      'Kết nối trực tiếp bộ 269 câu hỏi mẫu & kho văn bản thật của dự án qua REST API.',
+      'Minh bạch độ phủ dữ liệu: không tự bịa nội dung pháp luật cho các lĩnh vực ngoài 4 nhóm đã nạp.',
     ],
   },
   {
     id: 'ch-3',
     index: 3,
-    title: 'Khu vực 02 — RAG Library & Qdrant',
+    title: 'Khu vực 02 — RAG Library & Supabase pgvector',
     zoneId: 'rag',
     agentAnim: 'explaining',
     videoId: 'video-02',
     durationSec: 14,
     talkingPoints: [
-      'Luồng chuẩn: User Question → Query Processing → Embedding → Qdrant Vector Search → Retrieved Legal Chunks.',
+      'Luồng chuẩn: User Question → Query Processing → Embedding → Supabase Vector / FTS → Retrieved Legal Chunks.',
       'Chunking giữ nguyên cấu trúc Phần → Chương → Mục → Điều → Khoản → Điểm kèm phiên bản ACTIVE.',
       'Cho phép kiểm thử truy xuất trực tiếp trên API /api/rag/search và xem từng chunk nguyên văn.',
     ],
@@ -739,7 +639,7 @@ export const AI_GUIDE_TOPICS: Record<
   rag: {
     title: 'Giải thích quy trình RAG',
     anim: 'explaining',
-    text: 'RAG tách văn bản luật theo Điều/Khoản/Điểm, mã hóa vector vào Qdrant và truy xuất đúng các đoạn luật liên quan làm căn cứ cho câu trả lời, giúp giảm thiểu sai lệch trích dẫn.',
+    text: 'RAG tách văn bản luật theo Điều/Khoản/Điểm, lưu trữ & tìm kiếm vector/FTS trên Supabase pgvector và truy xuất đúng các đoạn luật liên quan làm căn cứ cho câu trả lời, giúp giảm thiểu sai lệch trích dẫn.',
   },
   agent: {
     title: 'Giải thích vai trò AI Agent',

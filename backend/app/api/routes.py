@@ -1175,6 +1175,34 @@ def resync_failed_legal_documents(
     return res
 
 
+@router.get(
+    "/api/legal-documents/chunks",
+    response_model=LegalDocumentChunksResponse,
+    tags=["Legal Documents"],
+)
+def get_legal_document_chunks_by_query(
+    document_id: str = Query(..., min_length=1),
+    version_id: str | None = Query(default=None),
+    search: str | None = Query(default=None),
+    article: str | None = Query(default=None),
+    chapter: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> LegalDocumentChunksResponse:
+    """Query-param endpoint an toàn cho mọi document_id chứa dấu '/' (vd: 135/2020/NĐ-CP) trên Vercel/proxy."""
+    return get_legal_document_chunks(
+        document_id=document_id,
+        version_id=version_id,
+        search=search,
+        article=article,
+        chapter=chapter,
+        page=page,
+        page_size=page_size,
+        db=db,
+    )
+
+
 @router.get("/api/legal-documents/{document_id}", response_model=LegalDocumentDetailResponse, tags=["Legal Documents"])
 def get_legal_document_detail(
     document_id: str,
@@ -1403,7 +1431,7 @@ def reingest_legal_document(
 
 
 @router.get(
-    "/api/legal-documents/{document_id}/chunks",
+    "/api/legal-documents/{document_id:path}/chunks",
     response_model=LegalDocumentChunksResponse,
     tags=["Legal Documents"],
 )
@@ -1412,6 +1440,9 @@ def get_legal_document_chunks(
     version_id: str | None = Query(default=None),
     search: str | None = Query(default=None),
     article: str | None = Query(default=None),
+    chapter: str | None = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
 ) -> LegalDocumentChunksResponse:
     res = legal_ingestion_service.get_document_chunks(
@@ -1422,17 +1453,61 @@ def get_legal_document_chunks(
         article=article,
     )
     if res is not None:
-        return res
+        from backend.app.schemas.legal import ChapterSummary
+        from backend.services.team_bridge import legal_chunk_sort_key
+
+        all_items = sorted(
+            res.items,
+            key=lambda ch: legal_chunk_sort_key(
+                {
+                    "chapter": ch.chapter,
+                    "article": ch.article,
+                    "clause": ch.clause,
+                    "point": ch.point,
+                    "chunk_id": ch.chunk_id,
+                }
+            ),
+        )
+        chapter_counts: dict[str, int] = {}
+        for ch in all_items:
+            cname = (ch.chapter or "").strip()
+            if cname:
+                chapter_counts[cname] = chapter_counts.get(cname, 0) + 1
+        if chapter and chapter.strip():
+            ch_low = chapter.strip().lower()
+            all_items = [c for c in all_items if (c.chapter or "").strip().lower() == ch_low]
+        total = len(all_items)
+        start = (page - 1) * page_size
+        paged = all_items[start : start + page_size]
+        return LegalDocumentChunksResponse(
+            document_id=res.document_id,
+            version_id=res.version_id,
+            version_number=res.version_number,
+            document_title=res.document_title,
+            document_number=res.document_number,
+            total_chunks=total,
+            page=page,
+            page_size=page_size,
+            has_more=(start + len(paged)) < total,
+            chapters=[ChapterSummary(name=k, chunk_count=v) for k, v in chapter_counts.items()],
+            data_source="local_db",
+            is_fallback=False,
+            fallback_warning=None,
+            needs_review=res.needs_review,
+            items=paged,
+        )
 
     # Fallback: tra cứu văn bản thật từ Supabase Cloud / kho tích hợp theo đúng document_id / so_hieu (không tạo giả)
-    import re as _re
-    from backend.app.schemas.legal import LegalChunk
+    from backend.app.schemas.legal import ChapterSummary, LegalChunk
     from backend.services.team_bridge import get_document_chunks_from_cloud
 
     cloud_res = get_document_chunks_from_cloud(
         document_id=document_id,
         article=article,
         search=search,
+        chapter=chapter,
+        page=page,
+        page_size=page_size,
     )
     if cloud_res is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy văn bản pháp luật.")
@@ -1442,7 +1517,14 @@ def get_legal_document_chunks(
         version_number=int(cloud_res.get("version_number") or 1),
         document_title=cloud_res["document_title"],
         document_number=cloud_res.get("document_number"),
-        total_chunks=len(cloud_res["items"]),
+        total_chunks=int(cloud_res.get("total_chunks", len(cloud_res["items"]))),
+        page=int(cloud_res.get("page") or page),
+        page_size=int(cloud_res.get("page_size") or page_size),
+        has_more=bool(cloud_res.get("has_more", False)),
+        chapters=[ChapterSummary(**c) for c in (cloud_res.get("chapters") or [])],
+        data_source=str(cloud_res.get("data_source") or "supabase"),
+        is_fallback=bool(cloud_res.get("is_fallback", False)),
+        fallback_warning=cloud_res.get("fallback_warning"),
         needs_review=False,
         items=[LegalChunk(**item) for item in cloud_res["items"]],
     )

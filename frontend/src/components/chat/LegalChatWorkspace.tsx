@@ -59,9 +59,23 @@ const STARTER_QUESTIONS = [
   'Công ty nợ lương thì tôi phải làm gì?',
   'Nghỉ việc không báo trước có bị phạt không?',
   'Thử việc tối đa bao nhiêu ngày?',
-  'Người thuê nhà có quyền chấm dứt hợp đồng trước hạn không?',
-  'Thời hạn giao đất nông nghiệp theo Luật Đất đai 2024 là bao nhiêu năm?',
+  'Học sinh tiểu học trường công lập có phải đóng học phí không?',
+  'Điều kiện kết hôn theo Luật Hôn nhân và gia đình là gì?',
 ];
+
+function renderInlineBold(text: string) {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) =>
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+      <strong key={idx} className="font-semibold text-slate-900">
+        {part.slice(2, -2)}
+      </strong>
+    ) : (
+      <span key={idx}>{part}</span>
+    )
+  );
+}
 
 function formatDirectAnswerContent(text: string) {
   const lines = text.split('\n');
@@ -122,7 +136,7 @@ function formatDirectAnswerContent(text: string) {
     } else {
       blocks.push(
         <p key={`p-${i}`} className="text-[14px] sm:text-[15px] text-slate-800 leading-relaxed">
-          {line}
+          {renderInlineBold(line)}
         </p>
       );
     }
@@ -167,9 +181,10 @@ export function LegalChatWorkspace({
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
 
   const [sampleQuestions, setSampleQuestions] = useState<QuestionItem[]>([]);
-  const [appMode, setAppMode] = useState<'demo' | 'live'>('demo');
+  const [appMode, setAppMode] = useState<'demo' | 'live'>('live');
   const [backendOnline, setBackendOnline] = useState(true);
-  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('demo');
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealthState>('live');
+  const [statusLoaded, setStatusLoaded] = useState(false);
   const [statusNote, setStatusNote] = useState<string>('');
 
   const [expandedSources, setExpandedSources] = useState<Record<string, boolean>>({});
@@ -258,6 +273,7 @@ export function LegalChatWorkspace({
       setAppMode(st.app_mode);
       const nextHealth = deriveRuntimeHealthState(st, true);
       setRuntimeHealth(nextHealth);
+      setStatusLoaded(true);
       if (nextHealth === 'degraded') {
         const missing: string[] = [];
         if (st.llm?.status !== 'online') missing.push(st.llm?.detail || 'LLM chưa cấu hình');
@@ -652,8 +668,8 @@ export function LegalChatWorkspace({
               <div className="w-8 h-8 rounded-xl bg-[#0F2544] text-white flex items-center justify-center shrink-0">
                 <Scale className="w-4 h-4" />
               </div>
-              <div className="min-w-0 flex items-center gap-2">
-                <span className="text-sm font-bold text-[#0F2544] truncate block">
+              <div className="flex items-center gap-2 shrink-0">
+                <span className="text-sm font-bold text-[#0F2544] whitespace-nowrap">
                   Trợ lý Pháp luật AI
                 </span>
                 <span
@@ -757,11 +773,11 @@ export function LegalChatWorkspace({
               </div>
             )}
 
-            {runtimeHealth === 'demo' && backendOnline && messages.length === 0 && (
+            {statusLoaded && runtimeHealth === 'demo' && backendOnline && messages.length === 0 && (
               <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-2.5 text-xs text-slate-600 flex items-center gap-2">
                 <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>
-                  Hệ thống đang chạy ở chế độ <strong>DEMO</strong>: mọi câu trả lời chưa xác minh trên Qdrant/LLM sẽ hiển thị cảnh báo chưa đủ bằng chứng, không gán PASS giả.
+                  Hệ thống đang chạy ở chế độ <strong>DEMO</strong>: mọi câu trả lời chưa xác minh trên Supabase/LLM sẽ hiển thị cảnh báo chưa đủ bằng chứng, không gán PASS giả.
                 </span>
               </div>
             )}

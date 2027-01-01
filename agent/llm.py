@@ -15,7 +15,7 @@ import httpx
 from agent.config import AgentConfig
 from agent.llm_policy import (stage_budget, available_time, attempt_timeout,
                               retry_delay, can_retry, MIN_ATTEMPT)
-from agent.text_utils import extract_article_refs, normalize_vi, tokenize_vi
+from agent.text_utils import extract_article_refs, normalize_vi, sanitize_invisible_unicode, tokenize_vi
 
 
 class BaseLLMClient(ABC):
@@ -176,7 +176,9 @@ class GeminiRESTClient(BaseLLMClient):
         parts = content.get("parts") or [] if isinstance(content, dict) else []
         if not isinstance(parts, list) or any(not isinstance(part, dict) for part in parts):
             raise GeminiAPIError(f"Gemini model={self.model}: invalid content shape (stage={stage})")
-        result = "".join(str(part.get("text", "")) for part in parts if not part.get("thought", False)).strip()
+        result = sanitize_invisible_unicode(
+            "".join(str(part.get("text", "")) for part in parts if not part.get("thought", False))
+        ).strip()
         if not result:
             raise GeminiAPIError(f"Gemini model={self.model}: empty response")
         return result
@@ -252,7 +254,7 @@ class OpenAICompatibleClient(BaseLLMClient):
         choices = data.get("choices") or []
         if not choices:
             return ""
-        return str((choices[0].get("message") or {}).get("content", "")).strip()
+        return sanitize_invisible_unicode(str((choices[0].get("message") or {}).get("content", ""))).strip()
 
 
 class MultiProviderFallbackLLM(BaseLLMClient):

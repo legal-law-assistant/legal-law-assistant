@@ -43,25 +43,46 @@ except ImportError:
     from backend.app._compat.rag_retriever import QdrantLegalRetriever
 
 
+_FOUR_DOMAIN_LABELS: dict[str, str] = {
+    "dan_su": "Dân sự (dan_su · 13 VB)",
+    "giao_duc": "Giáo dục (giao_duc · 25 VB)",
+    "giao_thong": "Giao thông (giao_thong · 14 VB)",
+    "lao_dong": "Lao động (lao_dong · 13 VB)",
+}
+
 DOMAIN_RULES: list[tuple[list[str], str]] = [
-    (["hợp đồng lao động", "lao động", "nghỉ việc", "lương", "thử việc", "sa thải", "bảo hiểm xã hội", "nghỉ phép", "tăng ca", "thai sản", "thất nghiệp"], "Lao động"),
-    (["sinh viên", "học sinh", "nghỉ học", "học phí", "tuyển sinh", "tín chỉ", "trường đại học", "học bổng", "giáo dục"], "Giáo dục"),
-    (["giao thông", "nồng độ cồn", "giấy phép lái xe", "bằng lái", "vượt đèn đỏ", "phạt nguội", "tai nạn giao thông", "đường bộ"], "Giao thông"),
-    (["đất đai", "sổ đỏ", "tách thửa", "nhà ở", "thuê nhà", "chung cư", "chuyển nhượng đất"], "Đất đai & Nhà ở"),
-    (["hôn nhân", "ly hôn", "kết hôn", "con chung", "tài sản chung", "cấp dưỡng", "nuôi con"], "Hôn nhân & Gia đình"),
-    (["thừa kế", "di chúc", "di sản"], "Thừa kế"),
-    (["hợp đồng", "đặt cọc", "vay tiền", "vay nợ", "lãi suất", "bồi thường", "dân sự"], "Dân sự & Hợp đồng"),
-    (["hình sự", "tội phạm", "trộm cắp", "lừa đảo", "phạt tù", "tố cáo"], "Hình sự"),
-    (["thuế", "doanh nghiệp", "công ty", "kinh doanh", "hóa đơn"], "Doanh nghiệp & Thuế"),
+    (["hợp đồng lao động", "lao động", "nghỉ việc", "lương", "thử việc", "sa thải", "bảo hiểm xã hội", "bhxh", "bhyt", "nghỉ phép", "tăng ca", "thai sản", "thất nghiệp", "nghỉ cưới", "bỏ việc", "tuổi nghỉ hưu"], _FOUR_DOMAIN_LABELS["lao_dong"]),
+    (["sinh viên", "học sinh", "nghỉ học", "đuổi học", "buộc thôi học", "học phí", "tuyển sinh", "tín chỉ", "trường đại học", "học bổng", "giáo dục", "nhà giáo", "dạy thêm", "vào lớp", "trong lớp"], _FOUR_DOMAIN_LABELS["giao_duc"]),
+    (["giao thông", "nồng độ cồn", "giấy phép lái xe", "bằng lái", "vượt đèn đỏ", "phạt nguội", "tai nạn giao thông", "đường bộ", "xe máy", "ô tô", "ngược chiều", "kẹp 3", "cao tốc"], _FOUR_DOMAIN_LABELS["giao_thong"]),
+    (["dân sự", "hôn nhân", "ly hôn", "kết hôn", "con chung", "tài sản chung", "cấp dưỡng", "nuôi con", "thừa kế", "di chúc", "di sản", "hợp đồng", "đặt cọc", "vay tiền", "vay nợ", "lãi suất", "bồi thường", "sở hữu trí tuệ", "người tiêu dùng", "công chứng", "hộ tịch", "đánh rơi", "nhặt được", "đất đai", "sổ đỏ", "quyền sử dụng đất"], _FOUR_DOMAIN_LABELS["dan_su"]),
 ]
 
 
 def detect_legal_domain(question: str) -> str:
+    # Ưu tiên bộ nhận diện lĩnh vực thật của module Agent (Ánh) — đúng 4 lĩnh vực
+    try:
+        from agent.nodes import _DOMAIN_KEYWORDS, normalize_vi
+
+        q_norm = normalize_vi(question)
+        scores: dict[str, int] = {}
+        for dom_code, kws in _DOMAIN_KEYWORDS.items():
+            if dom_code not in _FOUR_DOMAIN_LABELS:
+                continue
+            sc = sum(1 for kw in kws if kw in q_norm)
+            if sc > 0:
+                scores[dom_code] = sc
+        if scores:
+            best_dom = max(scores, key=lambda k: scores[k])
+            return _FOUR_DOMAIN_LABELS[best_dom]
+    except Exception:
+        pass
     q = question.lower()
     for keywords, domain in DOMAIN_RULES:
         if any(k in q for k in keywords):
             return domain
-    return "Pháp luật Việt Nam"
+    if any(k in q for k in ["hình sự", "tội phạm", "phạt tù", "thuế thu nhập", "luật thuế", "luật doanh nghiệp"]):
+        return "Ngoài phạm vi 4 lĩnh vực (Dân sự, Giáo dục, Giao thông, Lao động)"
+    return "Pháp luật Việt Nam (4 lĩnh vực)"
 
 
 def detect_missing_context_hint(question: str) -> str | None:
@@ -92,11 +113,44 @@ def detect_missing_context_hint(question: str) -> str | None:
 
 
 def analyze_question_structured(question: str) -> AgentAnalyzeResponse:
-    """Phân tích câu hỏi & phân rã vấn đề pháp lý phục vụ lập kế hoạch truy xuất đa văn bản."""
+    """Phân tích câu hỏi & phân rã vấn đề pháp lý theo đúng 4 lĩnh vực và bộ Agent (Ánh)."""
     domain = detect_legal_domain(question)
     q_low = question.lower()
     issues: list[LegalIssueItem] = []
 
+    # Tình huống đa vấn đề về đơn phương chấm dứt HĐLĐ (Bộ luật Lao động 45/2019/QH14 & NĐ 145/2020/NĐ-CP)
+    if "đơn phương chấm dứt" in q_low and "hợp đồng lao động" in q_low:
+        issues = [
+            LegalIssueItem(
+                issue="Điều kiện và căn cứ đơn phương chấm dứt hợp đồng lao động (Điều 35, Điều 36, Điều 37 BLLĐ 45/2019/QH14).",
+                legal_domain=domain,
+                sub_query="Bộ luật Lao động 45/2019/QH14 Điều 36 căn cứ người sử dụng lao động đơn phương chấm dứt hợp đồng lao động",
+            ),
+            LegalIssueItem(
+                issue="Nghĩa vụ và thời hạn báo trước theo từng loại hợp đồng (Điều 36 BLLĐ & Điều 7 NĐ 145/2020/NĐ-CP).",
+                legal_domain=domain,
+                sub_query="thời hạn báo trước khi đơn phương chấm dứt hợp đồng lao động Điều 36 45/2019/QH14 Điều 7 145/2020/NĐ-CP",
+            ),
+            LegalIssueItem(
+                issue="Quyền lợi người lao động khi chấm dứt hợp đồng: tiền lương, phép năm, trợ cấp thôi việc, sổ BHXH (Điều 46, Điều 48 BLLĐ).",
+                legal_domain=domain,
+                sub_query="trợ cấp thôi việc thanh toán tiền lương chốt sổ bảo hiểm xã hội Điều 46 Điều 48 45/2019/QH14",
+            ),
+            LegalIssueItem(
+                issue="Trách nhiệm của người sử dụng lao động khi đơn phương chấm dứt trái pháp luật (Điều 41 BLLĐ 45/2019/QH14).",
+                legal_domain=domain,
+                sub_query="nghĩa vụ người sử dụng lao động đơn phương chấm dứt hợp đồng lao động trái pháp luật Điều 41 45/2019/QH14",
+            ),
+        ]
+        return AgentAnalyzeResponse(
+            question=question,
+            detected_domain=domain,
+            issues=issues,
+            retrieval_queries=[i.sub_query or question for i in issues],
+            needs_multi_document=True,
+        )
+
+    # Dùng Query Rewriter / Agent rules (nếu có) để phân rã đúng thuật ngữ pháp lý
     issues.append(
         LegalIssueItem(
             issue=f"Xác định quy định pháp luật trực tiếp điều chỉnh tình huống thuộc lĩnh vực {domain}.",
@@ -105,7 +159,7 @@ def analyze_question_structured(question: str) -> AgentAnalyzeResponse:
         )
     )
 
-    multi_doc_signals = ["và", "khác gì", "khác nhau", "đồng thời", "tranh chấp", "bồi thường", "xử phạt", "hình sự", "nước ngoài", "thuế"]
+    multi_doc_signals = ["và", "khác gì", "khác nhau", "đồng thời", "tranh chấp", "bồi thường", "xử phạt", "báo trước", "quyền lợi", "trách nhiệm"]
     needs_multi = any(sig in q_low for sig in multi_doc_signals)
 
     if any(k in q_low for k in ["thủ tục", "hồ sơ", "ở đâu", "khiếu nại", "khởi kiện", "tố cáo"]):
@@ -116,20 +170,20 @@ def analyze_question_structured(question: str) -> AgentAnalyzeResponse:
                 sub_query=f"Thẩm quyền thủ tục thời hiệu {domain}: {question}",
             )
         )
-    elif any(k in q_low for k in ["phạt", "bồi thường", "trách nhiệm", "vi phạm", "vô hiệu"]):
+    elif any(k in q_low for k in ["phạt", "bồi thường", "trách nhiệm", "vi phạm", "vô hiệu", "đuổi học", "buộc thôi học"]):
         issues.append(
             LegalIssueItem(
-                issue="Đối chiếu chế tài xử lý, mức phạt hoặc trách nhiệm bồi thường giữa các văn bản liên quan.",
+                issue="Đối chiếu chế tài xử lý, mức phạt hoặc điều kiện áp dụng giữa các văn bản liên quan.",
                 legal_domain=domain,
-                sub_query=f"Chế tài xử lý trách nhiệm {domain}: {question}",
+                sub_query=f"Chế tài xử lý điều kiện áp dụng {domain}: {question}",
             )
         )
     elif needs_multi:
         issues.append(
             LegalIssueItem(
-                issue="Đối chiếu quy định liên ngành và văn bản hướng dẫn thi hành liên quan.",
+                issue="Đối chiếu văn bản luật gốc và nghị định/thông tư hướng dẫn thi hành liên quan.",
                 legal_domain=domain,
-                sub_query=f"Văn bản hướng dẫn và điều kiện áp dụng {domain}: {question}",
+                sub_query=f"Văn bản hướng dẫn thi hành {domain}: {question}",
             )
         )
 
@@ -449,11 +503,75 @@ def search_rag_corpus(
     as_of_date: str | None = None,
     version_id: str | None = None,
 ) -> RagSearchResponse:
+    import os
+
     available, detail = retriever.is_available()
     norm_as_of = normalize_date_str(as_of_date) if as_of_date else None
     parsed_as_of = date.fromisoformat(norm_as_of) if norm_as_of else None
 
+    def _search_supabase_cloud_hits() -> RagSearchResponse | None:
+        try:
+            from backend.services.team_bridge import retrieve_unified_real_evidence
+
+            supa_hits = retrieve_unified_real_evidence(
+                query=query,
+                top_k=top_k,
+                as_of_date=norm_as_of,
+            )
+            if not supa_hits:
+                return None
+            cloud_hits: list[RagSearchHit] = []
+            for idx, item in enumerate(supa_hits, start=1):
+                dieu_raw = str(item.get("article") or item.get("dieu") or "").strip()
+                khoan_raw = str(item.get("clause") or item.get("khoan") or "").strip()
+                diem_raw = str(item.get("point") or item.get("diem") or "").strip()
+                doc_num = str(item.get("document_number") or item.get("so_hieu") or "").strip() or None
+                doc_id = str(item.get("document_id") or doc_num or item.get("file_goc") or f"SUPA-{idx}").strip()
+                eff_date = str(item.get("effective_date") or item.get("ngay_hieu_luc") or "").strip() or None
+                exp_date = str(item.get("expiry_date") or item.get("ngay_het_hieu_luc") or "").strip() or None
+                validity_label, _ = evaluate_document_validity(eff_date, exp_date, "active", as_of=parsed_as_of)
+                cloud_hits.append(
+                    RagSearchHit(
+                        chunk_id=str(item.get("chunk_id") or f"supa-{idx}"),
+                        document_id=doc_id,
+                        version_id=str(item.get("version_id") or "supabase-active"),
+                        version_number=1,
+                        document_name=str(item.get("document_name") or item.get("ten_van_ban") or doc_id),
+                        document_number=doc_num,
+                        issuing_authority=item.get("issuing_authority"),
+                        issue_date=item.get("issue_date") or item.get("ngay_ban_hanh"),
+                        chapter=item.get("chapter") or item.get("chuong"),
+                        article=dieu_raw or None,
+                        clause=khoan_raw or None,
+                        point=diem_raw or None,
+                        content=str(item.get("content") or item.get("text") or ""),
+                        relevance_score=round(float(item.get("score") or item.get("relevance_score") or 0.75), 4),
+                        effective_date=eff_date,
+                        expiry_date=exp_date,
+                        validity_status=validity_label,
+                    )
+                )
+            return RagSearchResponse(
+                query=query,
+                as_of_date=norm_as_of,
+                qdrant_available=True,
+                detail="Supabase Cloud pgvector/FTS (65 văn bản / 6.632 chunks)",
+                total_hits=len(cloud_hits),
+                hits=cloud_hits,
+            )
+        except Exception:
+            return None
+
+    # Ưu tiên dữ liệu thật Supabase Cloud (65 văn bản / 6.632 chunks của Hiền) khi được cấu hình
+    if (os.getenv("SUPABASE_DB_URL") or "").strip() and not version_id:
+        cloud_res = _search_supabase_cloud_hits()
+        if cloud_res is not None:
+            return cloud_res
+
     if not available:
+        cloud_res = _search_supabase_cloud_hits()
+        if cloud_res is not None:
+            return cloud_res
         return RagSearchResponse(
             query=query,
             as_of_date=norm_as_of,
@@ -469,6 +587,10 @@ def search_rag_corpus(
         as_of_date=norm_as_of,
         version_id=version_id,
     )
+    if not evidences and not version_id:
+        cloud_res = _search_supabase_cloud_hits()
+        if cloud_res is not None:
+            return cloud_res
     hits: list[RagSearchHit] = []
     for ev in evidences:
         validity_label, _ = evaluate_document_validity(
@@ -505,12 +627,135 @@ def search_rag_corpus(
     )
 
 
+def _lookup_citation_in_supabase(
+    document_number: str | None,
+    document_name: str | None,
+    article: str | None,
+    clause: str | None,
+) -> tuple[dict | None, dict | None, bool]:
+    """Tra cứu chỉ đọc trực tiếp trên Supabase `public.phap_luat_chunks` (65 văn bản thật của Hiền).
+
+    Trả về `(doc_info, chunk_info, supabase_checked)`.
+    """
+    import os
+    import unicodedata
+
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    if not supa_url or not (document_number or document_name):
+        return None, None, False
+    try:
+        from backend.services.team_bridge import _checkout_supabase_connection
+
+        num_q = (document_number or "").strip()
+        name_q = unicodedata.normalize("NFC", (document_name or "").strip()).lower()
+        # Tách phần cốt lõi tên văn bản (vd "LUẬT HÔN NHÂN VÀ GIA ĐÌNH" -> "hôn nhân và gia đình")
+        name_core = re.sub(r"^(?:bộ\s+luật|luật|nghị\s+định|thông\s+tư|nghị\s+quyết)\s+", "", name_q).strip()
+        art_num = ""
+        if article:
+            m_art = re.search(r"(\d+[a-zđ]?)", article.strip().lower())
+            art_num = m_art.group(1) if m_art else article.strip().lower()
+        cl_num = ""
+        if clause:
+            m_cl = re.search(r"(\d+)", clause.strip().lower())
+            cl_num = m_cl.group(1) if m_cl else clause.strip().lower()
+
+        with _checkout_supabase_connection(supa_url, timeout=8) as (conn, cur_factory):
+            cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+            with cur:
+                # 1) Tìm danh sách văn bản (65 văn bản) để đối chiếu chính xác số hiệu & tên
+                cur.execute(
+                    """
+                    SELECT DISTINCT ON (so_hieu)
+                        so_hieu, ten_van_ban, file_goc, ngay_ban_hanh,
+                        payload->>'ngay_hieu_luc' AS ngay_hieu_luc,
+                        payload->>'ngay_het_hieu_luc' AS ngay_het_hieu_luc
+                    FROM public.phap_luat_chunks
+                    ORDER BY so_hieu;
+                    """
+                )
+                all_docs = [dict(r) for r in cur.fetchall()]
+                if not all_docs:
+                    return None, None, False
+
+                matched_doc = None
+                if num_q:
+                    matched_doc = next(
+                        (d for d in all_docs if (d.get("so_hieu") or "").strip().lower() == num_q.lower()),
+                        None,
+                    )
+                if matched_doc is None and name_q:
+                    best_score = 0
+                    for d in all_docs:
+                        t_nfc = unicodedata.normalize("NFC", str(d.get("ten_van_ban") or "")).lower()
+                        f_nfc = unicodedata.normalize("NFC", str(d.get("file_goc") or "")).lower()
+                        sc = 0
+                        if t_nfc == name_q or t_nfc == name_core:
+                            sc = 6
+                        elif t_nfc.startswith(name_q) or (name_core and t_nfc.startswith(name_core)):
+                            sc = 5
+                        elif name_core and len(name_core) >= 4 and (
+                            name_core.replace(" ", "-") in f_nfc or re.sub(r"\s+", "-", name_core) in f_nfc
+                        ):
+                            sc = 4
+                        elif name_q in t_nfc[:120]:
+                            sc = 3
+                        elif name_core and len(name_core) >= 4 and name_core in t_nfc[:120]:
+                            sc = 2
+                        if sc > best_score:
+                            best_score = sc
+                            matched_doc = d
+
+                if matched_doc is None:
+                    return None, None, True
+
+                # 2) Lấy chunk khớp Điều / Khoản trong văn bản tìm được
+                so_hieu_found = str(matched_doc.get("so_hieu") or "")
+                if art_num:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, so_hieu, ten_van_ban, dieu, khoan, diem, noi_dung
+                        FROM public.phap_luat_chunks
+                        WHERE so_hieu = %s AND lower(trim(coalesce(dieu, ''))) IN (%s, %s)
+                        ORDER BY chunk_id
+                        LIMIT 20;
+                        """,
+                        (so_hieu_found, art_num, f"điều {art_num}"),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, so_hieu, ten_van_ban, dieu, khoan, diem, noi_dung
+                        FROM public.phap_luat_chunks
+                        WHERE so_hieu = %s
+                        ORDER BY chunk_id
+                        LIMIT 5;
+                        """,
+                        (so_hieu_found,),
+                    )
+                rows = [dict(r) for r in cur.fetchall()]
+                matched_chunk = None
+                if rows:
+                    if cl_num:
+                        matched_chunk = next(
+                            (r for r in rows if cl_num in str(r.get("khoan") or "").lower()),
+                            rows[0],
+                        )
+                    else:
+                        # Gộp tối đa 3 chunk của cùng Điều để không sót nội dung Khoản
+                        combined = dict(rows[0])
+                        combined["noi_dung"] = "\n".join(str(r.get("noi_dung") or "") for r in rows[:3])
+                        matched_chunk = combined
+                return matched_doc, matched_chunk, True
+    except Exception:
+        return None, None, False
+
+
 def validate_citation_against_corpus(
     db: Session,
     payload: CitationValidateRequest,
 ) -> CitationValidateResponse:
     """
-    Kiểm tra trực tiếp một trích dẫn theo 6 tiêu chí thực tế (trên phiên bản dữ liệu đang ACTIVE):
+    Kiểm tra trực tiếp một trích dẫn theo 6 tiêu chí thực tế (ưu tiên 65 văn bản thật Supabase của Hiền, fallback SQLite):
     1. Văn bản có tồn tại không?
     2. Số hiệu có đúng không?
     3. Điều/Khoản/Điểm có tồn tại không?
@@ -519,6 +764,145 @@ def validate_citation_against_corpus(
     6. Tình trạng hiệu lực có được xác minh không?
     """
     validator = CitationValidator()
+
+    # Ưu tiên đối chiếu trực tiếp trên Supabase `public.phap_luat_chunks` (65 văn bản thật) khi chỉ có DB trống hoặc có SUPABASE_DB_URL
+    supa_doc, supa_chunk, supa_checked = _lookup_citation_in_supabase(
+        payload.document_number,
+        payload.document_name,
+        payload.article,
+        payload.clause,
+    )
+    if supa_checked:
+        doc_exists = supa_doc is not None
+        so_hieu_db = str(supa_doc.get("so_hieu") or "") if supa_doc else ""
+        title_db = str(supa_doc.get("ten_van_ban") or so_hieu_db) if supa_doc else ""
+        number_valid: bool | None = None
+        if payload.document_number:
+            number_valid = bool(supa_doc and so_hieu_db.strip().lower() == payload.document_number.strip().lower())
+        elif supa_doc:
+            number_valid = bool(so_hieu_db)
+
+        structure_exists: bool | None = None
+        if payload.article or payload.clause:
+            structure_exists = supa_chunk is not None
+        elif supa_chunk is not None:
+            structure_exists = True
+
+        chunk_content = str(supa_chunk.get("noi_dung") or "") if supa_chunk else ""
+        evidence_text = chunk_content or (payload.evidence or "")
+        quote_matches: bool | None = None
+        if payload.evidence and supa_chunk:
+            q_clean = re.sub(r"\s+", " ", payload.evidence.strip().lower())
+            c_clean = re.sub(r"\s+", " ", chunk_content.strip().lower())
+            quote_matches = (q_clean[:60] in c_clean) or (c_clean[:60] in q_clean)
+        elif supa_chunk:
+            quote_matches = True
+        elif payload.evidence:
+            quote_matches = False
+
+        validity_verified = False
+        if supa_doc is not None:
+            eff_d = supa_doc.get("ngay_hieu_luc") or supa_doc.get("ngay_ban_hanh")
+            exp_d = supa_doc.get("ngay_het_hieu_luc")
+            val_label, _ = evaluate_document_validity(eff_d, exp_d, "active")
+            validity_verified = val_label not in {"Chưa xác định", "Hết hiệu lực"}
+
+        if not doc_exists:
+            return CitationValidateResponse(
+                claim=payload.claim,
+                validation_status="FAIL",
+                support_status="UNSUPPORTED",
+                reason="Không tìm thấy văn bản hoặc số hiệu văn bản tương ứng trong kho 65 văn bản pháp luật (Supabase).",
+                overlap_ratio=0.0,
+                checks=CitationChecks(
+                    document_exists=False,
+                    number_valid=False if payload.document_number else None,
+                    structure_exists=False if (payload.article or payload.clause) else None,
+                    quote_matches=False,
+                    supports_claim=False,
+                    validity_verified=False,
+                ),
+            )
+        if payload.document_number and number_valid is False:
+            return CitationValidateResponse(
+                claim=payload.claim,
+                validation_status="FAIL",
+                support_status="UNSUPPORTED",
+                reason=f"Sai số hiệu văn bản: kho 65 văn bản Supabase ghi nhận số hiệu '{so_hieu_db}' thay vì '{payload.document_number}'.",
+                overlap_ratio=0.0,
+                checks=CitationChecks(
+                    document_exists=True,
+                    number_valid=False,
+                    structure_exists=structure_exists,
+                    quote_matches=quote_matches,
+                    supports_claim=False,
+                    validity_verified=validity_verified,
+                ),
+                matched_document_id=so_hieu_db,
+            )
+        if (payload.article or payload.clause) and supa_chunk is None:
+            return CitationValidateResponse(
+                claim=payload.claim,
+                validation_status="FAIL",
+                support_status="UNSUPPORTED",
+                reason=f"Không tồn tại '{(payload.article or '').strip()} {(payload.clause or '').strip()}' trong '{title_db}' ({so_hieu_db}).",
+                overlap_ratio=0.0,
+                checks=CitationChecks(
+                    document_exists=True,
+                    number_valid=number_valid,
+                    structure_exists=False,
+                    quote_matches=False,
+                    supports_claim=False,
+                    validity_verified=validity_verified,
+                ),
+                matched_document_id=so_hieu_db,
+            )
+        if payload.evidence and quote_matches is False:
+            return CitationValidateResponse(
+                claim=payload.claim,
+                validation_status="FAIL",
+                support_status="UNSUPPORTED",
+                reason="Trích đoạn bằng chứng cung cấp không khớp với nguyên văn điều luật trong kho 65 văn bản Supabase.",
+                overlap_ratio=0.0,
+                checks=CitationChecks(
+                    document_exists=True,
+                    number_valid=number_valid,
+                    structure_exists=structure_exists,
+                    quote_matches=False,
+                    supports_claim=False,
+                    validity_verified=validity_verified,
+                ),
+                matched_document_id=so_hieu_db,
+                matched_chunk_id=str(supa_chunk.get("chunk_id") or "") if supa_chunk else None,
+                matched_evidence=chunk_content or None,
+            )
+
+        val_res = validator.validate(claim=payload.claim, evidence=evidence_text, is_mock_source=False)
+        supports_claim = val_res.status == "PASS"
+        support_status = (
+            "SUPPORTED" if val_res.status == "PASS"
+            else ("CONTRADICTED" if "mâu thuẫn" in val_res.reason.lower() else "UNSUPPORTED")
+            if val_res.status == "FAIL"
+            else "INSUFFICIENT_EVIDENCE"
+        )
+        return CitationValidateResponse(
+            claim=payload.claim,
+            validation_status=val_res.status,
+            support_status=support_status,
+            reason=f"[Supabase 65 VB · {so_hieu_db}] {val_res.reason}",
+            overlap_ratio=val_res.overlap_ratio,
+            checks=CitationChecks(
+                document_exists=True,
+                number_valid=number_valid,
+                structure_exists=structure_exists,
+                quote_matches=quote_matches,
+                supports_claim=supports_claim,
+                validity_verified=validity_verified,
+            ),
+            matched_document_id=so_hieu_db,
+            matched_chunk_id=str(supa_chunk.get("chunk_id") or "") if supa_chunk else None,
+            matched_evidence=chunk_content or None,
+        )
 
     matched_doc: LegalDocumentORM | None = None
     if payload.document_number and payload.document_number.strip():
@@ -640,21 +1024,48 @@ def validate_citation_against_corpus(
             matched_document_id=matched_doc.document_id,
         )
 
+    if doc_exists and payload.evidence and quote_matches is False:
+        return CitationValidateResponse(
+            claim=payload.claim,
+            validation_status="FAIL",
+            support_status="UNSUPPORTED",
+            reason="Trích đoạn bằng chứng cung cấp không khớp với nguyên văn điều luật trong cơ sở dữ liệu.",
+            overlap_ratio=0.0,
+            checks=CitationChecks(
+                document_exists=True,
+                number_valid=number_valid,
+                structure_exists=structure_exists,
+                quote_matches=False,
+                supports_claim=False,
+                validity_verified=validity_verified,
+            ),
+            matched_document_id=matched_doc.document_id if matched_doc else None,
+            matched_chunk_id=matched_chunk.chunk_id if matched_chunk else None,
+            matched_evidence=matched_chunk.content if matched_chunk else None,
+        )
+
     val_res = validator.validate(claim=payload.claim, evidence=evidence_text, is_mock_source=False)
     supports_claim = val_res.status == "PASS"
 
-    if val_res.status == "PASS":
+    final_status = val_res.status
+    final_reason = val_res.reason
+    if final_status == "PASS" and number_valid is False:
+        final_status = "FAIL"
+        supports_claim = False
+        final_reason = "Không xác minh được số hiệu văn bản hợp lệ trong cơ sở dữ liệu."
+
+    if final_status == "PASS":
         support_status = "SUPPORTED"
-    elif val_res.status == "FAIL":
-        support_status = "CONTRADICTED" if "mâu thuẫn" in val_res.reason.lower() else "UNSUPPORTED"
+    elif final_status == "FAIL":
+        support_status = "CONTRADICTED" if "mâu thuẫn" in final_reason.lower() else "UNSUPPORTED"
     else:
         support_status = "INSUFFICIENT_EVIDENCE"
 
     return CitationValidateResponse(
         claim=payload.claim,
-        validation_status=val_res.status,
+        validation_status=final_status,
         support_status=support_status,
-        reason=val_res.reason,
+        reason=final_reason,
         overlap_ratio=val_res.overlap_ratio,
         checks=CitationChecks(
             document_exists=doc_exists if (payload.document_name or payload.document_number) else None,

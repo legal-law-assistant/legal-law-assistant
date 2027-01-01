@@ -103,7 +103,7 @@ export function ZoneInspectorDrawer({
   const [ragError, setRagError] = useState<string | null>(null);
 
   // Agent Zone state
-  const [agentQuestion, setAgentQuestion] = useState('');
+  const [agentQuestion, setAgentQuestion] = useState(AGENT_FEATURED_SCENARIO.question);
   const [agentLoading, setAgentLoading] = useState(false);
   const [agentResult, setAgentResult] = useState<AgentAnalyzeResponse | null>(null);
   const [agentError, setAgentError] = useState<string | null>(null);
@@ -111,6 +111,7 @@ export function ZoneInspectorDrawer({
   // Validator Zone state
   const [valClaim, setValClaim] = useState('');
   const [valDoc, setValDoc] = useState('');
+  const [valDocNumber, setValDocNumber] = useState('');
   const [valArticle, setValArticle] = useState('');
   const [valEvidence, setValEvidence] = useState('');
   const [valLoading, setValLoading] = useState(false);
@@ -130,18 +131,22 @@ export function ZoneInspectorDrawer({
 
   const matchedDocs = documents.filter((d) => {
     const title = d.title.toLowerCase();
+    const docDomain = (d.domain || '').toLowerCase();
+    if (
+      selectedDomain.excludeDocKeywords &&
+      selectedDomain.excludeDocKeywords.some((kw) => title.includes(kw.toLowerCase()))
+    ) {
+      return false;
+    }
+    if (selectedDomain.supabaseDomains && selectedDomain.supabaseDomains.length > 0 && docDomain) {
+      return selectedDomain.supabaseDomains.includes(docDomain);
+    }
     return selectedDomain.docKeywords.some((kw) => title.includes(kw.toLowerCase()));
   });
 
   const matchedQuestions = questions.filter((q) => {
     if (!selectedDomain.questionDomain) return false;
-    if (q.domain.toUpperCase() !== selectedDomain.questionDomain.toUpperCase()) return false;
-    if (selectedDomain.questionCategories && selectedDomain.questionCategories.length > 0) {
-      return selectedDomain.questionCategories.some((cat) =>
-        q.category_name.toLowerCase().includes(cat.toLowerCase())
-      );
-    }
-    return true;
+    return q.domain.toUpperCase() === selectedDomain.questionDomain.toUpperCase();
   });
 
   async function handleRagSearch() {
@@ -182,6 +187,7 @@ export function ZoneInspectorDrawer({
       const res = await legalApi.validateCitation({
         claim: valClaim.trim(),
         document_name: valDoc.trim() || null,
+        document_number: valDocNumber.trim() || null,
         article: valArticle.trim() || null,
         evidence: valEvidence.trim() || null,
       });
@@ -315,8 +321,8 @@ export function ZoneInspectorDrawer({
                     Chưa có văn bản chuyên ngành này trong kho dự án. Hệ thống không tự tạo nội dung thay thế.
                   </div>
                 ) : (
-                  <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
-                    {matchedDocs.slice(0, 5).map((d) => (
+                  <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                    {matchedDocs.map((d) => (
                       <button
                         key={d.document_id}
                         type="button"
@@ -394,7 +400,7 @@ export function ZoneInspectorDrawer({
                   'User Question',
                   'Query Processing',
                   'Embedding',
-                  'Qdrant Vector Search',
+                  'Supabase Vector / FTS',
                   'Retrieved Legal Chunks',
                 ].map((stage, i, arr) => (
                   <div key={stage} className="flex items-center gap-1">
@@ -406,14 +412,14 @@ export function ZoneInspectorDrawer({
                 ))}
               </div>
               <p className="text-[11px] text-slate-300 leading-relaxed">
-                Văn bản pháp luật được tách theo cấu trúc Điều/Khoản/Điểm gắn metadata số hiệu, ngày hiệu lực và phiên bản ACTIVE, sau đó tìm kiếm ngữ nghĩa trên Qdrant.
+                Văn bản pháp luật được tách theo cấu trúc Điều/Khoản/Điểm gắn metadata số hiệu, ngày hiệu lực và phiên bản ACTIVE, sau đó tìm kiếm ngữ nghĩa & toàn văn trên Supabase pgvector/FTS.
               </p>
             </div>
 
             <div className="rounded-2xl bg-[#050E22]/85 border border-blue-400/25 p-3.5 space-y-2.5">
               <div className="text-xs font-bold text-white flex items-center gap-1.5">
                 <FileSearch className="w-4 h-4 text-[#22D3EE]" />
-                <span>Truy xuất thử trên Qdrant (POST /api/rag/search)</span>
+                <span>Truy xuất thử trên Supabase RAG (POST /api/rag/search)</span>
               </div>
               <div className="flex gap-2">
                 <input
@@ -714,20 +720,23 @@ export function ZoneInspectorDrawer({
                     label: 'Mẫu khớp DB (Hôn nhân & GĐ)',
                     claim: 'Nam từ đủ 20 tuổi trở lên, nữ từ đủ 18 tuổi trở lên được kết hôn theo quy định.',
                     doc: 'LUẬT HÔN NHÂN VÀ GIA ĐÌNH',
+                    docNumber: '52/2014/QH13',
                     article: 'Điều 8',
                     evidence: '',
                   },
                   {
                     label: 'Mẫu sai số hiệu (Test FAIL)',
-                    claim: 'Quy định về đăng ký biện pháp bảo đảm bằng quyền sử dụng đất.',
-                    doc: 'LUẬT ĐẤT ĐAI',
-                    article: 'Điều 1',
+                    claim: 'Người lao động làm việc theo hợp đồng không xác định thời hạn phải báo trước ít nhất 45 ngày.',
+                    doc: 'BỘ LUẬT LAO ĐỘNG',
+                    docNumber: '999/2099/QH99',
+                    article: 'Điều 35',
                     evidence: 'Số hiệu giả định không tồn tại trong văn bản.',
                   },
                   {
                     label: 'Mẫu ngoài kho (Test INSUFFICIENT)',
                     claim: 'Mức thuế suất thuế thu nhập cá nhân áp dụng cho thu nhập từ tiền lương.',
                     doc: '',
+                    docNumber: '',
                     article: '',
                     evidence: '',
                   },
@@ -738,6 +747,7 @@ export function ZoneInspectorDrawer({
                     onClick={() => {
                       setValClaim(preset.claim);
                       setValDoc(preset.doc);
+                      setValDocNumber(preset.docNumber);
                       setValArticle(preset.article);
                       setValEvidence(preset.evidence);
                     }}
@@ -755,11 +765,17 @@ export function ZoneInspectorDrawer({
                 placeholder="Nhập nhận định pháp lý (Legal Claim) cần kiểm chứng..."
                 className="w-full px-3 py-2 rounded-xl text-xs bg-[#040B1A] border border-blue-400/25 text-white placeholder-slate-400 focus:outline-none focus:border-[#D4AF37]"
               />
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <input
                   value={valDoc}
                   onChange={(e) => setValDoc(e.target.value)}
                   placeholder="Tên văn bản (tùy chọn)"
+                  className="px-3 py-1.5 rounded-xl text-xs bg-[#040B1A] border border-blue-400/25 text-white placeholder-slate-400 focus:outline-none focus:border-[#D4AF37]"
+                />
+                <input
+                  value={valDocNumber}
+                  onChange={(e) => setValDocNumber(e.target.value)}
+                  placeholder="Số hiệu (VD: 52/2014/QH13)"
                   className="px-3 py-1.5 rounded-xl text-xs bg-[#040B1A] border border-blue-400/25 text-white placeholder-slate-400 focus:outline-none focus:border-[#D4AF37]"
                 />
                 <input
@@ -893,7 +909,7 @@ export function ZoneInspectorDrawer({
                   <span>Chạy Demo Trực tiếp Toàn Pipeline</span>
                 </span>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/15 text-[#22D3EE] border border-cyan-400/30">
-                  POST /api/chat
+                  POST /api/v1/ask
                 </span>
               </div>
 

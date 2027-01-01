@@ -659,47 +659,170 @@ def _matches_exact_article_label(candidate: str | None, query_article: str | Non
     return c_raw == q_raw
 
 
+_VI_LETTER_ORDER = {
+    ch: idx
+    for idx, ch in enumerate(
+        ["a", "ă", "â", "b", "c", "d", "đ", "e", "ê", "g", "h", "i", "k", "l", "m",
+         "n", "o", "ô", "ơ", "p", "q", "r", "s", "t", "u", "ư", "v", "w", "x", "y", "z"],
+        start=1,
+    )
+}
+
+_ROMAN_VALS = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100}
+
+
+def _parse_roman(token: str) -> int | None:
+    s = (token or "").strip().upper()
+    if not s or any(ch not in _ROMAN_VALS for ch in s):
+        return None
+    total = 0
+    prev = 0
+    for ch in reversed(s):
+        v = _ROMAN_VALS[ch]
+        total = total - v if v < prev else total + v
+        prev = v
+    return total if total > 0 else None
+
+
+def _vi_alpha_rank(ch_str: str | None) -> tuple[int, ...]:
+    if not ch_str:
+        return (0,)
+    s = ch_str.strip().lower()
+    if not s:
+        return (0,)
+    return tuple(_VI_LETTER_ORDER.get(c, 100 + ord(c)) for c in s)
+
+
+def _natural_chunk_id_key(chunk_id: str | None) -> tuple:
+    parts = re.split(r"(\d+)", str(chunk_id or "").lower())
+    out: list[tuple[int, int | str]] = []
+    for p in parts:
+        if not p:
+            continue
+        if p.isdigit():
+            out.append((0, int(p)))
+        else:
+            out.append((1, p))
+    return tuple(out)
+
+
+def legal_chunk_sort_key(row: dict[str, Any]) -> tuple:
+    """Khóa sắp xếp tự nhiên chuẩn thứ tự văn bản pháp luật Việt Nam:
+    Phần -> Chương (La Mã/Ả Rập) -> Điều (2 < 5 < 5a < 5b < 10) -> Khoản (2 < 10, khoảng 1-6 < 7-8) -> Điểm (d < đ < e).
+    """
+    # 1. Phần (nếu có; mặc định 0)
+    phan_raw = row.get("phan")
+    try:
+        phan_num = int(phan_raw) if phan_raw not in (None, "") else 0
+    except (ValueError, TypeError):
+        phan_num = 0
+
+    # 2. Chương (Chương I..XXXVIII hoặc Chương 1..99; thiếu chương để (1, 0) để không đẩy lên trước Chương I khi có một phần chương)
+    ch_raw = str(row.get("chapter") or row.get("chuong") or "").strip()
+    if not ch_raw:
+        chapter_key = (0, 0, "")
+    else:
+        m_ch = re.search(r"chương\s+([ivxlc]+|\d+)", ch_raw, re.IGNORECASE)
+        if m_ch:
+            tok = m_ch.group(1)
+            if tok.isdigit():
+                chapter_key = (0, int(tok), ch_raw.lower())
+            else:
+                rom = _parse_roman(tok)
+                chapter_key = (0, rom if rom is not None else 9999, ch_raw.lower())
+        else:
+            chapter_key = (0, 9999, ch_raw.lower())
+
+    # 3. Điều (2 < 5 < 5a < 5b < 10; xử lý cả hậu tố tiếng Việt như 5đ)
+    art_raw = str(row.get("article") or row.get("dieu") or "").strip()
+    m_art = re.search(r"(?:điều\s+)?(\d+)([a-zđăâêôơư]?)", art_raw, re.IGNORECASE)
+    if m_art:
+        art_num = int(m_art.group(1))
+        art_suf = _vi_alpha_rank(m_art.group(2)) if m_art.group(2) else (0,)
+        art_key = (0, art_num, art_suf)
+    else:
+        art_key = (1, 999999, (0,))
+
+    # 4. Khoản (số đơn hoặc khoảng như "1-6", "7-8", "10")
+    cl_raw = str(row.get("clause") or row.get("khoan") or "").strip()
+    cl_nums = [int(n) for n in re.findall(r"\d+", cl_raw)]
+    if cl_nums:
+        clause_key = (0, cl_nums[0], cl_nums[-1])
+    else:
+        clause_key = (0, 0, 0)
+
+    # 5. Điểm (bảng chữ cái tiếng Việt chuẩn: d < đ < e; hỗ trợ khoảng như "c-đ", "đ-e")
+    pt_raw = str(row.get("point") or row.get("diem") or "").strip()
+    pt_clean = re.sub(r"^điểm\s+", "", pt_raw, flags=re.IGNORECASE).strip().lower()
+    pt_letters = re.findall(r"[a-zđăâêôơư]", pt_clean)
+    if pt_letters:
+        point_key = (0, _vi_alpha_rank(pt_letters[0]), _vi_alpha_rank(pt_letters[-1]))
+    else:
+        point_key = (0, (0,), (0,))
+
+    return (phan_num, chapter_key, art_key, clause_key, point_key, _natural_chunk_id_key(row.get("chunk_id")))
+
+
 def get_document_chunks_from_cloud(
     document_id: str,
     article: str | None = None,
     search: str | None = None,
+    chapter: str | None = None,
+    page: int = 1,
+    page_size: int = 50,
 ) -> dict[str, Any] | None:
     """
-    Truy xuất nguyên văn các đoạn (chunks) của văn bản thật từ Supabase Cloud hoặc kho tích hợp
-    theo đúng document_id / so_hieu với bộ lọc Điều chính xác (không khớp chuỗi con sai).
-    Trả None nếu văn bản không tồn tại — tuyệt đối không bịa dữ liệu.
+    Truy xuất nguyên văn đầy đủ các đoạn (chunks) của văn bản thật từ Supabase Cloud (chỉ đọc SELECT, không LIMIT 200),
+    sắp xếp đúng thứ tự pháp lý (Phần -> Chương -> Điều -> Khoản -> Điểm), hỗ trợ phân trang và lọc theo Chương/Điều.
+    Nếu Supabase lỗi, ghi log lỗi rõ ràng và đánh dấu `is_fallback=True`, `data_source="fallback_repo"` khi dùng kho cục bộ.
     """
+    import unicodedata as _ud
+
     doc_key = (document_id or "").strip()
     if not doc_key:
         return None
+    doc_key_nfc = _ud.normalize("NFC", doc_key)
+    doc_key_nfd = _ud.normalize("NFD", doc_key)
+
+    page = max(1, int(page or 1))
+    page_size = max(1, min(200, int(page_size or 50)))
 
     rows: list[dict[str, Any]] = []
     doc_title = ""
     doc_number: str | None = None
+    data_source = "supabase"
+    is_fallback = False
+    fallback_warning: str | None = None
+    supabase_error: str | None = None
 
     supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
     if supa_url:
         try:
-            conn, cur_factory = _open_supabase_connection(supa_url, timeout=10)
+            conn, cur_factory = _open_supabase_connection(supa_url, timeout=15)
             try:
                 cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
                 with cur:
                     cur.execute(
                         """
-                        SELECT chunk_id, ten_van_ban, so_hieu, chuong, dieu, khoan, diem, noi_dung, file_goc
+                        SELECT chunk_id, ten_van_ban, so_hieu, phan, chuong, dieu, khoan, diem, noi_dung, file_goc
                         FROM public.phap_luat_chunks
-                        WHERE lower(coalesce(so_hieu, '')) = lower(%s)
-                           OR lower(coalesce(file_goc, '')) = lower(%s)
-                        ORDER BY chunk_id
-                        LIMIT 200;
+                        WHERE lower(coalesce(so_hieu, '')) IN (lower(%s), lower(%s))
+                           OR lower(coalesce(file_goc, '')) IN (lower(%s), lower(%s))
+                           OR lower(coalesce(ten_van_ban, '')) IN (lower(%s), lower(%s));
                         """,
-                        (doc_key, doc_key),
+                        (doc_key_nfc, doc_key_nfd, doc_key_nfc, doc_key_nfd, doc_key_nfc, doc_key_nfd),
                     )
                     supa_rows = [dict(r) for r in cur.fetchall()]
                     for idx, r in enumerate(supa_rows):
                         doc_title = doc_title or str(r.get("ten_van_ban") or doc_key)
                         doc_number = doc_number or r.get("so_hieu")
-                        art = f"Điều {r['dieu']}" if r.get("dieu") and not str(r["dieu"]).lower().startswith("điều") else r.get("dieu")
+                        raw_dieu = str(r.get("dieu") or "").strip()
+                        art = f"Điều {raw_dieu}" if raw_dieu and not raw_dieu.lower().startswith("điều") else (raw_dieu or None)
+                        raw_khoan = str(r.get("khoan") or "").strip()
+                        clause = f"Khoản {raw_khoan}" if raw_khoan and not raw_khoan.lower().startswith("khoản") else (raw_khoan or None)
+                        raw_diem = str(r.get("diem") or "").strip()
+                        point = f"Điểm {raw_diem}" if raw_diem and not raw_diem.lower().startswith("điểm") else (raw_diem or None)
+                        raw_chuong = str(r.get("chuong") or "").strip() or None
                         rows.append(
                             {
                                 "chunk_id": str(r.get("chunk_id") or f"supa-{idx}"),
@@ -707,32 +830,39 @@ def get_document_chunks_from_cloud(
                                 "version_id": None,
                                 "version_number": 1,
                                 "chunk_index": idx,
-                                "chapter": r.get("chuong"),
+                                "phan": r.get("phan"),
+                                "chapter": raw_chuong,
                                 "article": art,
-                                "clause": f"Khoản {r['khoan']}" if r.get("khoan") else None,
-                                "point": f"Điểm {r['diem']}" if r.get("diem") else None,
+                                "clause": clause,
+                                "point": point,
                                 "content": str(r.get("noi_dung") or "").strip(),
                             }
                         )
             finally:
                 conn.close()
         except Exception as exc:
-            logger.warning("Không thể đọc nguyên văn từ Supabase cho %s: %s", doc_key, type(exc).__name__)
+            supabase_error = type(exc).__name__
+            logger.error(
+                "Lỗi truy vấn Supabase khi tải văn bản '%s' (%s) -> kiểm tra dữ liệu dự phòng cục bộ.",
+                doc_key,
+                supabase_error,
+            )
 
     if not rows:
-        # Tra cứu trong kho seed/Hiền thật đã nạp cục bộ (chỉ trả đúng văn bản có thật)
-        key_low = doc_key.lower()
+        # Tra cứu trong kho seed/Hiền thật đã nạp cục bộ (chỉ trả đúng văn bản có thật, báo rõ is_fallback)
+        key_lows = {doc_key_nfc.lower(), doc_key_nfd.lower()}
         for src in (_load_agent_seed_chunks(), _load_hien_txt_chunks()):
             for idx, item in enumerate(src):
                 candidates = {
-                    str(item.get("document_number") or "").lower(),
-                    str(item.get("doc_code") or "").lower(),
-                    str(item.get("source_file") or "").lower(),
-                    str(item.get("chunk_id") or "").lower(),
+                    _ud.normalize("NFC", str(item.get("document_number") or "")).lower(),
+                    _ud.normalize("NFC", str(item.get("doc_code") or "")).lower(),
+                    _ud.normalize("NFC", str(item.get("source_file") or "")).lower(),
+                    _ud.normalize("NFC", str(item.get("chunk_id") or "")).lower(),
                 }
-                if key_low in candidates:
+                if key_lows & candidates:
                     doc_title = doc_title or str(item.get("document_name") or doc_key)
                     doc_number = doc_number or item.get("document_number")
+                    raw_chuong = str(item.get("chapter") or "").strip() or None
                     rows.append(
                         {
                             "chunk_id": str(item.get("chunk_id") or f"local-{idx}"),
@@ -740,17 +870,37 @@ def get_document_chunks_from_cloud(
                             "version_id": None,
                             "version_number": 1,
                             "chunk_index": len(rows),
-                            "chapter": item.get("chapter"),
+                            "phan": item.get("phan"),
+                            "chapter": raw_chuong,
                             "article": item.get("article"),
                             "clause": item.get("clause"),
                             "point": item.get("point"),
                             "content": str(item.get("content") or "").strip(),
                         }
                     )
+        if rows:
+            data_source = "fallback_repo"
+            is_fallback = True
+            if supabase_error:
+                fallback_warning = (
+                    f"Đang hiển thị dữ liệu dự phòng từ kho cục bộ do lỗi kết nối Supabase ({supabase_error}); "
+                    "nội dung có thể chưa đầy đủ."
+                )
+            else:
+                fallback_warning = (
+                    "Đang hiển thị dữ liệu dự phòng từ kho cục bộ (không tìm thấy trên Supabase); "
+                    "nội dung có thể chưa đầy đủ."
+                )
 
     if not rows:
         return None
 
+    # Sắp xếp toàn bộ đoạn theo đúng thứ tự văn bản pháp luật trước khi phân trang
+    rows.sort(key=legal_chunk_sort_key)
+    for idx, r in enumerate(rows):
+        r["chunk_index"] = idx
+
+    # Bộ lọc Điều / tìm kiếm (áp dụng trước khi thống kê danh sách Chương hiện có)
     if article and article.strip():
         rows = [r for r in rows if _matches_exact_article_label(r.get("article"), article)]
     if search and search.strip():
@@ -761,7 +911,29 @@ def get_document_chunks_from_cloud(
             if term in (r.get("content") or "").lower()
             or term in (r.get("article") or "").lower()
             or term in (r.get("clause") or "").lower()
+            or term in (r.get("chapter") or "").lower()
         ]
+
+    # Thống kê danh sách Chương thực tế từ DB (TUYỆT ĐỐI KHÔNG tự đặt tên chương cho đoạn thiếu `chuong`)
+    chapter_counts: dict[str, int] = {}
+    for r in rows:
+        cname = str(r.get("chapter") or "").strip()
+        if cname:
+            chapter_counts[cname] = chapter_counts.get(cname, 0) + 1
+    chapters = [{"name": name, "chunk_count": cnt} for name, cnt in chapter_counts.items()]
+
+    # Lọc theo Chương nếu người dùng chọn
+    if chapter and chapter.strip():
+        ch_target = chapter.strip().lower()
+        rows = [r for r in rows if str(r.get("chapter") or "").strip().lower() == ch_target]
+
+    total_chunks = len(rows)
+    start = (page - 1) * page_size
+    paged_rows = rows[start : start + page_size]
+    has_more = (start + len(paged_rows)) < total_chunks
+
+    # Loại trường phụ nội bộ `phan` trước khi trả về schema `LegalChunk`
+    clean_items = [{k: v for k, v in r.items() if k != "phan"} for r in paged_rows]
 
     return {
         "document_id": doc_key,
@@ -769,11 +941,19 @@ def get_document_chunks_from_cloud(
         "version_number": 1,
         "document_title": doc_title or doc_key,
         "document_number": doc_number,
-        "items": rows,
+        "total_chunks": total_chunks,
+        "page": page,
+        "page_size": page_size,
+        "has_more": has_more,
+        "chapters": chapters,
+        "data_source": data_source,
+        "is_fallback": is_fallback,
+        "fallback_warning": fallback_warning,
+        "items": clean_items,
     }
 
 
-_VALID_DOMAINS = {"dan_su", "giao_thong", "giao_duc", "lao_dong"}
+_VALID_DOMAINS = {"dan_su", "dat_dai", "giao_thong", "giao_duc", "lao_dong"}
 
 
 def _detect_legal_domain(query: str) -> str | None:
@@ -936,419 +1116,18 @@ def _search_supabase_fts(
     domain: str | None = None,
     as_of_date: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Ủy quyền sang cơ chế truy xuất Hybrid tổng quát (GIN FTS + pgvector HNSW + RRF + IDF rerank).
+    Đã loại bỏ hoàn toàn các đoạn mở rộng từ khóa viết cứng theo từng câu hỏi.
     """
-    Truy xuất miễn phí (không cần thẻ, không cần HF_TOKEN) trực tiếp từ Supabase PostgreSQL
-    `public.phap_luat_chunks` (6.632 chunks / 65 văn bản) bằng Full-Text Search, fallback ILIKE.
-    Có cache TTL theo (query, top_k, domain, as_of_date, corpus_version) và retry giới hạn.
-    """
-    import time as _time
+    from backend.services.hybrid_retriever import retrieve_hybrid_supabase
 
-    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
-    if not supa_url or not (query or "").strip():
-        return []
-
-    parsed_as_of = validate_as_of_date(as_of_date)
-    eff_domain = domain or _detect_legal_domain(query) or ""
-    cache_key = (query.strip().lower(), int(top_k), eff_domain, as_of_date or "", _CORPUS_VERSION)
-    cached_entry = _FTS_CACHE.get(cache_key)
-    if cached_entry is not None:
-        ts, cached_rows = cached_entry
-        if (_time.monotonic() - ts) <= _FTS_CACHE_TTL_SEC:
-            return cached_rows
-        _FTS_CACHE.pop(cache_key, None)
-
-    tokens = sorted(_tokenize(query), key=len, reverse=True)[:10]
-    q_low = query.lower()
-    expansions: list[str] = []
-    alcohol_traffic = (
-        any(term in q_low for term in ("rượu", "bia", "nồng độ cồn"))
-        and any(term in q_low for term in (
-            "lái xe", "điều khiển", "giao thông", "xe máy", "mô tô",
-            "ô tô", "xe gắn máy", "xe đạp", "xe hơi", "xe tải",
-        ))
+    return retrieve_hybrid_supabase(
+        query,
+        top_k=top_k,
+        domain=domain,
+        as_of_date=as_of_date,
+        enable_query_rewrite=False,
     )
-    if alcohol_traffic:
-        tokens = list(dict.fromkeys(["nồng", "độ", "cồn", *tokens]))
-        expansions.extend(["hơi thở", "máu"])
-    if "giáo viên" in q_low or "chế độ" in q_low:
-        expansions.extend(["đãi ngộ", "phụ cấp", "nhà giáo"])
-    if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-        expansions.extend(["căn cứ", "nguyên tắc", "xâm phạm"])
-    if "đơn phương" in q_low and "lao động" in q_low:
-        expansions.extend(["báo trước", "45 ngày", "30 ngày"])
-    if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-        expansions.extend(["lộ trình", "điều kiện lao động bình thường", "tuổi nghỉ hưu thấp nhất"])
-    if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-        expansions.extend(["không chấp hành hiệu lệnh", "tín hiệu đèn giao thông", "mô tô", "xe gắn máy"])
-    if "đất nông nghiệp" in q_low or "giao đất" in q_low or "thời hạn sử dụng đất" in q_low:
-        expansions.extend(["50 năm", "thời hạn giao đất", "trực tiếp sản xuất nông nghiệp", "sử dụng đất có thời hạn"])
-
-    # Mở rộng ngữ nghĩa đời thường -> thuật ngữ pháp lý chuẩn (giúp trả lời mọi câu hỏi tự do ngoài 6 câu mẫu)
-    _vi_legal_synonyms: tuple[tuple[tuple[str, ...], list[str]], ...] = (
-        (("sổ đỏ", "sổ hồng"), ["giấy chứng nhận", "quyền sử dụng đất", "tài sản gắn liền"]),
-        (("đất không sổ", "chưa có sổ", "không có giấy tờ"), ["cấp giấy chứng nhận", "không có giấy tờ", "sử dụng đất ổn định"]),
-        (("mua bán đất", "sang tên", "chuyển nhượng đất"), ["chuyển nhượng", "quyền sử dụng đất", "đăng ký biến động"]),
-        (("tách thửa", "chia đất"), ["tách thửa đất", "diện tích tối thiểu", "hợp thửa"]),
-        (("thuê nhà", "chủ nhà", "người thuê", "đuổi ra"), ["hợp đồng thuê nhà ở", "đơn phương chấm dứt", "bên cho thuê", "bên thuê"]),
-        (("đuổi việc", "cho nghỉ việc"), ["đơn phương chấm dứt", "hợp đồng lao động", "sa thải"]),
-        (("tăng ca", "làm thêm"), ["làm thêm giờ", "tiền lương làm thêm"]),
-        (("nghỉ đẻ", "sinh con", "thai sản"), ["chế độ thai sản", "nghỉ việc hưởng", "bảo hiểm xã hội"]),
-        (("nợ lương", "chậm lương", "không trả lương"), ["trả lương", "chậm trả", "lãi suất"]),
-        (("ly hôn", "bỏ nhau", "chia tài sản"), ["ly hôn", "thuận tình", "đơn phương", "chia tài sản chung"]),
-        (("nuôi con", "cấp dưỡng"), ["trực tiếp nuôi con", "nghĩa vụ cấp dưỡng", "sau khi ly hôn"]),
-        (("ngoại tình", "chung sống"), ["chế độ hôn nhân", "một vợ một chồng", "cấm"]),
-        (("đặt cọc", "mất cọc"), ["đặt cọc", "bảo đảm thực hiện nghĩa vụ"]),
-        (("bùng nợ", "vay không trả", "đòi nợ", "vay tiền"), ["hợp đồng vay tài sản", "nghĩa vụ trả nợ", "lãi suất"]),
-        (("bằng lái", "tước bằng"), ["giấy phép lái xe", "trừ điểm", "phục hồi điểm"]),
-        (("học phí", "miễn giảm"), ["miễn", "giảm học phí", "hỗ trợ chi phí học tập"]),
-    )
-    for triggers, syn_terms in _vi_legal_synonyms:
-        if any(tr in q_low for tr in triggers):
-            expansions.extend(syn_terms)
-    fts_terms = list(dict.fromkeys(tokens + [t for ex in expansions for t in ex.split() if len(t) >= 2]))[:14]
-    candidate_limit = max(int(top_k) * 10, 50)
-    rows: list[dict[str, Any]] = []
-    last_exc: Exception | None = None
-    for attempt in range(2):
-        try:
-            with _checkout_supabase_connection(supa_url, timeout=10) as (conn, cur_factory):
-                cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
-                with cur:
-                    # 1) PostgreSQL Full-Text Search (simple config phù hợp tiếng Việt giữ dấu)
-                    fts_query = " | ".join(fts_terms) if fts_terms else query.strip()
-                    if eff_domain:
-                        cur.execute(
-                            """
-                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
-                                   ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
-                                     to_tsquery('simple', %s)
-                                   ) AS score
-                            FROM public.phap_luat_chunks
-                            WHERE linh_vuc = %s
-                              AND to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
-                                  @@ to_tsquery('simple', %s)
-                            ORDER BY score DESC
-                            LIMIT %s;
-                            """,
-                            (fts_query, eff_domain, fts_query, candidate_limit),
-                        )
-                    else:
-                        cur.execute(
-                            """
-                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
-                                   ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
-                                     to_tsquery('simple', %s)
-                                   ) AS score
-                            FROM public.phap_luat_chunks
-                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
-                                  @@ to_tsquery('simple', %s)
-                            ORDER BY score DESC
-                            LIMIT %s;
-                            """,
-                            (fts_query, fts_query, candidate_limit),
-                        )
-                    rows = [dict(r) for r in cur.fetchall()]
-
-                    # 1a) Nếu lọc theo eff_domain trả ít kết quả (< 5) hoặc câu hỏi liên quan liên lĩnh vực
-                    # (VD: "thuê nhà" vừa có trong Bộ luật Dân sự vừa có trong Luật Nhà ở 2023 ở dat_dai),
-                    # mở rộng truy vấn đa lĩnh vực để không bỏ sót văn bản luật chuyên ngành.
-                    if eff_domain and (len(rows) < 5 or any(kw in q_low for kw in ("thuê nhà", "nhà ở", "hợp đồng thuê", "bồi thường", "sổ đỏ", "đất đai"))):
-                        cur.execute(
-                            """
-                            SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                   loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                   chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload,
-                                   ts_rank(
-                                     to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,'')),
-                                     to_tsquery('simple', %s)
-                                   ) AS score
-                            FROM public.phap_luat_chunks
-                            WHERE to_tsvector('simple', coalesce(ten_van_ban,'') || ' ' || coalesce(trich_dan,'') || ' ' || coalesce(payload->>'ten_dieu','') || ' ' || coalesce(noi_dung,''))
-                                  @@ to_tsquery('simple', %s)
-                            ORDER BY score DESC
-                            LIMIT %s;
-                            """,
-                            (fts_query, fts_query, candidate_limit),
-                        )
-                        seen_broad = {str(r.get("chunk_id") or "") for r in rows}
-                        for extra in cur.fetchall():
-                            ed = dict(extra)
-                            eid = str(ed.get("chunk_id") or "")
-                            if eid and eid not in seen_broad:
-                                seen_broad.add(eid)
-                                rows.append(ed)
-
-                    # 1b) Truy vấn cụm từ mở rộng (UNION + dedup theo chunk_id trước rerank)
-                    if alcohol_traffic:
-                        target_dieu: str | None = None
-                        if ("xe máy" in q_low and "chuyên dùng" not in q_low) or "mô tô" in q_low or "xe gắn máy" in q_low:
-                            target_dieu = "7"
-                        elif "ô tô" in q_low or "xe hơi" in q_low or "xe tải" in q_low:
-                            target_dieu = "6"
-                        elif "xe đạp" in q_low:
-                            target_dieu = "9"
-                        if target_dieu:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.95 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE so_hieu = '168/2024/NĐ-CP' AND dieu = %s AND noi_dung ILIKE '%%nồng độ cồn%%'
-                                ORDER BY chunk_id
-                                LIMIT 6;
-                                """,
-                                (target_dieu,),
-                            )
-                            boosted = [dict(r) for r in cur.fetchall()]
-                            if boosted:
-                                b_ids = {str(r.get("chunk_id") or "") for r in boosted}
-                                rows = boosted + [r for r in rows if str(r.get("chunk_id") or "") not in b_ids]
-
-                    phrase_hints: list[str] = []
-                    if "giáo viên" in q_low or "chế độ" in q_low or "nhà giáo" in q_low:
-                        phrase_hints.extend(["%phụ cấp ưu đãi nghề%", "%chính sách đặc thù%đãi ngộ%"])
-                    if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-                        phrase_hints.extend(["%hành vi xâm phạm tính mạng%", "%thiệt hại thực tế phải được bồi thường%"])
-                    if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-                        phrase_hints.extend(["%tuổi nghỉ hưu%lộ trình%", "%tuổi nghỉ hưu thấp nhất%"])
-                    if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-                        phrase_hints.extend(["%không chấp hành hiệu lệnh của đèn tín hiệu giao thông%"])
-                    if phrase_hints:
-                        seen_ids = {str(r.get("chunk_id") or "") for r in rows}
-                        for pat in phrase_hints:
-                            if eff_domain:
-                                cur.execute(
-                                    """
-                                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                           chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.08 AS score
-                                    FROM public.phap_luat_chunks
-                                    WHERE linh_vuc = %s AND noi_dung ILIKE %s
-                                    LIMIT 15;
-                                    """,
-                                    (eff_domain, pat),
-                                )
-                            else:
-                                cur.execute(
-                                    """
-                                    SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                           loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                           chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.08 AS score
-                                    FROM public.phap_luat_chunks
-                                    WHERE noi_dung ILIKE %s
-                                    LIMIT 15;
-                                    """,
-                                    (pat,),
-                                )
-                            for extra in cur.fetchall():
-                                ed = dict(extra)
-                                eid = str(ed.get("chunk_id") or "")
-                                if eid and eid not in seen_ids:
-                                    seen_ids.add(eid)
-                                    rows.append(ed)
-
-                    # 2) Fallback ILIKE nếu FTS trả 0 kết quả
-                    if not rows and tokens:
-                        like_pat = f"%{tokens[0]}%"
-                        if eff_domain:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.25 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE linh_vuc = %s AND (noi_dung ILIKE %s OR ten_van_ban ILIKE %s OR coalesce(payload->>'ten_dieu','') ILIKE %s)
-                                LIMIT %s;
-                                """,
-                                (eff_domain, like_pat, like_pat, like_pat, int(top_k)),
-                            )
-                        else:
-                            cur.execute(
-                                """
-                                SELECT chunk_id, linh_vuc, file_goc, ten_van_ban, so_hieu,
-                                       loai_van_ban, ngay_ban_hanh, dieu, khoan, diem,
-                                       chuong, phan, ten_phan, trich_dan, payload->>'ten_dieu' AS ten_dieu, noi_dung, payload, 0.25 AS score
-                                FROM public.phap_luat_chunks
-                                WHERE noi_dung ILIKE %s OR ten_van_ban ILIKE %s OR coalesce(payload->>'ten_dieu','') ILIKE %s
-                                LIMIT %s;
-                                """,
-                                (like_pat, like_pat, like_pat, int(top_k)),
-                            )
-                        rows = [dict(r) for r in cur.fetchall()]
-            last_exc = None
-            break
-        except Exception as exc:
-            last_exc = exc
-            _reset_supabase_connection()
-            if attempt == 0:
-                continue
-            break
-
-    if last_exc is not None:
-        raise last_exc
-
-    # Re-rank candidates using token coverage, exact phrase bonus, and subject alignment
-    q_low = query.lower()
-    q_words = [w for w in re.findall(r"[0-9a-zà-ỹ]+", q_low) if len(w) >= 2]
-    q_bigrams = [f"{q_words[i]} {q_words[i + 1]}" for i in range(len(q_words) - 1)]
-    q_tok_set = set(tokens)
-
-    def _rerank_score(r: dict[str, Any]) -> float:
-        base = float(r.get("score") or 0.0)
-        text = f"{r.get('ten_van_ban', '')} {r.get('trich_dan', '')} {r.get('ten_dieu') or ''} {r.get('noi_dung', '')}".lower()
-        t_tok = _tokenize(text)
-        coverage = len(q_tok_set & t_tok) / max(len(q_tok_set), 1)
-        bigram_hits = sum(1 for bg in q_bigrams if bg in text)
-        bonus = coverage * 2.0 + min(bigram_hits, 8) * 0.25
-        if alcohol_traffic and "nồng độ cồn" in text:
-            bonus += 2.0
-            if "hơi thở" in text or "trong máu" in text:
-                bonus += 1.0
-            if "phạt" in q_low and "phạt tiền" in text:
-                bonus += 1.0
-            for group in (("xe máy", "mô tô", "xe gắn máy"), ("ô tô", "xe hơi"), ("xe đạp",)):
-                if any(v in q_low for v in group) and any(v in text for v in group):
-                    bonus += 1.5
-        # Exact document number or article mention
-        so = str(r.get("so_hieu") or "").lower()
-        if so and so in q_low:
-            bonus += 3.0
-        # Tên Điều thường nói đúng chủ đề câu hỏi (vd. "Hình thức xử lý kỷ luật lao động") nhưng không có trong noi_dung
-        title_tok = _tokenize(str(r.get("ten_dieu") or ""))
-        bonus += 2.0 * len(q_tok_set & title_tok) / max(len(title_tok), 1)
-        dieu = str(r.get("dieu") or "").strip()
-        if dieu and re.search(rf"điều\s+{re.escape(dieu)}\b", q_low):
-            bonus += 3.0
-        # Slight boost for core codes/laws/resolutions when asking general legal rules
-        loai = str(r.get("loai_van_ban") or "").lower()
-        if "bộ luật" in loai:
-            bonus += 0.9
-        elif "luật" in loai or "nghị quyết" in loai:
-            bonus += 0.45
-        # Subject alignment for unilateral termination by employee vs employer
-        if "người lao động" in q_low and "đơn phương" in q_low:
-            if "người lao động có quyền đơn phương" in text:
-                bonus += 1.5
-            elif "người sử dụng lao động có quyền đơn phương" in text:
-                bonus -= 0.6
-        # Direct substantive evidence boost for civil tort compensation (Q4)
-        if "bồi thường" in q_low and "ngoài hợp đồng" in q_low:
-            if "hành vi xâm phạm tính mạng" in text or "thiệt hại thực tế phải được bồi thường" in text:
-                bonus += 2.2
-            if "tố tụng" in str(r.get("ten_van_ban") or "").lower():
-                bonus -= 0.8
-        # Direct substantive evidence boost for teacher allowance/incentive policy (Q5)
-        if "giáo viên" in q_low or "chế độ" in q_low:
-            if "phụ cấp ưu đãi nghề" in text:
-                bonus += 2.0
-            if "chính sách đặc thù" in text and "đãi ngộ" in text:
-                bonus += 1.5
-        # Direct substantive evidence boost for retirement age roadmap & lowest table (Q1)
-        if "tuổi nghỉ hưu" in q_low or "nghỉ hưu" in q_low:
-            if "tuổi nghỉ hưu" in text and ("lộ trình" in text or "tuổi nghỉ hưu thấp nhất" in text):
-                bonus += 1.8
-            if "2026" in text and "tuổi nghỉ hưu" in text:
-                bonus += 1.2
-            if "đơn phương chấm dứt" in text:
-                bonus -= 0.8
-        # Direct substantive evidence boost for running red light penalty (Q3)
-        if "vượt đèn đỏ" in q_low or "đèn giao thông" in q_low or "tín hiệu đèn" in q_low:
-            if "không chấp hành hiệu lệnh của đèn tín hiệu giao thông" in text or "tín hiệu đèn giao thông" in text:
-                bonus += 2.2
-            if "xử phạt" in text and ("xe mô tô" in text or "mô tô" in text or "xe gắn máy" in text):
-                bonus += 1.0
-        return base + bonus
-
-    rows.sort(key=_rerank_score, reverse=True)
-    # Hợp nhất các khóa metadata từ cột payload JSONB (nếu có) để hỗ trợ ngay khi Hiền bổ sung ngay_hieu_luc/version_date
-    for r in rows:
-        pl = r.get("payload")
-        if isinstance(pl, dict):
-            r.setdefault("metadata", {})
-            if isinstance(r["metadata"], dict):
-                for k in (
-                    "ngay_hieu_luc",
-                    "effective_date",
-                    "ngay_het_hieu_luc",
-                    "expiry_date",
-                    "version_id",
-                    "version_date",
-                    "ngay_hop_nhat",
-                    "la_vbhn",
-                    "tinh_trang_hieu_luc",
-                ):
-                    if pl.get(k) not in (None, ""):
-                        r["metadata"][k] = pl[k]
-    if parsed_as_of is not None:
-        rows = [r for r in rows if is_item_effective_on(r, parsed_as_of)]
-    deduped: list[dict[str, Any]] = []
-    seen_art: dict[tuple[str, str], int] = {}
-    for r in rows:
-        key = (str(r.get("so_hieu") or ""), str(r.get("dieu") or ""))
-        cnt = seen_art.get(key, 0)
-        if cnt >= 2:
-            continue
-        seen_art[key] = cnt + 1
-        deduped.append(r)
-        if len(deduped) >= int(top_k):
-            break
-    rows = deduped
-
-    mapped = []
-    for i, r in enumerate(rows):
-        issue_d, eff_d, exp_d = resolve_item_dates(r)
-        so_hieu = r.get("so_hieu")
-        mapped.append(
-            {
-                "chunk_id": str(r.get("chunk_id") or f"supa_{i}"),
-                "document_id": str(so_hieu or r.get("file_goc") or f"supa_doc_{i}"),
-                "doc_code": str(so_hieu or r.get("file_goc") or ""),
-                "document_name": str(r.get("ten_van_ban") or r.get("trich_dan") or "Văn bản pháp luật"),
-                "document_number": so_hieu,
-                "domain": str(r.get("linh_vuc") or eff_domain or "tong_hop"),
-                "article": r.get("dieu"),
-                "clause": r.get("khoan"),
-                "point": r.get("diem"),
-                "topic": r.get("ten_phan"),
-                "source_file": r.get("file_goc"),
-                "issue_date": issue_d.isoformat() if issue_d else None,
-                "effective_date": eff_d.isoformat() if eff_d else None,
-                "expiry_date": exp_d.isoformat() if exp_d else None,
-                "content": re.sub(r"\s+", " ", str(r.get("noi_dung") or "")).strip(),
-                "score": float(r.get("score") or 0.0),
-                "metadata": {
-                    "trich_dan": r.get("trich_dan"),
-                    "ngay_ban_hanh": r.get("ngay_ban_hanh"),
-                    # Agent (eligible_at) cần các khóa này để không loại nhầm văn bản hợp nhất khi lọc as_of_date
-                    "la_vbhn": (r["metadata"].get("la_vbhn") if isinstance(r.get("metadata"), dict) else None),
-                    "ngay_hop_nhat": (r["metadata"].get("ngay_hop_nhat") if isinstance(r.get("metadata"), dict) else None),
-                    "version_date": (r["metadata"].get("version_date") if isinstance(r.get("metadata"), dict) else None),
-                    "version_id": (r["metadata"].get("version_id") if isinstance(r.get("metadata"), dict) else None),
-                    "issue_date": issue_d.isoformat() if issue_d else None,
-                    "effective_date": eff_d.isoformat() if eff_d else None,
-                    "expiry_date": exp_d.isoformat() if exp_d else None,
-                    "chuong": r.get("chuong"),
-                    "phan": r.get("phan"),
-                    "ten_phan": r.get("ten_phan"),
-                    "loai_van_ban": r.get("loai_van_ban"),
-                    "file_goc": r.get("file_goc"),
-                    "source_branch": "supabase_fts",
-                },
-                "source_branch": "supabase_fts",
-            }
-        )
-    if len(_FTS_CACHE) >= _FTS_CACHE_MAX:
-        _FTS_CACHE.clear()
-    _FTS_CACHE[cache_key] = (_time.monotonic(), mapped)
-    return mapped
-
 
 def retrieve_unified_real_evidence(
     query: str,
@@ -1390,21 +1169,26 @@ def retrieve_unified_real_evidence(
     supa_succeeded = False
     if (os.getenv("SUPABASE_DB_URL") or "").strip():
         try:
-            supa_hits = _search_supabase_fts(
+            from backend.services.hybrid_retriever import retrieve_hybrid_supabase
+
+            use_rewrite = os.getenv("QUERY_REWRITE_ENABLED", "true").strip().lower() not in {"0", "false", "no"}
+            supa_hits = retrieve_hybrid_supabase(
                 query,
-                top_k=top_k,
+                top_k=max(int(top_k), 5),
+                candidate_pool=30,
                 domain=effective_domain,
                 as_of_date=eff_as_of_str,
+                enable_query_rewrite=use_rewrite,
             )
             supa_succeeded = True
             if supa_hits:
-                return supa_hits
+                return supa_hits[: int(top_k)]
             # Nếu Supabase Cloud đã kết nối thành công nhưng lọc as_of_date còn 0 hit (thiếu metadata/chưa hiệu lực)
             # -> trả [] ngay theo nguyên tắc fail-closed, KHÔNG khởi tạo embedding local dư thừa (~24s).
             if parsed_as_of is not None:
                 return []
         except Exception as exc:
-            logger.warning("Supabase FTS truy xuất lỗi (%s) -> thử phương án dự phòng.", exc)
+            logger.warning("Supabase Hybrid retrieval lỗi (%s) -> thử phương án dự phòng.", exc)
 
     root = _find_repo_root()
     cfg_path = root / "data" / "chunks" / "qdrant_cau_hinh.json"
@@ -1641,6 +1425,13 @@ def run_team_ask(
                         if lim not in existing_lim:
                             existing_lim.append(lim)
                     agent_resp["limitations"] = existing_lim
+                    if isinstance(agent_resp.get("citations"), list) and agent_resp["citations"]:
+                        agent_resp["citations"] = hydrate_citations_from_supabase(agent_resp["citations"])
+                        if isinstance(agent_resp.get("answer"), str):
+                            agent_resp["answer"], agent_resp["citations"] = _renumber_answer_citations(
+                                agent_resp["answer"],
+                                agent_resp["citations"],
+                            )
                     if agent_override is None and has_llm_key and not agent_resp.get("is_mock"):
                         record_llm_runtime_state(True)
                     return agent_resp
@@ -1781,6 +1572,121 @@ def run_team_ask(
         }
     finally:
         _CURRENT_AS_OF_DATE.reset(token)
+
+def _clean_display_document_name(name: str) -> str:
+    """Làm sạch tiêu đề hiển thị bị cắt lửng hoặc lặp từ (không sửa DB)."""
+    s = re.sub(r"\s+", " ", (name or "").strip())
+    if not s:
+        return s
+    s = re.sub(r"(?i)\bQuy định\s+quy định\b", "Quy định", s)
+    s = re.sub(r"\s+được sửa đổi,\s*bổ sung bởi\s*:?\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"[\s,;:-]+$", "", s)
+    return s
+
+
+def _renumber_answer_citations(
+    answer: str,
+    citations: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    """Đánh lại số [Nguồn X] trong câu trả lời khớp 1-1 với danh sách citations (1..N)."""
+    if not answer or not citations:
+        return answer, citations
+    old_to_new: dict[int, int] = {}
+    updated: list[dict[str, Any]] = []
+    for new_idx, c in enumerate(citations, start=1):
+        if isinstance(c, dict):
+            c_copy = dict(c)
+            old_idx = c_copy.get("source_index")
+            if isinstance(old_idx, int) and old_idx >= 1 and old_idx not in old_to_new:
+                old_to_new[old_idx] = new_idx
+            c_copy["source_index"] = new_idx
+            updated.append(c_copy)
+        else:
+            updated.append(c)
+    if not old_to_new or all(k == v for k, v in old_to_new.items()):
+        return answer, updated
+
+    def _replace_tag(match: re.Match[str]) -> str:
+        raw_nums = re.findall(r"\d+", match.group(0))
+        mapped: list[str] = []
+        for n_str in raw_nums:
+            n = int(n_str)
+            target = old_to_new.get(n)
+            if target is not None:
+                mapped.append(f"[Nguồn {target}]")
+        if mapped:
+            return " ".join(mapped)
+        return match.group(0)
+
+    renumbered = re.sub(
+        r"\[Nguồn\s+\d+(?:\s*(?:,|;|và|&)\s*\d+)*\]",
+        _replace_tag,
+        answer,
+        flags=re.IGNORECASE,
+    )
+    return renumbered, updated
+
+
+def hydrate_citations_from_supabase(citations: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lấy Tên văn bản, Số hiệu, Điều, Khoản, Điểm trực tiếp từ Supabase theo `chunk_id` (chỉ đọc)."""
+    if not citations:
+        return citations
+    supa_url = (os.getenv("SUPABASE_DB_URL") or "").strip()
+    chunk_ids = [
+        str(c.get("chunk_id") or "").strip()
+        for c in citations
+        if isinstance(c, dict) and str(c.get("chunk_id") or "").strip()
+    ]
+    db_map: dict[str, dict[str, Any]] = {}
+    if supa_url and chunk_ids:
+        try:
+            with _checkout_supabase_connection(supa_url, timeout=8) as (conn, cur_factory):
+                cur = conn.cursor(cursor_factory=cur_factory) if cur_factory else conn.cursor()
+                with cur:
+                    cur.execute(
+                        """
+                        SELECT chunk_id, ten_van_ban, so_hieu, file_goc, dieu, khoan, diem, ngay_ban_hanh, trich_dan
+                        FROM public.phap_luat_chunks
+                        WHERE chunk_id = ANY(%s);
+                        """,
+                        (chunk_ids,),
+                    )
+                    db_map = {str(r["chunk_id"]): dict(r) for r in cur.fetchall()}
+        except Exception as exc:
+            logger.debug("hydrate_citations_from_supabase bỏ qua (%s)", type(exc).__name__)
+
+    hydrated: list[dict[str, Any]] = []
+    for c in citations:
+        if not isinstance(c, dict):
+            hydrated.append(c)
+            continue
+        c = dict(c)
+        cid = str(c.get("chunk_id") or "").strip()
+        row = db_map.get(cid)
+        if row is not None:
+            if row.get("ten_van_ban"):
+                c["document_name"] = _clean_display_document_name(str(row["ten_van_ban"]))
+            if row.get("so_hieu"):
+                c["document_number"] = str(row["so_hieu"])
+            if not c.get("document_id"):
+                c["document_id"] = str(row.get("so_hieu") or row.get("file_goc") or "").strip() or None
+            if row.get("dieu"):
+                dieu_s = str(row["dieu"]).strip()
+                c["article"] = dieu_s if dieu_s.lower().startswith("điều") else f"Điều {dieu_s}"
+            if row.get("khoan"):
+                khoan_s = str(row["khoan"]).strip()
+                c["clause"] = khoan_s if khoan_s.lower().startswith("khoản") else f"Khoản {khoan_s}"
+            if row.get("diem"):
+                diem_s = str(row["diem"]).strip()
+                c["point"] = diem_s if diem_s.lower().startswith("điểm") else f"Điểm {diem_s}"
+        else:
+            if c.get("document_name"):
+                c["document_name"] = _clean_display_document_name(str(c["document_name"]))
+            if not c.get("document_id") and c.get("document_number"):
+                c["document_id"] = str(c["document_number"]).strip()
+        hydrated.append(c)
+    return hydrated
+
 
 def _embed_query_hf_api(query: str) -> list[float]:
     """Tạo vector truy vấn BAAI/bge-m3 (1024-dim, L2-normalized) qua Hugging Face Inference API."""
