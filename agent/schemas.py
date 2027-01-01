@@ -286,9 +286,32 @@ class AgentResponse(BaseModel):
     trace: list[str] = Field(default_factory=list)
 
     def to_backend_dict(self, request_id: str | None = None) -> dict[str, Any]:
-        """Xuất payload tương thích hoàn toàn với backend/schemas.py::AskResponse."""
+        """Xuất payload tương thích hoàn toàn với backend/schemas.py::AskResponse.
+
+        Đồng thời đánh lại số `[Nguồn X]` trong `answer` khớp 1-1 với danh sách `citations` (1..N).
+        """
+        import re as _re
+
+        answer_out = self.answer
+        if answer_out and self.citations:
+            old_to_new: dict[int, int] = {}
+            for new_idx, c in enumerate(self.citations, start=1):
+                if isinstance(c.source_index, int) and c.source_index >= 1 and c.source_index not in old_to_new:
+                    old_to_new[c.source_index] = new_idx
+            if old_to_new and any(k != v for k, v in old_to_new.items()):
+                def _remap(match: _re.Match[str]) -> str:
+                    nums = [int(n) for n in _re.findall(r"\d+", match.group(0))]
+                    mapped = [f"[Nguồn {old_to_new[n]}]" for n in nums if n in old_to_new]
+                    return " ".join(mapped) if mapped else match.group(0)
+
+                answer_out = _re.sub(
+                    r"\[Nguồn\s+\d+(?:\s*(?:,|;|và|&)\s*\d+)*\]",
+                    _remap,
+                    answer_out,
+                    flags=_re.IGNORECASE,
+                )
         return {
-            "answer": self.answer,
+            "answer": answer_out,
             "citations": [c.to_backend_citation() for c in self.citations],
             "citation_status": self.citation_status,
             "request_id": request_id or str(uuid4()),
